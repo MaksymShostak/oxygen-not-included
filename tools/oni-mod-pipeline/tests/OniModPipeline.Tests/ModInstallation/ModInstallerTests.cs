@@ -6,6 +6,7 @@ using MaksymShostak.OniModPipeline.ModInstallation;
 using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
 using MaksymShostak.OniModPipeline.Serialization;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
 using MaksymShostak.OniModPipeline.Tests.ReleaseCandidates;
 using MaksymShostak.OniModPipeline.WorkshopContent;
 using System.Text.Json;
@@ -35,13 +36,15 @@ public sealed class ModInstallerTests
     }
 
     [Test]
-    public async Task InstallCandidateAsync_WhenMarkerStaticIdDiffers_ReturnsOnip4001AndPreservesBytes()
+    [Arguments("Another.Mod", "ExampleMod")]
+    [Arguments("Example.Mod", "DifferentDirectory")]
+    public async Task InstallCandidateAsync_WhenMarkerIdentityDiffers_PreservesBytes(string modId, string directoryName)
     {
         await using var fixture = await InstallerFixture.CreateAsync();
         Directory.CreateDirectory(fixture.Destination);
         await fixture.WriteOwnerAsync(
             fixture.Destination,
-            new OwnershipMarker(1, "Another.Mod", "ExampleMod", "old-digest"));
+            new OwnershipMarker(1, modId, directoryName, "old-digest"));
         var preservedPath = Path.Combine(fixture.Destination, "old.dll");
         await File.WriteAllTextAsync(preservedPath, "old bytes");
 
@@ -56,6 +59,36 @@ public sealed class ModInstallerTests
         await Assert.That(await File.ReadAllTextAsync(preservedPath)).IsEqualTo("old bytes");
         await Assert.That(File.Exists(fixture.InstallationReceiptPath)).IsFalse();
         await fixture.AssertNoTransientSiblings();
+    }
+
+    [Test]
+    public async Task InstallCandidateAsync_WhenDestinationLinksToAnOwnedNeighbor_PreservesBoth()
+    {
+        await using var fixture = await InstallerFixture.CreateAsync();
+        string parent = fixture.Environment.DevelopmentModsDirectory;
+        string neighbor = Directory.CreateDirectory(Path.Combine(parent, "neighbor")).FullName;
+        var marker = new OwnershipMarker(1, "Example.Mod", "ExampleMod", "neighbor-digest");
+        await fixture.WriteOwnerAsync(neighbor, marker);
+        string sentinel = Path.Combine(neighbor, "user-file.txt");
+        await File.WriteAllTextAsync(sentinel, "neighbor bytes");
+        string link = await TestDirectoryLink.CreateAsync(parent, "ExampleMod", "neighbor");
+        try
+        {
+            await Assert.That((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0).IsTrue();
+            var result = await fixture.Installer.InstallCandidateAsync(fixture.CandidateDirectory,
+                InstallTarget.Dev, fixture.Environment, CancellationToken.None);
+            await Assert.That(result.IsSuccess).IsFalse();
+            await Assert.That(await File.ReadAllTextAsync(sentinel)).IsEqualTo("neighbor bytes");
+            await Assert.That(await fixture.ReadJsonAsync<OwnershipMarker>(
+                Path.Combine(neighbor, ModInstaller.OwnershipMarkerFileName))).IsEqualTo(marker);
+            await Assert.That((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0).IsTrue();
+            await Assert.That(File.Exists(fixture.InstallationReceiptPath)).IsFalse();
+            await fixture.AssertNoTransientSiblings();
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
     }
 
     [Test]
@@ -92,26 +125,29 @@ public sealed class ModInstallerTests
     }
 
     [Test]
-    public async Task InstallCandidateAsync_WhenSwapFails_RestoresOwnedPreviousInstallation()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InstallCandidateAsync_WhenReplacementFails_RestoresOwnedPreviousInstallation(bool afterSwap)
     {
         await using var fixture = await InstallerFixture.CreateAsync(
-            operationFailure: InstallationOperationFailure.Swap);
+            operationFailure: afterSwap ? InstallationOperationFailure.TamperAfterSwap : InstallationOperationFailure.Swap);
         Directory.CreateDirectory(fixture.Destination);
         await fixture.WriteOwnerAsync(
             fixture.Destination,
             new OwnershipMarker(1, "Example.Mod", "ExampleMod", "old-digest"));
         var oldPath = Path.Combine(fixture.Destination, "old.dll");
+        var markerPath = Path.Combine(fixture.Destination, ModInstaller.OwnershipMarkerFileName);
+        var originalMarker = await File.ReadAllBytesAsync(markerPath);
         await File.WriteAllTextAsync(oldPath, "old bytes");
 
         var result = await fixture.Installer.InstallCandidateAsync(
-            fixture.CandidateDirectory,
-            InstallTarget.Dev,
-            fixture.Environment,
-            CancellationToken.None);
+            fixture.CandidateDirectory, InstallTarget.Dev, fixture.Environment, CancellationToken.None);
 
         await Assert.That(result.IsSuccess).IsFalse();
         await Assert.That(result.ExitCode).IsEqualTo(PipelineExitCode.InstallationFailed);
         await Assert.That(await File.ReadAllTextAsync(oldPath)).IsEqualTo("old bytes");
+        await Assert.That((await File.ReadAllBytesAsync(markerPath)).SequenceEqual(originalMarker)).IsTrue();
+        await Assert.That(File.Exists(Path.Combine(fixture.Destination, "Example.dll"))).IsFalse();
         await Assert.That(File.Exists(fixture.InstallationReceiptPath)).IsFalse();
         await fixture.AssertNoTransientSiblings();
     }
