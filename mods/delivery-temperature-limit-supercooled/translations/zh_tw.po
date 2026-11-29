@@ -436,6 +436,12 @@ msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.OPTIONS.STATUS_LOG_NOT_INCLUDED"
 msgid "Game log not included."
 msgstr "未包含遊戲記錄。"
 
+#. STRINGS.DELIVERY_TEMPERATURE_LIMIT.OPTIONS.STATUS_LOG_SHORTENED
+#. TRANSLATORS: Options help or bug-report flow.
+msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.OPTIONS.STATUS_LOG_SHORTENED"
+msgid "A shortened game log excerpt was saved in this local report."
+msgstr "此本機報告已儲存縮短後的遊戲記錄摘錄。"
+
 #. STRINGS.DELIVERY_TEMPERATURE_LIMIT.OPTIONS.STATUS_LOG_UNAVAILABLE
 #. TRANSLATORS: Options help or bug-report flow.
 msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.OPTIONS.STATUS_LOG_UNAVAILABLE"

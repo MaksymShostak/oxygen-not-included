@@ -4,6 +4,41 @@ namespace DeliveryTemperatureLimit.Tests.SupportReporting;
 public sealed class SupportLogExcerptBuilderTests
 {
     [Test]
+    public async Task ReadIfRequested_OpensOnlyTheOptedInLogAndReadsOnlyItsTail()
+    {
+        var builder = new SupportLogExcerptBuilder();
+        var warnings = new List<string>();
+        var redactor = CreateRedactor();
+        int opens = 0;
+        byte[] bytes = new byte[SupportReportLimits.MaximumRawPlayerLogBytes + 17];
+        Array.Fill(bytes, (byte)'x');
+        using var log = new CountingLog(bytes);
+        Stream OpenLog() { opens++; return log; }
+
+        var standard = builder.ReadIfRequested(SupportReportKind.Standard, OpenLog, redactor, warnings);
+        await Assert.That(standard).IsNull();
+        await Assert.That(opens).IsEqualTo(0);
+        await Assert.That(log.BytesRead).IsEqualTo(0);
+        var extended = builder.ReadIfRequested(SupportReportKind.ExtendedPlayerLog, OpenLog, redactor, warnings);
+        await Assert.That(opens).IsEqualTo(1);
+        await Assert.That(log.BytesRead).IsEqualTo(SupportReportLimits.MaximumRawPlayerLogBytes);
+        await Assert.That(extended!.Truncated).IsTrue();
+        await Assert.That(warnings).IsEmpty();
+    }
+
+    private sealed class CountingLog(byte[] content) : MemoryStream(content)
+    {
+        internal int BytesRead { get; private set; }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = base.Read(buffer, offset, count);
+            BytesRead += read;
+            return read;
+        }
+    }
+
+    [Test]
     public async Task Create_WhenLogIsShort_PreservesUtf8ContentAndByteCounts()
     {
         const string content = "Start → Привіт → end\n";

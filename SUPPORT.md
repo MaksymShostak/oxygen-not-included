@@ -26,6 +26,7 @@ It does not locate or read `Player.log`.
 
 Select **Include game log (optional)** before creating the report when a failure needs recent game logs.
 This extended report adds a bounded excerpt of `Player.log` to the structured facts.
+The report status and issue summary say when the saved excerpt was shortened.
 
 The extended report reads at most the most recent 6 MiB of raw log data, replaces known user-profile, ONI-data, and installation-root path prefixes on a best-effort basis, and keeps the complete JSON below 12 MiB.
 `Player.log` contains output from the game and other mods, so automatic redaction cannot guarantee removal of every sensitive value.

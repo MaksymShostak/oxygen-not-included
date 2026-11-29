@@ -27,8 +27,8 @@ namespace DeliveryTemperatureLimit
             Message = Text.STATUS_REPORT_CREATED;
             ReportDetails = Path.GetFileName(finalReportPath) + "\n" +
                 (playerLog == null ? Text.STATUS_LOG_NOT_INCLUDED :
-                playerLog.State == SupportReportLimits.AvailableState ? Text.STATUS_LOG_INCLUDED :
-                Text.STATUS_LOG_UNAVAILABLE);
+                playerLog.State != SupportReportLimits.AvailableState ? Text.STATUS_LOG_UNAVAILABLE :
+                playerLog.Truncated ? Text.STATUS_LOG_SHORTENED : Text.STATUS_LOG_INCLUDED);
         }
 
         internal static void PresentFailure(string playerSafeMessage, Exception exception)

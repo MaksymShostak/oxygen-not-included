@@ -173,14 +173,11 @@ namespace DeliveryTemperatureLimit
                         .CaptureSupportReportSnapshot(),
                     DiagnosticBuffer.CaptureSnapshot(),
                     DiagnosticBuffer.OmittedDistinctDiagnosticCount);
-            playerLog = document.PlayerLog;
-            compactSummary =
-                SupportReportSummaryRenderer.Render(
-                    document,
-                    reportFileName);
-            return SupportReportJsonFileWriter.Write(
-                document,
-                reportFileName);
+            // The final file-size check can shorten an already bounded log excerpt.
+            string path = SupportReportJsonFileWriter.Write(document, reportFileName, out var savedDocument);
+            playerLog = savedDocument.PlayerLog;
+            compactSummary = SupportReportSummaryRenderer.Render(savedDocument, reportFileName);
+            return path;
         }
 
         private static void MirrorToPlayerLog(

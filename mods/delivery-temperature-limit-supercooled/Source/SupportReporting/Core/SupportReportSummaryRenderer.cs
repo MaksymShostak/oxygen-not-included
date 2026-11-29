@@ -112,12 +112,13 @@ namespace DeliveryTemperatureLimit
                 return "not collected";
             }
 
-            return string.Equals(
-                    playerLog.State,
-                    SupportReportLimits.AvailableState,
-                    StringComparison.Ordinal)
-                ? "included in the local JSON report. Attach that report to share the log; no files are attached automatically."
-                : "requested but unavailable";
+            if (playerLog.State != SupportReportLimits.AvailableState)
+            {
+                return "requested but unavailable";
+            }
+
+            string inclusion = playerLog.Truncated ? "shortened and included" : "included";
+            return inclusion + " in the local JSON report. Attach that report to share the log; no files are attached automatically.";
         }
 
         private static void AppendExternalModIntegrations(

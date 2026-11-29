@@ -93,6 +93,7 @@ namespace STRINGS
             public static LocString STATUS_REPORT_CREATED = "Report saved on this computer.";
             public static LocString STATUS_REPORT_FAILED = "Could not create the report. Try again. Details are in the game log.";
             public static LocString STATUS_LOG_INCLUDED = "Game log excerpt saved in this local report.";
+            public static LocString STATUS_LOG_SHORTENED = "A shortened game log excerpt was saved in this local report.";
             public static LocString STATUS_LOG_NOT_INCLUDED = "Game log not included.";
             public static LocString STATUS_LOG_UNAVAILABLE = "The game log could not be read. The report contains game and mod details only.";
             public static LocString BUTTON_OPEN_LAST_REPORT_FOLDER = "Open report folder";

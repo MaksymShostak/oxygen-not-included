@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -12,6 +13,29 @@ namespace DeliveryTemperatureLimit
             new UTF8Encoding(
                 encoderShouldEmitUTF8Identifier: false,
                 throwOnInvalidBytes: false);
+
+        /// <summary>Opens and disposes the log only for an extended report.</summary>
+        internal SupportPlayerLogSnapshot? ReadIfRequested(SupportReportKind kind,
+            Func<Stream?> openLog, SupportPathRedactor redactor, ICollection<string> warnings)
+        {
+            if (kind != SupportReportKind.ExtendedPlayerLog) return null;
+
+            const string source = "unity-console-log-path";
+            try
+            {
+                using (Stream? log = openLog())
+                {
+                    if (log != null) return Create(log, source, redactor);
+                    warnings.Add("The current Player.log was not available at Unity's console-log location.");
+                    return SupportPlayerLogSnapshot.Unavailable(source, "The current Player.log was unavailable.");
+                }
+            }
+            catch (Exception)
+            {
+                warnings.Add("The current Player.log could not be read; the extended report remains usable without it.");
+                return SupportPlayerLogSnapshot.Unavailable(source, "The current Player.log could not be read.");
+            }
+        }
 
         internal SupportPlayerLogSnapshot Create(
             Stream seekableLog,

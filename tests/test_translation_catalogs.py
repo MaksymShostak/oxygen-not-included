@@ -242,10 +242,10 @@ class CatalogContractTests(unittest.TestCase):
 
     def test_current_corpus_and_cli_from_another_working_directory(self):
         mod_root = REPO_ROOT / "mods/delivery-temperature-limit-supercooled"
-        self.assertEqual(check(mod_root), (82, 18))
+        self.assertEqual(check(mod_root), (83, 18))
         result = subprocess.run([sys.executable, "-I", "-B", *cli_arguments(mod_root)],
                                 cwd=self.workspace.name, capture_output=True, text=True, check=True, timeout=30)
-        self.assertEqual(json.loads(result.stdout)["value"], {"keyCount": 82, "localeCount": 18})
+        self.assertEqual(json.loads(result.stdout)["value"], {"keyCount": 83, "localeCount": 18})
         args = cli_arguments(mod_root, "inspect")
         for key in sorted(SELECTED_KEYS):
             args.extend(["--key", key])

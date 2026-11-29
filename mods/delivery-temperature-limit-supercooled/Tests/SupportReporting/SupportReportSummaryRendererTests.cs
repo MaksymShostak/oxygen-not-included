@@ -64,6 +64,18 @@ public sealed class SupportReportSummaryRendererTests
     }
 
     [Test]
+    public async Task Render_WhenStoredLogWasShortened_ReportsTruncationWithoutSharingLogText()
+    {
+        var log = SupportPlayerLogSnapshot.Available("unity-console-log-path", 100, 20,
+            true, Array.Empty<string>(), "private tail");
+        string summary = SupportReportSummaryRenderer.Render(
+            CreateDocument(log, "Example mod", "Example diagnostic"), "report.json");
+
+        await Assert.That(summary).Contains("shortened");
+        await Assert.That(summary).DoesNotContain("private tail");
+    }
+
+    [Test]
     public async Task Render_WhenDlcDiscoveryIsUnavailable_ReportsUnavailableInsteadOfNone()
     {
         SupportReportDocument document = CreateDocument(

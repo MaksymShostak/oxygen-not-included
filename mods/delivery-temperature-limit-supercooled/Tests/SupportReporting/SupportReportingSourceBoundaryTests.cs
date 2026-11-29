@@ -68,7 +68,7 @@ public sealed class SupportReportingSourceBoundaryTests
             "KleiSupportReportSnapshotReader.cs");
 
         await Assert.That(CountOccurrences(source, "Application.consoleLogPath")).IsEqualTo(1);
-        await Assert.That(source).Contains("SupportReportKind.ExtendedPlayerLog");
+        await Assert.That(source).Contains("ReadIfRequested(reportKind, OpenCurrentPlayerLog");
         await Assert.That(source).Contains("CreatePlayerLogSnapshot");
     }
 
@@ -126,6 +126,19 @@ public sealed class SupportReportingSourceBoundaryTests
             adaptiveSizing);
 
         await Assert.That(adaptiveSizing < temporaryFileWrite).IsTrue();
+    }
+
+    [Test]
+    public async Task Reporter_PresentsTheDocumentReturnedAfterSuccessfulFilePromotion()
+    {
+        string writer = await ReadIntegrationFile("SupportReportJsonFileWriter.cs");
+        int promote = await RequireIndex(writer, "File.Move(temporaryPath, finalPath);", 0);
+        await RequireIndex(writer, "savedDocument = serialization.Document;", promote);
+
+        string reporter = await ReadIntegrationFile("DeliveryTemperatureSupportReporter.cs");
+        int written = await RequireIndex(reporter, "Write(document, reportFileName, out var savedDocument)", 0);
+        await RequireIndex(reporter, "playerLog = savedDocument.PlayerLog;", written);
+        await RequireIndex(reporter, "Render(savedDocument, reportFileName)", written);
     }
 
     [Test]

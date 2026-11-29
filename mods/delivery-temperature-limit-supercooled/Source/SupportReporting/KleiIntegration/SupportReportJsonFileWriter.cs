@@ -18,9 +18,11 @@ namespace DeliveryTemperatureLimit
                 NullValueHandling = NullValueHandling.Ignore
             };
 
+        /// <summary>Returns the promoted path and the document whose UTF-8 bytes were written.</summary>
         internal static string Write(
             SupportReportDocument document,
-            string reportFileName)
+            string reportFileName,
+            out SupportReportDocument savedDocument)
         {
             if (document == null)
             {
@@ -77,6 +79,7 @@ namespace DeliveryTemperatureLimit
                 }
 
                 File.Move(temporaryPath, finalPath);
+                savedDocument = serialization.Document;
                 return finalPath;
             }
             catch

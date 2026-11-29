@@ -552,46 +552,16 @@ namespace DeliveryTemperatureLimit
         private static SupportPlayerLogSnapshot? CreatePlayerLogSnapshot(
             SupportReportKind reportKind,
             SupportPathRedactor redactor,
-            ICollection<string> warnings)
+            ICollection<string> warnings) =>
+            new SupportLogExcerptBuilder().ReadIfRequested(reportKind, OpenCurrentPlayerLog, redactor, warnings);
+
+        // Unity supplies the path only when the opted-in report actually opens the log.
+        private static Stream? OpenCurrentPlayerLog()
         {
-            if (reportKind != SupportReportKind.ExtendedPlayerLog)
-            {
-                return null;
-            }
-
-            try
-            {
-                string consoleLogPath = Application.consoleLogPath;
-                if (string.IsNullOrWhiteSpace(consoleLogPath) ||
-                    !File.Exists(consoleLogPath))
-                {
-                    warnings.Add(
-                        "The current Player.log was not available at Unity's console-log location.");
-                    return SupportPlayerLogSnapshot.Unavailable(
-                        "unity-console-log-path",
-                        "The current Player.log was unavailable.");
-                }
-
-                using (var stream = new FileStream(
-                    consoleLogPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete))
-                {
-                    return new SupportLogExcerptBuilder().Create(
-                        stream,
-                        "unity-console-log-path",
-                        redactor);
-                }
-            }
-            catch (Exception)
-            {
-                warnings.Add(
-                    "The current Player.log could not be read; the extended report remains usable without it.");
-                return SupportPlayerLogSnapshot.Unavailable(
-                    "unity-console-log-path",
-                    "The current Player.log could not be read.");
-            }
+            string path = Application.consoleLogPath;
+            return string.IsNullOrWhiteSpace(path) || !File.Exists(path)
+                ? null
+                : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         }
 
         private static SupportGenerationSnapshot CreateGenerationSnapshot(
