@@ -26,7 +26,7 @@ ONI Mod Pipeline does not download the SDK, install or update ONI, create the ON
 
 ### If the mod declares translation catalogs
 
-Profiles with a `[catalogs]` table also require Python 3.10+ for validation, build, and release preparation.
+Profiles with a `[catalogs]` table also require Python 3.11+ for validation, build, and release preparation.
 Resolve it from PATH or pass an absolute `--python` executable path.
 Catalog inspection can run without game or user-data discovery: `oni-mod-pipeline inspect-catalogs --mod <mod-root> --format json`.
 
@@ -53,7 +53,8 @@ Formatting success alone is not a quality verdict.
 The README's authored bytes outside the generated block remain protected by the synchronizer.
 
 The Markdown configuration only excludes generated build output and dependency directories in addition to the package defaults.
-Repository development uses Python 3.15.2 or later; the catalog runtime requirement above remains Python 3.10+.
+Repository development uses Python 3.15.2 or later.
+The catalog and release-verification runtime minimum is Python 3.11.
 CI workflows share `.github/actions/setup-python/action.yml`, which uses GitHub's `actions/setup-python` to provision the version selected by `.python-version`.
 
 ## Restore the locked tool dependencies

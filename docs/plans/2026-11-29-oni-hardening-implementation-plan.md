@@ -1,6 +1,13 @@
 # Player, maintainer and release hardening for Oxygen Not Included
 
 **Implementation plan, 29 November 2026.**
+
+**Accepted amendment, 30 November 2026.**
+The maintainer selected Python 3.11 as the minimum for catalog-enabled profiles and the committed-profile release check.
+The independent reader uses the standard-library TOML parser.
+The repository development interpreter remains Python 3.15.2 or later.
+[Runtime setup](../../tools/oni-mod-pipeline/manual/setting-up-a-checkout.md)
+
 The objective is to protect a player's diagnostic data and colony settings, a maintainer's working files and CI credentials, and the identity of the bytes handed to the Steam account holder.
 The product is Delivery Temperature Limit (Supercooled) and its ONI Mod Pipeline.
 The eleven requirements below reproduce the full scope of the private hardening checklist against commit `8164253b087250a9e228de558d7581a2b7d90775`.

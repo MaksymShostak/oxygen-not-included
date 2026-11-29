@@ -204,7 +204,7 @@ The gate compares contextual keys, source text, nonempty locale translations, nu
 Absent entries stay absent.
 
 Use `--python C:\absolute\path\python.exe` to select an interpreter explicitly; otherwise the pipeline resolves Python from PATH.
-Python 3.10+ is required only for profiles declaring catalogs.
+Python 3.11+ is required for profiles declaring catalogs.
 The owned backend is embedded in the pipeline assembly and runs with `-I -B` and a 30-second deadline.
 
 The accepted PO subset uses single-line contextual entries and JSON-compatible string escapes.

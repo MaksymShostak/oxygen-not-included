@@ -84,6 +84,21 @@ public sealed class CatalogCommandTests
     }
 
     [Test]
+    [Arguments("3,10,99", false)]
+    [Arguments("3,11,0", true)]
+    [Arguments("3,15,2", true)]
+    public async Task DeclaredCatalogsRequirePython311OrLater(string runtime, bool accepted)
+    {
+        using var fixture = new PipelineCommandFixture(includeTests: false);
+        Declare(fixture.ModRoot);
+        var profile = new ModProfileLoader().Load(Path.Combine(fixture.ModRoot, "oni-mod-pipeline.toml")).Value!;
+        var runner = new CatalogProcessRunner(fixture.Services.ProcessRunner, Success.Replace("3,14,8", runtime), 0);
+        var result = await new CatalogRunner(runner).RunAsync(profile, "check", PythonSelection(), CancellationToken.None);
+        await Assert.That(result.ExitCode).IsEqualTo(accepted ? PipelineExitCode.Success : PipelineExitCode.EnvironmentUnavailable);
+        if (!accepted) await Assert.That(result.Diagnostics.Single().Evidence).Contains("3.11+");
+    }
+
+    [Test]
     public async Task SuccessfulGateReportsCountsAndRejectsOldRuntimeAndBadInspectionShape()
     {
         using var fixture = new PipelineCommandFixture(includeTests: false);

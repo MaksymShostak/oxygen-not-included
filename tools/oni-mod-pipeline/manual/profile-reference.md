@@ -114,7 +114,7 @@ Declared inputs contribute to release provenance even if they are not included b
 
 Validation, build, and native release preparation reject catalog failures before creating artifacts.
 Profiles without this table require no Python runtime.
-Declared catalogs require Python 3.10+ resolved from PATH, or selected by an absolute `--python` path on these commands and `inspect-catalogs`.
+Declared catalogs require Python 3.11+ resolved from PATH, or selected by an absolute `--python` path on these commands and `inspect-catalogs`.
 Missing Python, timeouts, and malformed backend results block the operation.
 
 `inspect-catalogs --mod <mod-root> --format json` exports all present Options contexts under the configured prefix, with raw blocks and decoded values, without game discovery.

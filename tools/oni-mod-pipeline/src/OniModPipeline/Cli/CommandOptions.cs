@@ -1,3 +1,4 @@
+using MaksymShostak.OniModPipeline.Catalogs;
 using MaksymShostak.OniModPipeline.Diagnostics;
 using MaksymShostak.OniModPipeline.EnvironmentDiscovery;
 using System.CommandLine;
@@ -9,7 +10,7 @@ internal sealed class CommandOptions
     private readonly Option<string?> modOption;
     private readonly Option<string?> pythonOption = new("--python")
     {
-        Description = "Absolute Python 3.10+ executable for declared catalogs; defaults to Python resolved from PATH."
+        Description = $"Absolute Python {CatalogRunner.MinimumPythonVersion}+ executable for declared catalogs; defaults to Python resolved from PATH."
     };
     private readonly Option<string?> gameDirectoryOption = new("--game-directory")
     {

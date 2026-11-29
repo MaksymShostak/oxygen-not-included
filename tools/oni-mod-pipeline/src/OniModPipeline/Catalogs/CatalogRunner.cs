@@ -8,6 +8,9 @@ namespace MaksymShostak.OniModPipeline.Catalogs;
 
 internal sealed class CatalogRunner(IExternalProcessRunner processRunner, TimeSpan? timeout = null)
 {
+    // Release verification reads TOML with the standard library shipped with Python 3.11.
+    internal static readonly Version MinimumPythonVersion = new(3, 11);
+
     internal async Task<OperationResult<JsonElement?>> RunAsync(
         ModProfile profile, string operation, string? pythonPath, CancellationToken cancellationToken)
     {
@@ -61,8 +64,8 @@ internal sealed class CatalogRunner(IExternalProcessRunner processRunner, TimeSp
             if (root.GetProperty("schemaVersion").GetInt32() != 1 ||
                 root.GetProperty("operation").GetString() != operation ||
                 version.ValueKind != JsonValueKind.Array || version.GetArrayLength() != 3 ||
-                version[0].GetInt32() != 3 || version[1].GetInt32() < 10)
-                throw new InvalidDataException("Backend schema/operation or Python version was rejected (Python 3.10+ required).");
+                version[0].GetInt32() != MinimumPythonVersion.Major || version[1].GetInt32() < MinimumPythonVersion.Minor)
+                throw new InvalidDataException($"Backend schema/operation or Python version was rejected (Python {MinimumPythonVersion}+ required).");
             var success = root.GetProperty("success").GetBoolean();
             var diagnostics = root.GetProperty("diagnostics");
             if (diagnostics.ValueKind != JsonValueKind.Array || diagnostics.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
