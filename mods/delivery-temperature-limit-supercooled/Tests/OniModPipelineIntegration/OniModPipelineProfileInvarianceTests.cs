@@ -21,6 +21,10 @@ internal sealed record OniModPipelineProfileContract(
     string PrimaryOutput,
     IReadOnlyList<string> MergeInputs,
     IReadOnlyList<OniModPipelinePackageFileContract> PackageFiles,
+    string? CatalogDirectory,
+    string? WorkshopDescription,
+    string? WorkshopChangeNotes,
+    string? WorkshopPreview,
     string LocalInstallDirectory,
     IReadOnlyList<OniModPipelineTestProjectContract> TestProjects,
     IReadOnlyList<string> RequiredAcceptanceCheckIds);
@@ -53,6 +57,8 @@ internal static partial class OniModPipelineProfileContractReader
         var section = string.Empty;
         var buildValues = new Dictionary<string, string>(StringComparer.Ordinal);
         var packageFiles = new List<OniModPipelinePackageFileContract>();
+        var listingValues = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? catalogDirectory = null;
         var localInstallValues = new Dictionary<string, string>(StringComparer.Ordinal);
         var testProjects = new List<OniModPipelineTestProjectContract>();
         var requiredAcceptanceCheckIds = new List<string>();
@@ -137,6 +143,12 @@ internal static partial class OniModPipelineProfileContractReader
                 case "local-install":
                     localInstallValues.Add(key, ReadQuotedValue(rawValue));
                     break;
+                case "catalogs" when key == "directory":
+                    catalogDirectory = ReadQuotedValue(rawValue);
+                    break;
+                case "workshop-listing" when key is "description" or "change-notes" or "preview":
+                    listingValues.Add(key, ReadQuotedValue(rawValue));
+                    break;
                 case "test-projects" when key == "id":
                     pendingTestProjectId = ReadQuotedValue(rawValue);
                     break;
@@ -179,6 +191,10 @@ internal static partial class OniModPipelineProfileContractReader
             ReadQuotedBuildValue(buildValues, "primary-output"),
             ReadQuotedArray(buildValues["merge-inputs"]),
             packageFiles,
+            catalogDirectory,
+            listingValues.GetValueOrDefault("description"),
+            listingValues.GetValueOrDefault("change-notes"),
+            listingValues.GetValueOrDefault("preview"),
             localInstallValues["directory-name"],
             testProjects,
             requiredAcceptanceCheckIds);

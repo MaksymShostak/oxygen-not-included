@@ -225,6 +225,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
     private readonly string expectedStaticId;
     private readonly string expectedRepositoryCommit;
     private readonly Func<string, string?> readEnvironmentVariable;
+    private readonly Func<IReadOnlyDictionary<string, ExpectedWorkshopFile>> readCommittedWorkshopInventory;
 
     internal string RepositoryRoot => repositoryRoot;
 
@@ -233,7 +234,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         string artifactsRoot,
         string expectedStaticId,
         string expectedRepositoryCommit,
-        Func<string, string?> readEnvironmentVariable)
+        Func<string, string?> readEnvironmentVariable,
+        Func<IReadOnlyDictionary<string, ExpectedWorkshopFile>>? readCommittedWorkshopInventory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(artifactsRoot);
@@ -256,6 +258,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         this.expectedStaticId = expectedStaticId;
         this.expectedRepositoryCommit = expectedRepositoryCommit;
         this.readEnvironmentVariable = readEnvironmentVariable;
+        this.readCommittedWorkshopInventory = readCommittedWorkshopInventory ??
+            (() => CommittedWorkshopInventory.Read(this.repositoryRoot, this.expectedRepositoryCommit));
     }
 
     internal static PipelineProvenanceBoundAssemblyLocator
@@ -889,6 +893,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             suppliedDirectory,
             isCandidate: true);
         var entries = new List<ReleaseContentEvidenceEntry>();
+        var expectedInventory = readCommittedWorkshopInventory();
         var manifestPathIdentities = new HashSet<string>(
             StringComparer.OrdinalIgnoreCase);
         foreach (JsonElement entryElement in manifestEntries.EnumerateArray())
@@ -934,8 +939,19 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
                     suppliedDirectory,
                     $"manifest entry {entry.ContentArea}/{entry.RelativePath} " +
                     "has a changed length or SHA-256"));
+            string candidatePath = entry.ContentArea + "/" + entry.RelativePath;
+            if (!expectedInventory.TryGetValue(candidatePath, out var expected) || entry.Role != expected.Role)
+                throw InvalidCandidate(suppliedDirectory, $"Unexpected path or role for '{candidatePath}'.");
+            if (expected.GitBlobId is not null)
+            {
+                using var content = File.OpenRead(manifestFilePath);
+                if (CommittedWorkshopInventory.BlobId(content) != expected.GitBlobId)
+                    throw InvalidCandidate(suppliedDirectory, $"'{candidatePath}' differs from its committed input.");
+            }
             entries.Add(entry);
         }
+        if (entries.Count != expectedInventory.Count)
+            throw InvalidCandidate(suppliedDirectory, "The manifest is missing committed Workshop inputs.");
 
         AssertExactManifestInventory(
             workshopContentDirectory,
@@ -971,18 +987,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
 
         ReleaseContentEvidenceEntry[] packageEntries = entries
             .Where(entry => entry.ContentArea == "workshop-content")
-            .OrderBy(entry =>
-                Array.IndexOf(ExactPackageRelativePaths, entry.RelativePath))
+            .OrderBy(entry => entry.RelativePath, StringComparer.Ordinal)
             .ToArray();
-        if (packageEntries.Length != ExactPackageRelativePaths.Length ||
-            !packageEntries.Select(entry => entry.RelativePath)
-                .SequenceEqual(ExactPackageRelativePaths, StringComparer.Ordinal))
-        {
-            throw InvalidCandidate(
-                suppliedDirectory,
-                "workshop-content inventory must contain exactly mod.yaml, " +
-                "mod_info.yaml, and DeliveryTemperatureLimit.dll");
-        }
 
         ReleaseContentEvidenceEntry assemblyEntry = packageEntries.Single(
             entry => entry.RelativePath == DeliveryTemperatureAssemblyFileName);
@@ -1245,7 +1251,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             assemblyEntry.Sha256,
             assemblyEntry.ByteLength,
             canonicalCandidateDirectory,
-            Array.AsReadOnly(ExactPackageRelativePaths.ToArray()),
+            Array.AsReadOnly(packageEntries.Select(entry => entry.RelativePath).ToArray()),
             workshopContentDirectory,
             recordedFileVersion,
             recordedTargetFrameworkName);
@@ -1405,7 +1411,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         }
     }
 
-    private static string CalculateReleaseContentDigest(
+    internal static string CalculateReleaseContentDigest(
         IReadOnlyList<ReleaseContentEvidenceEntry> entries)
     {
         var canonicalText = new StringBuilder(
@@ -1960,7 +1966,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         long ByteLength,
         string Sha256);
 
-    private sealed record ReleaseContentEvidenceEntry(
+    internal sealed record ReleaseContentEvidenceEntry(
         string ContentArea,
         string RelativePath,
         long ByteLength,
@@ -2187,9 +2193,10 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
         await Assert.That(assembly.RecordedTargetFrameworkName).IsEqualTo(FixtureTargetFrameworkName);
         await Assert.That(assembly.PackageRelativePaths.ToArray()).IsEquivalentTo(new[]
             {
+                "DeliveryTemperatureLimit.dll",
                 "mod.yaml",
                 "mod_info.yaml",
-                "DeliveryTemperatureLimit.dll"
+                "translations/de.po"
             }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
         await Assert.That(locator.ProbeExactReleaseCandidateDataRows().ToArray()).Count().IsEqualTo(1);
     }
@@ -2252,6 +2259,36 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
         NonCanonicalPrimaryAssemblyFileVersion,
         MissingPrimaryAssemblyTargetFrameworkName,
         WrongTargetFrameworkMoniker
+    }
+
+    [Test]
+    public async Task CandidateContentDigest_MatchesTheSpecifiedTwoEntryVector()
+    {
+        string digest = PipelineProvenanceBoundAssemblyLocator.CalculateReleaseContentDigest(
+        [
+            new("workshop-content", "mod.yaml", 42, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "runtime"),
+            new("workshop-listing", "description.bbcode", 17, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", "description")
+        ]);
+        await Assert.That(digest).IsEqualTo("c599e8d8dd6d307064e20c85381dfe17a1c1b340b688bb3a3cbab40741a2b8ca");
+    }
+
+    public enum CandidateInventoryVariation { Valid, MissingLocale, ExtraLocale, IncludedTemplate, WrongLocaleBytes, SwappedListingRoles, PortableCollision }
+
+    [Test]
+    [Arguments(CandidateInventoryVariation.MissingLocale)]
+    [Arguments(CandidateInventoryVariation.ExtraLocale)]
+    [Arguments(CandidateInventoryVariation.IncludedTemplate)]
+    [Arguments(CandidateInventoryVariation.WrongLocaleBytes)]
+    [Arguments(CandidateInventoryVariation.SwappedListingRoles)]
+    [Arguments(CandidateInventoryVariation.PortableCollision)]
+    public async Task ReleaseCandidate_RejectsSelfConsistentContentOutsideTheSourceContract(CandidateInventoryVariation variation)
+    {
+        using var fixture = new ProvenanceBindingFixture();
+        string candidate = fixture.CreateValidReleaseCandidate(variation);
+        var locator = fixture.CreateLocator(null, candidate);
+        var failure = (await Assert.That(locator.ResolveRequiredReleaseCandidate)
+            .ThrowsExactly<PipelineProvenanceBindingException>())!;
+        await Assert.That(failure.Message).Contains(candidate);
     }
 
     private sealed class ProvenanceBindingFixture : IDisposable
@@ -2322,8 +2359,22 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
                     variableName,
                     out string? value)
                         ? value
-                        : null);
+                        : null,
+                FixtureWorkshopInventory);
         }
+
+        // The fixture's independent source-side inputs exist before any candidate mutation.
+        private static IReadOnlyDictionary<string, ExpectedWorkshopFile> FixtureWorkshopInventory() =>
+            new Dictionary<string, ExpectedWorkshopFile>(StringComparer.Ordinal)
+            {
+                ["workshop-content/mod.yaml"] = new("runtime", CommittedWorkshopInventory.BlobId("staticID: MaksymShostak.DeliveryTemperatureLimit\n"u8.ToArray())),
+                ["workshop-content/mod_info.yaml"] = new("runtime", CommittedWorkshopInventory.BlobId("minimumSupportedBuild: 744825\n"u8.ToArray())),
+                ["workshop-content/DeliveryTemperatureLimit.dll"] = new("runtime", null),
+                ["workshop-content/translations/de.po"] = new("runtime", CommittedWorkshopInventory.BlobId("catalog bytes\n"u8.ToArray())),
+                ["workshop-listing/description.bbcode"] = new("description", CommittedWorkshopInventory.BlobId("Description\r\n"u8.ToArray())),
+                ["workshop-listing/change-notes.bbcode"] = new("change-notes", CommittedWorkshopInventory.BlobId("Changes\r\n"u8.ToArray())),
+                ["workshop-listing/preview.png"] = new("preview", CommittedWorkshopInventory.BlobId([0x89, 0x50, 0x4E, 0x47]))
+            };
 
         internal string CreateValidBuildResult() =>
             CreateValidBuildResultAt(Path.Combine(
@@ -2462,7 +2513,7 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
             WriteJsonNode(buildResultPath, document);
         }
 
-        internal string CreateValidReleaseCandidate()
+        internal string CreateValidReleaseCandidate(CandidateInventoryVariation variation = CandidateInventoryVariation.Valid)
         {
             string candidateDirectory = Path.Combine(
                 ArtifactsRoot,
@@ -2482,6 +2533,9 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
             Directory.CreateDirectory(workshopContentDirectory);
             Directory.CreateDirectory(workshopListingDirectory);
             Directory.CreateDirectory(releaseEvidenceDirectory);
+            Directory.CreateDirectory(Path.Combine(workshopContentDirectory, "translations"));
+            string catalogPath = Path.Combine(workshopContentDirectory, "translations", "de.po");
+            File.WriteAllText(catalogPath, variation == CandidateInventoryVariation.WrongLocaleBytes ? "different\n" : "catalog bytes\n");
 
             CandidateAssemblyPath = Path.Combine(
                 workshopContentDirectory,
@@ -2495,16 +2549,17 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
                 "minimumSupportedBuild: 744825\n");
             File.WriteAllText(
                 Path.Combine(workshopListingDirectory, "description.bbcode"),
-                "Description\n");
+                "Description\r\n");
             File.WriteAllText(
                 Path.Combine(workshopListingDirectory, "change-notes.bbcode"),
-                "Changes\n");
+                "Changes\r\n");
             File.WriteAllBytes(
                 Path.Combine(workshopListingDirectory, "preview.png"),
                 [0x89, 0x50, 0x4E, 0x47]);
 
             releaseEntries =
             [
+                ManifestEntry("workshop-content", "translations/de.po", catalogPath, "runtime"),
                 ManifestEntry(
                     "workshop-content",
                     "DeliveryTemperatureLimit.dll",
@@ -2540,6 +2595,33 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
                     Path.Combine(workshopListingDirectory, "preview.png"),
                     "preview")
             ];
+            if (variation == CandidateInventoryVariation.MissingLocale)
+            {
+                File.Delete(catalogPath);
+                releaseEntries = releaseEntries.Where(e => e.RelativePath != "translations/de.po").ToArray();
+            }
+            else if (variation is CandidateInventoryVariation.ExtraLocale or CandidateInventoryVariation.IncludedTemplate)
+            {
+                string extra = variation == CandidateInventoryVariation.ExtraLocale ? "translations/extra.po" : "translations/template.pot";
+                string path = Path.Combine(workshopContentDirectory, extra);
+                File.WriteAllText(path, "extra fixture bytes");
+                releaseEntries = [.. releaseEntries, ManifestEntry("workshop-content", extra, path, "runtime")];
+            }
+            else if (variation == CandidateInventoryVariation.SwappedListingRoles)
+            {
+                releaseEntries = releaseEntries.Select(e => e.Role switch
+                {
+                    "description" => e with { Role = "change-notes" },
+                    "change-notes" => e with { Role = "description" },
+                    _ => e
+                }).ToArray();
+            }
+            else if (variation == CandidateInventoryVariation.PortableCollision)
+            {
+                var catalog = releaseEntries.Single(e => e.RelativePath == "translations/de.po");
+                releaseEntries = [.. releaseEntries, catalog with { RelativePath = "translations/DE.po" }];
+            }
+
             string releaseContentDigest =
                 CalculateReleaseContentDigest(releaseEntries);
             releaseContentManifestPath = Path.Combine(

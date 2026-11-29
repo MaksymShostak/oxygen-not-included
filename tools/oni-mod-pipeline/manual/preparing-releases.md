@@ -144,6 +144,19 @@ Before installing, open these generated files:
 
 Confirm that the candidate identifies the intended commit and version, contains only the intended runtime and listing files, reports every required automated test as passed, and remains in `awaiting-acceptance` before installation.
 
+For Delivery Temperature Limit, also run the package-boundary tests once against the completed candidate.
+Set `DELIVERY_TEMPERATURE_LIMIT_RELEASE_CANDIDATE_DIRECTORY` for that test process to the exact absolute candidate path printed by preparation.
+Use the same committed checkout and artifact root.
+The independent reader compares the runtime catalogs, metadata, listing bytes and roles with committed Git inputs and checks the DLL against build provenance.
+
+```text
+dotnet test --project mods/delivery-temperature-limit-supercooled/Tests/DeliveryTemperatureLimit.Tests.csproj --configuration Release --no-restore -- --treenode-filter "/*/*/DeliveryTemperaturePackageBoundaryContractTests/*" --report-trx --report-trx-filename exact-candidate.trx --results-directory <external-results-directory>
+```
+
+Retain the TRX outside the candidate under its run ID and content digest.
+Require a passing `ExactReleaseCandidate` package row for that directory.
+The preparation TRX describes the earlier build and remains part of the original evidence.
+
 ## Map candidate areas to the Uploader correctly
 
 | Candidate object                       | Uploader destination | Rule                                                                     |

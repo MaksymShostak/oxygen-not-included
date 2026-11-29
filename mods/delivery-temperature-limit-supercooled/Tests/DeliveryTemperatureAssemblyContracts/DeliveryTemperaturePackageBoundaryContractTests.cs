@@ -47,7 +47,8 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
     {
         Console.WriteLine($"Package contract row: {contractRow}");
         await Assert.That(contractRow).IsEqualTo(artifactKind).Because("The display name and semantic artifact kind must remain identical.");
-        await Assert.That(packageRelativePaths).IsEquivalentTo(ExactRuntimePackageRelativePaths, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because($"{contractRow} is bound to an unexpected package inventory.");
+        if (artifactKind != nameof(DeliveryTemperatureArtifactContractKind.ExactReleaseCandidate))
+            await Assert.That(packageRelativePaths).IsEquivalentTo(ExactRuntimePackageRelativePaths, TUnit.Assertions.Enums.CollectionOrdering.Matching);
         await Assert.That(Path.GetFileName(assemblyPath)).IsEqualTo("DeliveryTemperatureLimit.dll").Because($"{contractRow} is not bound to the declared merged assembly.");
         await Assert.That(File.Exists(assemblyPath)).IsTrue().Because($"{contractRow} assembly does not exist at {assemblyPath}.");
         await AssertPackageMappingsAreExact(
@@ -77,11 +78,9 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
                         packageDirectoryPath,
                         path)
                     .Replace(Path.DirectorySeparatorChar, '/'))
-                .OrderBy(path => Array.IndexOf(
-                    ExactRuntimePackageRelativePaths,
-                    path))
+                .OrderBy(path => path, StringComparer.Ordinal)
                 .ToArray();
-            await Assert.That(actualPackagePaths).IsEquivalentTo(ExactRuntimePackageRelativePaths, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("The immutable release-candidate package contains a missing " +
+            await Assert.That(actualPackagePaths).IsEquivalentTo(packageRelativePaths, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("The immutable release-candidate package contains a missing " +
                 "or undeclared runtime file.");
         }
         else
