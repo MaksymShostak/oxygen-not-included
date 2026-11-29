@@ -135,6 +135,7 @@ public sealed class IntentionalRuntimeContractTests
         "STATUS_REPORT_FAILED",
         "STATUS_LOG_INCLUDED",
         "STATUS_LOG_NOT_INCLUDED",
+        "STATUS_LOG_SHORTENED",
         "STATUS_LOG_UNAVAILABLE",
         "BUTTON_OPEN_LAST_REPORT_FOLDER",
         "BUTTON_COPY_REPORT_SUMMARY",
@@ -350,7 +351,7 @@ public sealed class IntentionalRuntimeContractTests
             source,
             @"public\s+static\s+LocString\s+[A-Za-z0-9_]+\s*=",
             RegexOptions.CultureInvariant).Count;
-        await Assert.That(totalLocStrings).IsEqualTo(82).Because("Total LocString declarations include the two approved runtime failure warnings.");
+        await Assert.That(totalLocStrings).IsEqualTo(83).Because("The approved strings include both runtime failure warnings and the saved shortened-log status.");
         await Assert.That(source).Contains("public static LocString GAMEPLAY_FAILURE =");
         await Assert.That(source).Contains("public static LocString USER_INTERFACE_FAILURE =");
 
