@@ -1,119 +1,108 @@
+"""Exercise the source exporter in isolated real Git repositories."""
+
+import contextlib
 import io
 import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
-from contextlib import redirect_stdout
-from pathlib import Path
 from unittest import mock
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import clean  # noqa: E402
-
-REPO_ROOT = "/repo"
-
-
-def completed(cmd, stdout=""):
-    return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+import clean
 
 
 class CleanScriptTests(unittest.TestCase):
-    def run_main(self, inputs, run_side_effect=None):
-        calls = []
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.child = self.root / "sub"
+        self.child.mkdir()
+        self.tracked = self.root / "tracked"
+        self.git("init", "--quiet")
+        self.tracked.write_bytes(b"committed")
+        (self.root / ".gitignore").write_bytes(b"ignored\nartifacts/\n")
+        (self.root / ".gitattributes").write_bytes(b"exclude-me export-ignore\n")
+        (self.root / "exclude-me").write_bytes(b"export rule")
+        self.git("add", ".")
+        self.git("-c", "user.name=Export Test", "-c", "user.email=test@example.invalid",
+                 "-c", "core.hooksPath=" + str(self.root / "unused-hooks"),
+                 "commit", "--no-gpg-sign", "--quiet", "-m", "Fixture basis")
+        self.tracked.write_bytes(b"staged")
+        self.git("add", "tracked")
+        self.tracked.write_bytes(b"working")
+        (self.root / "ignored").write_bytes(b"ignored work")
+        (self.root / "untracked").write_bytes(b"new work")
+        self.index = self.git("ls-files", "--stage", "-z")
 
-        def fake_run(cmd, **kwargs):
-            calls.append(cmd)
-            if run_side_effect is not None:
-                outcome = run_side_effect(cmd)
-                if isinstance(outcome, BaseException):
-                    raise outcome
-            if cmd[:2] == ["git", "rev-parse"]:
-                return completed(cmd, stdout=REPO_ROOT + "\n")
-            return completed(cmd)
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root)
 
-        with mock.patch("subprocess.run", side_effect=fake_run), \
-                mock.patch("builtins.input", side_effect=inputs), \
-                mock.patch("os.chdir") as chdir, \
-                mock.patch("os.makedirs") as makedirs, \
-                mock.patch("os.system"), \
-                redirect_stdout(io.StringIO()):
-            exit_code = None
-            try:
-                clean.main()
-            except SystemExit as exc:
-                exit_code = exc.code
-        return exit_code, calls, chdir, makedirs
+    def invoke(self, answer):
+        with contextlib.chdir(self.child), mock.patch("builtins.input", side_effect=[answer]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return clean.main()
 
-    def test_keyboard_interrupt_at_first_prompt_exits_130(self):
-        exit_code, calls, _, _ = self.run_main(KeyboardInterrupt)
-        self.assertEqual(exit_code, clean.EXIT_INTERRUPTED)
-        self.assertFalse(any(cmd[1] in ("clean", "checkout", "reset") for cmd in calls))
+    def assert_work_preserved(self):
+        self.assertEqual(self.git("ls-files", "--stage", "-z"), self.index)
+        self.assertEqual(self.tracked.read_bytes(), b"working")
+        self.assertEqual((self.root / "ignored").read_bytes(), b"ignored work")
+        self.assertEqual((self.root / "untracked").read_bytes(), b"new work")
 
-    def test_eof_at_first_prompt_exits_non_zero(self):
-        exit_code, calls, _, _ = self.run_main(EOFError)
-        self.assertEqual(exit_code, clean.EXIT_FAILURE)
-        self.assertFalse(any(cmd[1] in ("clean", "checkout", "reset") for cmd in calls))
+    def test_declining_export_never_requests_a_worktree_or_index_change(self):
+        for answer, expected in [("", 0), ("no", 0), ("anything", 0),
+                                 (KeyboardInterrupt(), 130), (EOFError(), 1)]:
+            with self.subTest(answer=answer):
+                self.assertEqual(self.invoke(answer), expected)
+                self.assertFalse((self.root / "artifacts").exists())
+                self.assert_work_preserved()
 
-    def test_keyboard_interrupt_at_zip_prompt_exits_130(self):
-        exit_code, _, _, _ = self.run_main(["", KeyboardInterrupt])
-        self.assertEqual(exit_code, clean.EXIT_INTERRUPTED)
+    def test_export_from_subdirectory_uses_committed_bytes_and_export_rules(self):
+        self.assertEqual(self.invoke("YES"), 0)
+        destination = self.root / clean.ZIP_PATH
+        with zipfile.ZipFile(destination) as archive:
+            self.assertEqual(set(archive.namelist()), {".gitignore", ".gitattributes", "tracked"})
+            self.assertEqual(archive.read("tracked"), b"committed")
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+        self.assert_work_preserved()
 
-    def test_git_status_failure_aborts_before_destructive_steps(self):
-        def fail_status(cmd):
-            if cmd[:2] == ["git", "status"]:
-                return subprocess.CalledProcessError(128, cmd)
-            return None
+    def test_existing_archive_is_preserved(self):
+        destination = self.root / clean.ZIP_PATH
+        destination.parent.mkdir()
+        destination.write_bytes(b"earlier archive")
+        self.assertEqual(self.invoke("yes"), 1)
+        self.assertEqual(destination.read_bytes(), b"earlier archive")
+        self.assert_work_preserved()
 
-        exit_code, calls, _, _ = self.run_main(["", "n"], fail_status)
-        self.assertEqual(exit_code, clean.EXIT_FAILURE)
-        self.assertEqual(calls[-1][:2], ["git", "status"])
+    def test_concurrent_destination_survives_publication_collision(self):
+        link = os.link
 
-    def test_missing_git_executable_exits_non_zero(self):
-        exit_code, calls, _, _ = self.run_main(
-            ["", "n"], lambda cmd: FileNotFoundError(2, "git not found"))
-        self.assertEqual(exit_code, clean.EXIT_FAILURE)
-        self.assertEqual(len(calls), 1)
+        def publish_after_competitor(stage, destination):
+            destination.write_bytes(b"concurrent archive")
+            link(stage, destination)
 
-    def test_clean_failure_aborts_before_checkout(self):
-        def fail_clean(cmd):
-            if cmd[:2] == ["git", "clean"]:
-                return subprocess.CalledProcessError(1, cmd)
-            return None
+        with mock.patch.object(clean.os, "link", side_effect=publish_after_competitor):
+            self.assertEqual(self.invoke("yes"), 1)
+        destination = self.root / clean.ZIP_PATH
+        self.assertEqual(destination.read_bytes(), b"concurrent archive")
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+        self.assert_work_preserved()
 
-        exit_code, calls, _, _ = self.run_main(["", "n"], fail_clean)
-        self.assertEqual(exit_code, clean.EXIT_FAILURE)
-        self.assertNotIn(["git", "checkout", "--", "."], calls)
+    def test_failed_archive_and_interruption_clean_only_owned_stage(self):
+        for failure in [subprocess.CalledProcessError(1, "git archive"), KeyboardInterrupt()]:
+            with self.subTest(failure=failure), mock.patch.object(clean.subprocess, "run", side_effect=failure):
+                with self.assertRaises(type(failure)):
+                    clean.export_commit(self.root, "HEAD")
+            self.assertEqual(list((self.root / "artifacts").iterdir()), [])
+            self.assert_work_preserved()
 
-    def test_runs_from_repository_root(self):
-        exit_code, calls, chdir, _ = self.run_main(["", "n"])
-        self.assertIsNone(exit_code)
-        self.assertEqual(calls[0], ["git", "rev-parse", "--show-toplevel"])
-        chdir.assert_called_once_with(REPO_ROOT)
-
-    def test_unstages_then_cleans_excluding_venv_then_checks_out(self):
-        _, calls, _, _ = self.run_main(["", "n"])
-        self.assertEqual(calls[2:], [
-            ["git", "reset", "--quiet", "HEAD"],
-            ["git", "clean", "-idx", "-e", ".venv/", "."],
-            ["git", "checkout", "--", "."],
-        ])
-
-    def test_zip_export_writes_into_ignored_artifacts_directory(self):
-        exit_code, calls, _, makedirs = self.run_main(["", "y"])
-        self.assertIsNone(exit_code)
-        self.assertEqual(calls[-1], ["git", "archive", "--format=zip", "HEAD", "-o", clean.ZIP_PATH])
-        self.assertEqual(os.path.dirname(clean.ZIP_PATH), "artifacts")
-        makedirs.assert_called_once_with("artifacts", exist_ok=True)
-
-    def test_zip_export_failure_exits_non_zero(self):
-        def fail_archive(cmd):
-            if cmd[:2] == ["git", "archive"]:
-                return subprocess.CalledProcessError(128, cmd)
-            return None
-
-        exit_code, _, _, _ = self.run_main(["", "y"], fail_archive)
-        self.assertEqual(exit_code, clean.EXIT_FAILURE)
+    def test_missing_git_is_an_error(self):
+        with mock.patch.object(clean.subprocess, "check_output", side_effect=FileNotFoundError("git")):
+            self.assertEqual(self.invoke("yes"), 1)
 
 
 if __name__ == "__main__":

@@ -1,82 +1,59 @@
+"""Show repository status and optionally export committed source to a new ZIP."""
+
 import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 EXIT_FAILURE = 1
 EXIT_INTERRUPTED = 130
-ZIP_PATH = os.path.join("artifacts", "release-source.zip")
+ZIP_PATH = Path("artifacts", "release-source.zip")
 
-def print_yellow(text):
-    print(f"\033[93m{text}\033[0m")
 
-def print_cyan(text):
-    print(f"\033[96m{text}\033[0m")
+def export_commit(root, commit):
+    """Publish a completed Git archive without replacing an existing destination."""
+    destination = root / ZIP_PATH
+    directory = destination.parent
+    directory.mkdir(exist_ok=True)
+    if directory.is_symlink() or directory.is_junction():
+        raise OSError(f"Archive directory must be an ordinary directory: {directory}")
+    if os.path.lexists(destination):
+        raise FileExistsError(f"Archive destination is already occupied: {destination}")
 
-def print_green(text):
-    print(f"\033[92m{text}\033[0m")
+    with tempfile.NamedTemporaryFile(dir=directory, prefix=".release-source-", suffix=".tmp",
+                                     delete_on_close=False) as stage:
+        subprocess.run(["git", "archive", "--format=zip", commit], cwd=root,
+                       stdout=stage, check=True)
+        stage.flush()
+        stage.close()
+        # Linking the fully written sibling is create-new, including when another
+        # exporter wins after the initial check. The context removes only this stage.
+        os.link(stage.name, destination)
+    return destination
 
-def run_command(cmd, capture_output=False):
-    try:
-        result = subprocess.run(cmd, text=True, check=True, capture_output=capture_output)
-        return result
-    except (subprocess.CalledProcessError, OSError) as e:
-        print(f"Error executing command: {e}")
-        return None
-
-def require_command(cmd, capture_output=False):
-    result = run_command(cmd, capture_output=capture_output)
-    if result is None:
-        print(f"Aborting: {' '.join(cmd)} failed.")
-        sys.exit(EXIT_FAILURE)
-    return result
-
-def prompt(message):
-    try:
-        return input(message)
-    except KeyboardInterrupt:
-        print("\nCancelled.")
-        sys.exit(EXIT_INTERRUPTED)
-    except EOFError:
-        print("\nCancelled: no input available.")
-        sys.exit(EXIT_FAILURE)
 
 def main():
-    # Enable ANSI escape sequences on Windows
-    if sys.platform == "win32":
-        os.system("")
+    """Display status and export HEAD only after an affirmative response."""
+    try:
+        root = Path(subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\r\n"))
+        print("Git status:", flush=True)
+        subprocess.run(["git", "--no-optional-locks", "status", "--porcelain"], cwd=root, check=True)
+        answer = input("Export committed HEAD to artifacts/release-source.zip? (y/N): ")
+        if answer.strip().lower() in {"y", "yes"}:
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=root, text=True).strip()
+            destination = export_commit(root, commit)
+            print(f"Exported {commit} to {destination}")
+        return 0
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    except (EOFError, OSError, subprocess.CalledProcessError) as error:
+        print(f"Source export stopped: {error}", file=sys.stderr)
+        return EXIT_FAILURE
 
-    # Anchor every Git operation and the exported archive to the repository root
-    repo_root = require_command(["git", "rev-parse", "--show-toplevel"], capture_output=True).stdout.strip()
-    os.chdir(repo_root)
-
-    print_yellow("Remember to update version!")
-    print_yellow("Make sure the built binary does not contain temporary code!\n")
-
-    print_cyan("Git status:")
-    require_command(["git", "status", "--porcelain"])
-
-    prompt("\nPress Enter to continue clean, or Ctrl+C to cancel...")
-
-    # Unstage everything so staged additions are offered to the interactive clean
-    print_cyan("\nUnstaging changes...")
-    require_command(["git", "reset", "--quiet", "HEAD"])
-
-    # Clean untracked files interactively, keeping the active virtual environment
-    print_cyan("\nCleaning untracked files...")
-    require_command(["git", "clean", "-idx", "-e", ".venv/", "."])
-
-    # Revert changes to tracked files
-    print_cyan("\nResetting tracked files...")
-    require_command(["git", "checkout", "--", "."])
-
-    # Ask to export source zip
-    zip_confirm = prompt("\nWould you like to export a clean source ZIP for release? (y/N): ").strip().lower()
-
-    if zip_confirm in ("y", "yes"):
-        print_cyan(f"Exporting repository to {ZIP_PATH}...")
-        os.makedirs(os.path.dirname(ZIP_PATH), exist_ok=True)
-        require_command(["git", "archive", "--format=zip", "HEAD", "-o", ZIP_PATH])
-        print_green(f"Export complete! Saved to: {ZIP_PATH}")
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
