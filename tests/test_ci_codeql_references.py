@@ -156,7 +156,9 @@ class GameReferenceIntegrityTests(unittest.TestCase):
     def test_native_download_uses_exact_data_only_package_and_transient_credentials(self):
         work = self.root / "download"
         work.mkdir()
-        with patch.dict(os.environ, {"ONI_REFERENCES_TOKEN": "fixture-secret"}), \
+        # The mock restore receives an explicit child environment. Keep fixture credentials
+        # out of the process and preserve inherited empty Git configuration values on Windows.
+        with patch.object(os, "environ", {**os.environ, "ONI_REFERENCES_TOKEN": "fixture-secret"}), \
                 patch.object(references.subprocess, "run") as run:
             references.download(self.catalog, work)
         arguments = run.call_args.args[0]
