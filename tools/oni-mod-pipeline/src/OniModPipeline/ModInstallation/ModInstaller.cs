@@ -542,6 +542,7 @@ internal sealed class ModInstaller : IModInstaller
                     layout.Destination,
                     installedAtUtc,
                     InstalledFilesVerified: true);
+                EnsureRegularDirectory(Path.GetDirectoryName(receiptRequest.Path)!, "release evidence");
                 await operations.WriteJsonCreateNewAsync(
                     receiptRequest.Path,
                     receipt,
@@ -709,6 +710,7 @@ internal sealed class ModInstaller : IModInstaller
     {
         var layout = CandidateLayout.FromCandidateDirectory(candidateDirectory);
         EnsureRegularDirectory(layout.CandidateDirectory, "release candidate");
+        EnsureRegularDirectory(layout.ReleaseEvidenceDirectory, "release evidence");
         var manifest = ReadJsonFile<ReleaseContentManifest>(
             layout.ReleaseContentManifestPath);
         var provenance = ReadJsonFile<BuildProvenance>(layout.BuildProvenancePath);

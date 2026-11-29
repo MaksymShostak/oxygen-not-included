@@ -92,6 +92,27 @@ public sealed class ModInstallerTests
     }
 
     [Test]
+    public async Task InstallCandidateAsync_RejectsALinkedEvidenceDirectoryBeforeReadingAnyMetadata()
+    {
+        await using var fixture = await InstallerFixture.CreateAsync();
+        string evidence = Path.GetDirectoryName(fixture.InstallationReceiptPath)!;
+        Directory.Move(evidence, evidence + "-fixture-original");
+        string outside = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(fixture.CandidateDirectory)!, "empty-evidence")).FullName;
+        string link = await TestDirectoryLink.CreateAsync(fixture.CandidateDirectory, "release-evidence", "../empty-evidence");
+        try
+        {
+            var result = await fixture.Installer.InstallCandidateAsync(fixture.CandidateDirectory,
+                InstallTarget.Dev, fixture.Environment, CancellationToken.None);
+            await Assert.That(result.IsSuccess).IsFalse();
+            await Assert.That(result.Diagnostics.Single().Evidence).Contains("release evidence");
+            await Assert.That(result.Diagnostics.Single().Evidence).Contains("non-linked directory");
+            await Assert.That(Directory.GetFileSystemEntries(outside)).IsEmpty();
+            await Assert.That(Directory.Exists(fixture.Destination)).IsFalse();
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    [Test]
     public async Task InstallCandidateAsync_WhenOwnedDestinationExists_ReplacesItThroughVerifiedSiblingStaging()
     {
         await using var fixture = await InstallerFixture.CreateAsync();
