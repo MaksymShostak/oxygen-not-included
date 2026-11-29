@@ -85,16 +85,37 @@ class CleanScriptTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), b"earlier archive")
         self.assert_work_preserved()
 
-    def test_concurrent_destination_survives_publication_collision(self):
-        link = os.link
-
-        def publish_after_competitor(stage, destination):
-            destination.write_bytes(b"concurrent archive")
-            link(stage, destination)
-
-        with mock.patch.object(clean.os, "link", side_effect=publish_after_competitor):
+    def test_linked_artifacts_directory_is_rejected_before_export(self):
+        neighbor = self.root / "neighbor"
+        neighbor.mkdir()
+        destination = self.root / clean.ZIP_PATH.parent
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/j", "artifacts", "neighbor"],
+                           cwd=self.root, env=self.git_env, check=True, capture_output=True)
+        else:
+            destination.symlink_to(neighbor, target_is_directory=True)
+        try:
             self.assertEqual(self.invoke("yes"), 1)
+            self.assertEqual(list(neighbor.iterdir()), [])
+            self.assert_work_preserved()
+        finally:
+            if os.name == "nt":
+                destination.rmdir()
+            else:
+                destination.unlink()
+
+    def test_concurrent_destination_survives_publication_collision(self):
+        run = subprocess.run
         destination = self.root / clean.ZIP_PATH
+
+        def complete_git_then_publish_competitor(args, **kwargs):
+            result = run(args, **kwargs)
+            if args[:2] == ["git", "archive"]:
+                destination.write_bytes(b"concurrent archive")
+            return result
+
+        with mock.patch.object(clean.subprocess, "run", side_effect=complete_git_then_publish_competitor):
+            self.assertEqual(self.invoke("yes"), 1)
         self.assertEqual(destination.read_bytes(), b"concurrent archive")
         self.assertEqual(list(destination.parent.iterdir()), [destination])
         self.assert_work_preserved()
@@ -106,6 +127,33 @@ class CleanScriptTests(unittest.TestCase):
                     clean.export_commit(self.root, "HEAD")
             self.assertEqual(list((self.root / "artifacts").iterdir()), [])
             self.assert_work_preserved()
+
+    def test_publication_never_reopens_a_visible_staging_filename(self):
+        native_link = os.link
+        native_run = subprocess.run
+        emitted = []
+
+        def observe_git_output(args, **kwargs):
+            result = native_run(args, **kwargs)
+            if args[:2] == ["git", "archive"]:
+                emitted.append(os.fstat(kwargs["stdout"].fileno()))
+            return result
+
+        def checked_link(source, destination, *args, **kwargs):
+            # Linux can link an open anonymous file via procfs. A visible source
+            # pathname here would lose the identity of the file Git actually wrote.
+            self.assertRegex(os.fsdecode(source), r"^/proc/self/fd/[0-9]+$")
+            self.assertIsInstance(kwargs.get("dst_dir_fd"), int)
+            return native_link(source, destination, *args, **kwargs)
+
+        with mock.patch.object(clean.os, "link", side_effect=checked_link), \
+                mock.patch.object(clean.subprocess, "run", side_effect=observe_git_output):
+            self.assertEqual(self.invoke("yes"), 0)
+        self.assertEqual(len(emitted), 1)
+        if sys.platform != "darwin":  # Darwin's atomic clone has its own file identity.
+            self.assertTrue(os.path.samestat(emitted[0], (self.root / clean.ZIP_PATH).stat()))
+        with zipfile.ZipFile(self.root / clean.ZIP_PATH) as archive:
+            self.assertEqual(archive.read("tracked"), b"committed")
 
     def test_missing_git_is_an_error(self):
         with mock.patch.object(clean.subprocess, "check_output", side_effect=FileNotFoundError("git")):

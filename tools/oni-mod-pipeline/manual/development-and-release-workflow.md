@@ -3,6 +3,15 @@
 ONI Mod Pipeline is the repository's supported workflow for developing an Oxygen Not Included mod, producing exact test and build artifacts, preparing an immutable release candidate, recording human acceptance, and proving that the candidate is ready for a deliberate manual ONI Uploader handoff.
 The user-facing command is `oni-mod-pipeline`.
 
+For a ZIP of the committed Git tree, run `python clean.py` from the checkout and choose export at the prompt.
+The helper displays status and publishes a complete archive at `artifacts/release-source.zip` only when the destination is vacant.
+It keeps the staged file and output directory open through publication.
+Windows uses a handle-relative rename and Linux links an anonymous file on filesystems supporting `O_TMPFILE`.
+On macOS, the private temporary directory and output must be on the same clone-capable volume.
+If that requires a different temp directory, select a private directory on the destination volume through `TMPDIR` for that process.
+An unavailable publication primitive causes the export to fail safely.
+[Windows rename contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information) · [Linux anonymous temporary files](https://man7.org/linux/man-pages/man2/open.2.html) · [Darwin file cloning](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/clonefile.2)
+
 > [!IMPORTANT]
 > ONI Mod Pipeline stops at `ready-for-upload`.
 > It does not change Workshop subscriptions or enabled-mod state, open or populate the ONI Uploader, use Steam credentials, or select **Publish**.
