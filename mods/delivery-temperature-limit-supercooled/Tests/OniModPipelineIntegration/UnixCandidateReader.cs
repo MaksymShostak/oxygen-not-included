@@ -58,8 +58,25 @@ internal static class UnixCandidateReader
             else:
                 expected = json.load(sys.stdin)
                 observed = {}
+                seen = set()
+                primary = 'workshop-content/DeliveryTemperatureLimit.dll'
+                def measure(fd, name, key):
+                    with ordinary(fd, name) as f:
+                        identity = os.fstat(f.fileno())
+                        size = identity.st_size
+                        if size != expected[key]:
+                            raise ValueError('Wrong candidate file length: ' + key)
+                        sha = hashlib.sha256()
+                        blob = hashlib.sha1(b'blob ' + str(size).encode('ascii') + b'\0', usedforsecurity=False)
+                        for block in chunks(f, size):
+                            sha.update(block)
+                            blob.update(block)
+                        stable(f, identity, fd, name)
+                        observed[key] = dict(Length=size, Sha256=sha.hexdigest(), Blob=blob.hexdigest())
                 for area in ('workshop-content', 'workshop-listing'):
                     area_fd = directory(root, area)
+                    if area == 'workshop-content':
+                        content_fd = area_fd
                     def fail(error):
                         raise error
                     for folder, dirs, files, fd in os.fwalk('.', dir_fd=area_fd, follow_symlinks=False, onerror=fail):
@@ -68,22 +85,14 @@ internal static class UnixCandidateReader
                                 raise ValueError('Linked candidate directory: ' + child)
                         for name in files:
                             key = area + '/' + os.path.normpath(os.path.join(folder, name))
-                            if key not in expected or key in observed:
+                            if key not in expected or key in seen:
                                 raise ValueError('Unexpected candidate path: ' + key)
-                            with ordinary(fd, name) as f:
-                                identity = os.fstat(f.fileno())
-                                size = identity.st_size
-                                if size != expected[key]:
-                                    raise ValueError('Wrong candidate file length: ' + key)
-                                sha = hashlib.sha256()
-                                blob = hashlib.sha1(b'blob ' + str(size).encode('ascii') + b'\0', usedforsecurity=False)
-                                for block in chunks(f, size):
-                                    sha.update(block)
-                                    blob.update(block)
-                                stable(f, identity, fd, name)
-                                observed[key] = dict(Length=size, Sha256=sha.hexdigest(), Blob=blob.hexdigest())
-                if observed.keys() != expected.keys():
+                            seen.add(key)
+                            if key != primary:
+                                measure(fd, name, key)
+                if seen != expected.keys():
                     raise ValueError('Missing candidate files')
+                measure(content_fd, 'DeliveryTemperatureLimit.dll', primary)
                 print(json.dumps(observed))
         """;
 

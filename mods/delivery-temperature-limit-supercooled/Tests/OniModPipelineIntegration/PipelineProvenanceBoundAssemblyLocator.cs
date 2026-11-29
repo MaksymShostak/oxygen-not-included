@@ -848,29 +848,29 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         string workshopContentDirectory = CanonicalizeCandidatePath(
             Path.Combine(canonicalCandidateDirectory, "workshop-content"),
             ExpectedPathKind.Directory,
-            suppliedDirectory,
+            canonicalCandidateDirectory,
             "workshop-content directory");
         string workshopListingDirectory = CanonicalizeCandidatePath(
             Path.Combine(canonicalCandidateDirectory, "workshop-listing"),
             ExpectedPathKind.Directory,
-            suppliedDirectory,
+            canonicalCandidateDirectory,
             "workshop-listing directory");
         string releaseEvidenceDirectory = CanonicalizeCandidatePath(
             Path.Combine(canonicalCandidateDirectory, "release-evidence"),
             ExpectedPathKind.Directory,
-            suppliedDirectory,
+            canonicalCandidateDirectory,
             "release-evidence directory");
         string manifestPath = CanonicalizeCandidatePath(
             Path.Combine(
                 releaseEvidenceDirectory,
                 "release-content-manifest.json"),
             ExpectedPathKind.File,
-            suppliedDirectory,
+            canonicalCandidateDirectory,
             "release-content manifest");
         string provenancePath = CanonicalizeCandidatePath(
             Path.Combine(releaseEvidenceDirectory, "build-provenance.json"),
             ExpectedPathKind.File,
-            suppliedDirectory,
+            canonicalCandidateDirectory,
             "build provenance");
 
         using JsonDocument manifestDocument = JsonDocument.Parse(
@@ -912,66 +912,14 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
                     $"{entry.ContentArea}/{entry.RelativePath}");
             }
 
-            string contentRoot = entry.ContentArea == "workshop-content"
-                ? workshopContentDirectory
-                : workshopListingDirectory;
-            string manifestFilePath = CanonicalizeCandidatePath(
-                Path.Combine(
-                    contentRoot,
-                    entry.RelativePath.Replace(
-                        '/',
-                        Path.DirectorySeparatorChar)),
-                ExpectedPathKind.File,
-                suppliedDirectory,
-                $"manifest entry {entry.ContentArea}/{entry.RelativePath}");
-            RequireDescendant(
-                contentRoot,
-                manifestFilePath,
-                () => InvalidCandidate(
-                    suppliedDirectory,
-                    $"manifest entry '{entry.RelativePath}' escapes " +
-                    $"{entry.ContentArea}"));
             string candidatePath = entry.ContentArea + "/" + entry.RelativePath;
             if (!expectedInventory.TryGetValue(candidatePath, out var expected) || entry.Role != expected.Role)
                 throw InvalidCandidate(suppliedDirectory, $"Unexpected path or role for '{candidatePath}'.");
-            if (OperatingSystem.IsWindows())
-            {
-                using var content = File.OpenRead(manifestFilePath);
-                try
-                {
-                    var observed = CommittedWorkshopInventory.Measure(content, entry.ByteLength, expected.GitBlobId is not null);
-                    if (observed.Sha256 != entry.Sha256 || observed.Blob != expected.GitBlobId)
-                        throw InvalidCandidate(suppliedDirectory, $"'{candidatePath}' differs from its manifest or committed input.");
-                }
-                catch (Exception error) when (error is IOException or InvalidDataException)
-                {
-                    throw InvalidCandidate(suppliedDirectory, $"Could not bind bytes for '{candidatePath}'.", error);
-                }
-            }
             entries.Add(entry);
         }
         if (entries.Count != expectedInventory.Count)
             throw InvalidCandidate(suppliedDirectory, "The manifest is missing committed Workshop inputs.");
 
-        if (OperatingSystem.IsWindows())
-        {
-            AssertExactManifestInventory(workshopContentDirectory, "workshop-content", entries, suppliedDirectory);
-            AssertExactManifestInventory(workshopListingDirectory, "workshop-listing", entries, suppliedDirectory);
-        }
-        else
-        {
-            // One descriptor-relative walk verifies physical names and rejects special files before reading them.
-            var measurements = UnixCandidateReader.Measure(canonicalCandidateDirectory,
-                entries.ToDictionary(e => e.ContentArea + "/" + e.RelativePath, e => e.ByteLength, StringComparer.Ordinal));
-            foreach (var entry in entries)
-            {
-                string key = entry.ContentArea + "/" + entry.RelativePath;
-                string? sourceBlob = expectedInventory[key].GitBlobId;
-                if (!measurements.TryGetValue(key, out var measured) || measured.Length != entry.ByteLength ||
-                    measured.Sha256 != entry.Sha256 || sourceBlob is not null && measured.Blob != sourceBlob)
-                    throw InvalidCandidate(suppliedDirectory, $"'{key}' differs from its manifest or committed input.");
-            }
-        }
 
         string recordedContentDigest = RequireLowercaseSha256(
             RequireString(
@@ -1013,7 +961,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
                 workshopContentDirectory,
                 DeliveryTemperatureAssemblyFileName),
             ExpectedPathKind.File,
-            suppliedDirectory,
+            canonicalCandidateDirectory,
             "candidate assembly");
 
         using JsonDocument provenanceDocument = JsonDocument.Parse(
@@ -1246,6 +1194,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
                 "digest exactly once");
         }
 
+        VerifyFinalCandidateFiles(canonicalCandidateDirectory, workshopContentDirectory, workshopListingDirectory,
+            entries, assemblyEntry, expectedInventory);
         return new PipelineProvenanceBoundAssembly(
             PipelineProvenanceBoundAssemblyKind.ExactReleaseCandidate,
             candidateAssemblyPath,
@@ -1258,6 +1208,53 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             recordedFileVersion,
             recordedTargetFrameworkName,
             recordedContentDigest);
+    }
+
+    private static void VerifyFinalCandidateFiles(string candidate, string contentRoot, string listingRoot,
+        IReadOnlyList<ReleaseContentEvidenceEntry> entries, ReleaseContentEvidenceEntry primaryDll,
+        IReadOnlyDictionary<string, ExpectedWorkshopFile> expectedInventory)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var measurements = UnixCandidateReader.Measure(candidate,
+                entries.ToDictionary(e => e.ContentArea + "/" + e.RelativePath, e => e.ByteLength, StringComparer.Ordinal));
+            foreach (var entry in entries)
+            {
+                string key = entry.ContentArea + "/" + entry.RelativePath;
+                string? sourceBlob = expectedInventory[key].GitBlobId;
+                if (!measurements.TryGetValue(key, out var measured) || measured.Length != entry.ByteLength ||
+                    measured.Sha256 != entry.Sha256 || sourceBlob is not null && measured.Blob != sourceBlob)
+                    throw InvalidCandidate(candidate, $"'{key}' differs from its manifest or committed input.");
+            }
+            return;
+        }
+
+        AssertExactManifestInventory(contentRoot, "workshop-content", entries, candidate);
+        AssertExactManifestInventory(listingRoot, "workshop-listing", entries, candidate);
+        void MeasureFile(ReleaseContentEvidenceEntry entry)
+        {
+            string key = entry.ContentArea + "/" + entry.RelativePath;
+            string root = entry.ContentArea == "workshop-content" ? contentRoot : listingRoot;
+            string path = CanonicalizeCandidatePath(Path.Combine(root, entry.RelativePath.Replace('/', Path.DirectorySeparatorChar)),
+                ExpectedPathKind.File, candidate, key);
+            string? sourceBlob = expectedInventory[key].GitBlobId;
+            try
+            {
+                using var content = File.OpenRead(path);
+                var observed = CommittedWorkshopInventory.Measure(content, entry.ByteLength, sourceBlob is not null);
+                if (observed.Sha256 != entry.Sha256 || observed.Blob != sourceBlob)
+                    throw InvalidCandidate(candidate, $"'{key}' differs from its manifest or committed input.");
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException)
+            {
+                throw InvalidCandidate(candidate, $"Could not bind bytes for '{key}'.", error);
+            }
+        }
+
+        foreach (var entry in entries)
+            if (entry != primaryDll) MeasureFile(entry);
+        // The bound DLL path is handed to the assembly contract. Observe its bytes last.
+        MeasureFile(primaryDll);
     }
 
     private static ReleaseContentEvidenceEntry ReadReleaseContentEntry(
@@ -1448,19 +1445,22 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
     private static string CanonicalizeCandidatePath(
         string path,
         ExpectedPathKind expectedPathKind,
-        string suppliedCandidateDirectory,
+        string canonicalCandidateDirectory,
         string semanticName)
     {
         try
         {
-            return CanonicalizeExistingPath(path, expectedPathKind);
+            string resolved = CanonicalizeExistingPath(path, expectedPathKind, rejectLinks: true);
+            RequireDescendant(canonicalCandidateDirectory, resolved,
+                () => InvalidCandidate(canonicalCandidateDirectory, $"{semanticName} escapes the selected candidate."));
+            return resolved;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or
             ArgumentException)
         {
             throw InvalidCandidate(
-                suppliedCandidateDirectory,
+                canonicalCandidateDirectory,
                 $"{semanticName} '{path}' is not one canonical existing " +
                 expectedPathKind.ToString().ToLowerInvariant(),
                 exception);
@@ -1474,7 +1474,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
     /// </summary>
     private static string CanonicalizeExistingPath(
         string path,
-        ExpectedPathKind expectedPathKind)
+        ExpectedPathKind expectedPathKind,
+        bool rejectLinks = false)
     {
         if (!Path.IsPathFullyQualified(path))
         {
@@ -1521,8 +1522,9 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
                 ? new DirectoryInfo(candidatePath)
                 : new FileInfo(candidatePath);
             fileSystemInfo.Refresh();
-            if ((fileSystemInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            if ((fileSystemInfo.Attributes & FileAttributes.ReparsePoint) != 0 || rejectLinks && fileSystemInfo.LinkTarget is not null)
             {
+                if (rejectLinks) throw new IOException($"Linked entry in candidate path: {candidatePath}");
                 FileSystemInfo resolvedTarget =
                     fileSystemInfo.ResolveLinkTarget(returnFinalTarget: true) ??
                     throw new IOException(
@@ -2300,6 +2302,53 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
         await Assert.That(() => CommittedWorkshopInventory.Measure(content, 2, true)).ThrowsExactly<InvalidDataException>();
         content.Position = 0;
         await Assert.That(() => CommittedWorkshopInventory.Measure(content, 4, true)).ThrowsExactly<EndOfStreamException>();
+    }
+
+    [Test]
+    [Arguments("workshop-content")]
+    [Arguments("workshop-listing")]
+    [Arguments("release-evidence")]
+    public async Task ReleaseCandidate_RejectsLinkedAreaEvenWhenEveryByteMatches(string area)
+    {
+        using var fixture = new ProvenanceBindingFixture();
+        string candidate = fixture.CreateValidReleaseCandidate();
+        string link = Path.Combine(candidate, area);
+        string external = Path.Combine(Path.GetDirectoryName(candidate)!, "external-" + area);
+        Directory.Move(link, external);
+        if (OperatingSystem.IsWindows())
+        {
+            // The only shell arguments are fixed test-case names relative to the disposable candidate.
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+            {
+                WorkingDirectory = candidate, UseShellExecute = false, CreateNoWindow = true
+            };
+            foreach (string arg in new[] { "/d", "/c", "mklink", "/j", area, "..\\external-" + area })
+                start.ArgumentList.Add(arg);
+            using var child = Process.Start(start)!;
+            await child.WaitForExitAsync();
+            await Assert.That(child.ExitCode).IsEqualTo(0);
+        }
+        else Directory.CreateSymbolicLink(link, external);
+        try
+        {
+            await Assert.That((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0).IsTrue();
+            var error = (await Assert.That(fixture.CreateLocator(null, candidate).ResolveRequiredReleaseCandidate)
+                .ThrowsExactly<PipelineProvenanceBindingException>())!;
+            await Assert.That(error.ToString()).Contains(area);
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    [Test]
+    public async Task ReleaseCandidate_ValidatesProvenanceBeforeItsFinalDllMeasurement()
+    {
+        using var fixture = new ProvenanceBindingFixture();
+        string candidate = fixture.CreateValidReleaseCandidate();
+        await fixture.ApplyReleaseCandidateMutation(ReleaseCandidateMutation.WrongStaticId);
+        await fixture.ApplyReleaseCandidateMutation(ReleaseCandidateMutation.ChangedCandidateAssembly);
+        var error = (await Assert.That(fixture.CreateLocator(null, candidate).ResolveRequiredReleaseCandidate)
+            .ThrowsExactly<PipelineProvenanceBindingException>())!;
+        await Assert.That(error.Message).Contains("provenance staticId");
     }
 
     [Test]
