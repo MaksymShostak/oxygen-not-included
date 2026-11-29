@@ -874,7 +874,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             "build provenance");
 
         using JsonDocument manifestDocument = JsonDocument.Parse(
-            File.ReadAllBytes(manifestPath));
+            OperatingSystem.IsWindows() ? File.ReadAllBytes(manifestPath)
+                : UnixCandidateReader.ReadEvidence(canonicalCandidateDirectory, "release-content-manifest.json"));
         JsonElement manifest = manifestDocument.RootElement;
         RequireObject(manifest, "release content manifest", suppliedDirectory, true);
         if (RequireInt32(
@@ -933,32 +934,44 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             string candidatePath = entry.ContentArea + "/" + entry.RelativePath;
             if (!expectedInventory.TryGetValue(candidatePath, out var expected) || entry.Role != expected.Role)
                 throw InvalidCandidate(suppliedDirectory, $"Unexpected path or role for '{candidatePath}'.");
-            using var content = File.OpenRead(manifestFilePath);
-            try
+            if (OperatingSystem.IsWindows())
             {
-                var observed = CommittedWorkshopInventory.Measure(content, entry.ByteLength, expected.GitBlobId is not null);
-                if (observed.Sha256 != entry.Sha256 || observed.Blob != expected.GitBlobId)
-                    throw InvalidCandidate(suppliedDirectory, $"'{candidatePath}' differs from its manifest or committed input.");
-            }
-            catch (Exception error) when (error is IOException or InvalidDataException)
-            {
-                throw InvalidCandidate(suppliedDirectory, $"Could not bind bytes for '{candidatePath}'.", error);
+                using var content = File.OpenRead(manifestFilePath);
+                try
+                {
+                    var observed = CommittedWorkshopInventory.Measure(content, entry.ByteLength, expected.GitBlobId is not null);
+                    if (observed.Sha256 != entry.Sha256 || observed.Blob != expected.GitBlobId)
+                        throw InvalidCandidate(suppliedDirectory, $"'{candidatePath}' differs from its manifest or committed input.");
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException)
+                {
+                    throw InvalidCandidate(suppliedDirectory, $"Could not bind bytes for '{candidatePath}'.", error);
+                }
             }
             entries.Add(entry);
         }
         if (entries.Count != expectedInventory.Count)
             throw InvalidCandidate(suppliedDirectory, "The manifest is missing committed Workshop inputs.");
 
-        AssertExactManifestInventory(
-            workshopContentDirectory,
-            "workshop-content",
-            entries,
-            suppliedDirectory);
-        AssertExactManifestInventory(
-            workshopListingDirectory,
-            "workshop-listing",
-            entries,
-            suppliedDirectory);
+        if (OperatingSystem.IsWindows())
+        {
+            AssertExactManifestInventory(workshopContentDirectory, "workshop-content", entries, suppliedDirectory);
+            AssertExactManifestInventory(workshopListingDirectory, "workshop-listing", entries, suppliedDirectory);
+        }
+        else
+        {
+            // One descriptor-relative walk verifies physical names and rejects special files before reading them.
+            var measurements = UnixCandidateReader.Measure(canonicalCandidateDirectory,
+                entries.ToDictionary(e => e.ContentArea + "/" + e.RelativePath, e => e.ByteLength, StringComparer.Ordinal));
+            foreach (var entry in entries)
+            {
+                string key = entry.ContentArea + "/" + entry.RelativePath;
+                string? sourceBlob = expectedInventory[key].GitBlobId;
+                if (!measurements.TryGetValue(key, out var measured) || measured.Length != entry.ByteLength ||
+                    measured.Sha256 != entry.Sha256 || sourceBlob is not null && measured.Blob != sourceBlob)
+                    throw InvalidCandidate(suppliedDirectory, $"'{key}' differs from its manifest or committed input.");
+            }
+        }
 
         string recordedContentDigest = RequireLowercaseSha256(
             RequireString(
@@ -1004,7 +1017,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             "candidate assembly");
 
         using JsonDocument provenanceDocument = JsonDocument.Parse(
-            File.ReadAllBytes(provenancePath));
+            OperatingSystem.IsWindows() ? File.ReadAllBytes(provenancePath)
+                : UnixCandidateReader.ReadEvidence(canonicalCandidateDirectory, "build-provenance.json"));
         JsonElement provenance = provenanceDocument.RootElement;
         RequireObject(provenance, "build provenance", suppliedDirectory, true);
         if (RequireInt32(
@@ -1231,14 +1245,6 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
                 "provenance buildOutputs must contain the primary output " +
                 "digest exactly once");
         }
-
-        VerifyFileDigest(
-            candidateAssemblyPath,
-            primaryOutputDigest,
-            () => InvalidCandidate(
-                suppliedDirectory,
-                "candidate DLL length or SHA-256 differs from primary-output " +
-                "provenance"));
 
         return new PipelineProvenanceBoundAssembly(
             PipelineProvenanceBoundAssemblyKind.ExactReleaseCandidate,
@@ -2294,6 +2300,23 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
         await Assert.That(() => CommittedWorkshopInventory.Measure(content, 2, true)).ThrowsExactly<InvalidDataException>();
         content.Position = 0;
         await Assert.That(() => CommittedWorkshopInventory.Measure(content, 4, true)).ThrowsExactly<EndOfStreamException>();
+    }
+
+    [Test]
+    public async Task ReleaseCandidate_RejectsANonregularPayload()
+    {
+        using var fixture = new ProvenanceBindingFixture();
+        string candidate = fixture.CreateValidReleaseCandidate();
+        string path = Path.Combine(candidate, "workshop-content", "translations", "de.po");
+        File.Delete(path);
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(path);
+        else CommittedWorkshopInventory.RunPython(Directory.GetCurrentDirectory(),
+            ["import os,sys; os.mkfifo(sys.argv[1])", path], null);
+        var locator = fixture.CreateLocator(null, candidate);
+        var error = (await Assert.That(locator.ResolveRequiredReleaseCandidate).ThrowsExactly<PipelineProvenanceBindingException>())!;
+        await Assert.That(error.ToString()).Contains("de.po");
+        if (!OperatingSystem.IsWindows()) await Assert.That(error.ToString()).Contains("regular file");
+        Console.WriteLine(OperatingSystem.IsWindows() ? "Rejected a directory payload." : "Rejected a POSIX FIFO payload.");
     }
 
     [Test]

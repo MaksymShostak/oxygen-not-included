@@ -121,11 +121,13 @@ internal static class CommittedWorkshopInventory
     /// <summary>Use the repository's Python TOML reader for syntax, independently derive the expected package in this reader.</summary>
     internal static JsonDocument ParseProfile(string repository, byte[] source)
     {
-        string python = Environment.GetEnvironmentVariable("ONI_MOD_PIPELINE_PYTHON")
-            ?? (OperatingSystem.IsWindows() ? "python" : "python3");
         const string reader = "import json,sys,tomllib; print(json.dumps(tomllib.load(sys.stdin.buffer)))";
-        return JsonDocument.Parse(Run(repository, python, ["-I", "-B", "-c", reader], source));
+        return JsonDocument.Parse(RunPython(repository, [reader], source));
     }
+
+    internal static byte[] RunPython(string directory, string[] scriptAndArguments, byte[]? input) =>
+        Run(directory, Environment.GetEnvironmentVariable("ONI_MOD_PIPELINE_PYTHON")
+            ?? (OperatingSystem.IsWindows() ? "python" : "python3"), ["-I", "-B", "-c", .. scriptAndArguments], input);
 
     internal static byte[] ReadCommittedFile(string repository, string commit, string path) =>
         ReadGit(repository, "cat-file", "blob", commit + ":" + path);
