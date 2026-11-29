@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from git_fixture_environment import git_fixture_environment
 
 SOURCE = Path(__file__).resolve().parents[1] / "tools/ci/checks.py"
 spec = importlib.util.spec_from_file_location("oni_checks", SOURCE)
@@ -30,11 +31,11 @@ def setUpModule():
     """Keep fixture reports out of the enclosing Actions step's output files."""
     # CI helpers read this mapping and their fixture subprocesses receive it explicitly.
     # Restoring the entire native environment can erase empty Git config values on Windows.
-    environment = patch.object(os, "environ", os.environ.copy())
+    hooks = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(hooks.cleanup)
+    environment = patch.object(os, "environ", git_fixture_environment(os.environ, hooks.name))
     environment.start()
     unittest.addModuleCleanup(environment.stop)
-    for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
-        os.environ.pop(name, None)
 
 
 class CiChecksTests(unittest.TestCase):
@@ -54,7 +55,8 @@ class CiChecksTests(unittest.TestCase):
         self.base = self.commit()
 
     def run_git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.root, stderr=subprocess.PIPE).decode().strip()
+        return subprocess.check_output(["git", *args], cwd=self.root, env=os.environ.copy(),
+                                       stderr=subprocess.PIPE).decode().strip()
 
     def write(self, path, text):
         target = self.root / path
@@ -328,6 +330,17 @@ class CiChecksTests(unittest.TestCase):
         payload["pull_request"]["head"]["repo"]["full_name"] = "owner/oni"
         self.assertEqual(checks.select(self.root, "pull_request", payload, revision, "owner/oni")["languages"], ["python"])
 
+    def test_fixture_git_child_gets_the_isolated_environment(self):
+        with patch.object(subprocess, "check_output", wraps=subprocess.check_output) as child:
+            hooks = self.run_git("config", "--get", "core.hooksPath")
+        supplied = child.call_args.kwargs["env"]
+        self.assertTrue(Path(hooks).is_dir())
+        self.assertEqual(list(Path(hooks).iterdir()), [])
+        self.assertNotIn("GIT_DIR", supplied)
+        self.assertNotIn("GIT_INDEX_FILE", supplied)
+        self.assertNotIn("GITHUB_OUTPUT", supplied)
+        self.assertNotIn("GITHUB_STEP_SUMMARY", supplied)
+
     def test_native_codeql_caller_guards_privileged_dispatch(self):
         # The caller must enforce the same event boundary before entering a privileged job.
         workflow = (SOURCE.parents[2] / ".github/workflows/oni-checks.yml").read_text(encoding="utf-8")
@@ -489,7 +502,8 @@ class CiChecksTests(unittest.TestCase):
     def test_dependency_old_sha_survives_docs_but_not_new_dependency_state(self):
         remote = self.root.parent / (self.root.name + "-remote.git")
         self.addCleanup(lambda: __import__("shutil").rmtree(remote, ignore_errors=True))
-        subprocess.check_call(["git", "init", "--bare", str(remote)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.check_call(["git", "init", "--bare", str(remote)], env=os.environ.copy(),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.run_git("remote", "add", "origin", str(remote))
         self.write("mods/example/Source/packages.lock.json", "{}")
         plan = self.push_plan()

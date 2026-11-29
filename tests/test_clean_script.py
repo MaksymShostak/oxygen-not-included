@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 import zipfile
+from git_fixture_environment import git_fixture_environment
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clean
@@ -24,8 +25,7 @@ class CleanScriptTests(unittest.TestCase):
         self.child = self.root / "sub"
         self.child.mkdir()
         # A hook or Git-aware caller may have selected an index or repository elsewhere.
-        self.git_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-        self.git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.git_env = git_fixture_environment(os.environ, self.root / "unused-hooks")
         self.tracked = self.root / "tracked"
         self.git("init", "--quiet")
         self.tracked.write_bytes(b"committed")
@@ -34,7 +34,6 @@ class CleanScriptTests(unittest.TestCase):
         (self.root / "exclude-me").write_bytes(b"export rule")
         self.git("add", ".")
         self.git("-c", "user.name=Export Test", "-c", "user.email=test@example.invalid",
-                 "-c", "core.hooksPath=" + str(self.root / "unused-hooks"),
                  "commit", "--no-gpg-sign", "--quiet", "-m", "Fixture basis")
         self.tracked.write_bytes(b"staged")
         self.git("add", "tracked")
