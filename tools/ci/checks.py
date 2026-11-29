@@ -386,6 +386,7 @@ def complete_codeql_analysis(plan: dict, results: dict, receipts: dict, run_id: 
 
 
 def evaluate(plan: dict, results: dict, completions: dict) -> None:
+    """Require work for this revision and reject privileged activity outside event eligibility."""
     expected_jobs = {"worker", "documentation", "codeql", "dependency"}
     if set(results) != expected_jobs or set(completions) != expected_jobs:
         raise CheckError("Missing or unexpected consumer keys")
@@ -394,6 +395,9 @@ def evaluate(plan: dict, results: dict, completions: dict) -> None:
                 "documentation": checks["documentation"], "codeql": checks["codeql"], "dependency": checks["dependency"]}
     for job, needed in required.items():
         status = results[job]
+        if job in ("codeql", "dependency") and not plan["eligibility"][job]:
+            if status != "skipped" or completions[job]:
+                raise CheckError(f"Policy-ineligible consumer {job} reported execution or completion")
         if status not in {"success", "skipped"} or needed and status != "success":
             raise CheckError(f"Consumer {job} did not complete successfully")
         if needed and completions[job] != plan["revision"]:

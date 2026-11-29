@@ -28,7 +28,9 @@ runner_spec.loader.exec_module(runner_policy)
 
 def setUpModule():
     """Keep fixture reports out of the enclosing Actions step's output files."""
-    environment = patch.dict(os.environ)
+    # CI helpers read this mapping and their fixture subprocesses receive it explicitly.
+    # Restoring the entire native environment can erase empty Git config values on Windows.
+    environment = patch.object(os, "environ", os.environ.copy())
     environment.start()
     unittest.addModuleCleanup(environment.stop)
     for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
@@ -315,8 +317,27 @@ class CiChecksTests(unittest.TestCase):
         self.assertTrue(plan["checks"]["python"])
         self.assertFalse(plan["checks"]["codeql"])
         self.assertFalse(plan["checks"]["dependency"])
+        results = {"worker": "success", "documentation": "skipped", "codeql": "skipped", "dependency": "skipped"}
+        completions = {"worker": revision, "documentation": "", "codeql": "", "dependency": ""}
+        checks.evaluate(plan, results, completions)
+        for job in ("codeql", "dependency"):
+            with self.subTest(job=job), self.assertRaisesRegex(checks.CheckError, "ineligible"):
+                checks.evaluate(plan, {**results, job: "success"}, {**completions, job: revision})
+            with self.subTest(skipped_receipt=job), self.assertRaisesRegex(checks.CheckError, "ineligible"):
+                checks.evaluate(plan, results, {**completions, job: revision})
         payload["pull_request"]["head"]["repo"]["full_name"] = "owner/oni"
         self.assertEqual(checks.select(self.root, "pull_request", payload, revision, "owner/oni")["languages"], ["python"])
+
+    def test_native_codeql_caller_guards_privileged_dispatch(self):
+        # The caller must enforce the same event boundary before entering a privileged job.
+        workflow = (SOURCE.parents[2] / ".github/workflows/oni-checks.yml").read_text(encoding="utf-8")
+        codeql = workflow.split("\n  codeql:\n", 1)[1].split("    uses:", 1)[0]
+        predicate = " ".join(codeql.split("if: >-", 1)[1].split())
+        self.assertEqual(predicate,
+            "needs.select.outputs.codeql == 'true' && "
+            "((github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && "
+            "github.event.pull_request.head.repo.full_name == github.repository) || "
+            "(github.ref == 'refs/heads/main' && contains(fromJSON('[\"push\",\"schedule\",\"workflow_dispatch\"]'), github.event_name)))")
 
     def test_schedule_and_manual_full_main_only(self):
         for event in ("schedule", "workflow_dispatch"):

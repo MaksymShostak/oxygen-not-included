@@ -141,7 +141,11 @@ jobs:
 
   codeql:
     needs: select
-    if: needs.select.outputs.codeql == 'true'
+    if: >-
+      needs.select.outputs.codeql == 'true' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)))
     uses: ./.github/workflows/codeql.yml
     permissions:
       contents: read
