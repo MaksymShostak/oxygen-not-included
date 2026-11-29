@@ -1,6 +1,7 @@
 """Exercise the source exporter in isolated real Git repositories."""
 
 import contextlib
+from functools import partial
 import io
 import os
 from pathlib import Path
@@ -22,6 +23,9 @@ class CleanScriptTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.child = self.root / "sub"
         self.child.mkdir()
+        # A hook or Git-aware caller may have selected an index or repository elsewhere.
+        self.git_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        self.git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         self.tracked = self.root / "tracked"
         self.git("init", "--quiet")
         self.tracked.write_bytes(b"committed")
@@ -40,10 +44,11 @@ class CleanScriptTests(unittest.TestCase):
         self.index = self.git("ls-files", "--stage", "-z")
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.root)
+        return subprocess.check_output(["git", *args], cwd=self.root, env=self.git_env)
 
     def invoke(self, answer):
         with contextlib.chdir(self.child), mock.patch("builtins.input", side_effect=[answer]), \
+                mock.patch.object(clean.subprocess, "run", partial(subprocess.run, env=self.git_env)), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return clean.main()
 
@@ -103,6 +108,20 @@ class CleanScriptTests(unittest.TestCase):
     def test_missing_git_is_an_error(self):
         with mock.patch.object(clean.subprocess, "check_output", side_effect=FileNotFoundError("git")):
             self.assertEqual(self.invoke("yes"), 1)
+
+
+class CallerEnvironmentTests(unittest.TestCase):
+    def test_fixture_leaves_a_callers_index_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory, "caller-index")
+            index.write_bytes(b"sentinel owned by the caller")
+            environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+            environment["GIT_INDEX_FILE"] = str(index)
+            result = subprocess.run(
+                [sys.executable, "-B", __file__, "CleanScriptTests.test_export_from_subdirectory_uses_committed_bytes_and_export_rules"],
+                env=environment, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(index.read_bytes(), b"sentinel owned by the caller")
 
 
 if __name__ == "__main__":
