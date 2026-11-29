@@ -11,7 +11,10 @@ import tempfile
 import unittest
 from unittest import mock
 import zipfile
-from git_fixture_environment import git_fixture_environment
+if __package__:
+    from .git_fixture_environment import git_fixture_environment
+else:
+    from git_fixture_environment import git_fixture_environment
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clean

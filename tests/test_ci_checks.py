@@ -16,7 +16,10 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from git_fixture_environment import git_fixture_environment
+if __package__:
+    from .git_fixture_environment import git_fixture_environment
+else:
+    from git_fixture_environment import git_fixture_environment
 
 SOURCE = Path(__file__).resolve().parents[1] / "tools/ci/checks.py"
 spec = importlib.util.spec_from_file_location("oni_checks", SOURCE)
