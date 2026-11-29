@@ -156,7 +156,7 @@ dotnet test --project mods/delivery-temperature-limit-supercooled/Tests/Delivery
 ```
 
 Retain the TRX outside the candidate under its run ID and content digest.
-Require a passing `ExactReleaseCandidate` package row for that directory.
+Require a passing `ExactReleaseCandidate` package row whose captured output identifies that run ID, source commit and content digest.
 The preparation TRX describes the earlier build and remains part of the original evidence.
 
 ## Map candidate areas to the Uploader correctly

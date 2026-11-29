@@ -29,7 +29,8 @@ internal sealed record PipelineProvenanceBoundAssembly(
     IReadOnlyList<string> PackageRelativePaths,
     string? PackageDirectoryPath,
     string RecordedFileVersion,
-    string RecordedTargetFrameworkName);
+    string RecordedTargetFrameworkName,
+    string? ReleaseContentDigest = null);
 
 internal enum DeliveryTemperatureArtifactContractKind
 {
@@ -54,7 +55,8 @@ internal sealed record DeliveryTemperatureArtifactContractCase(
     string ExpectedFileVersion,
     string EvidencePath,
     IReadOnlyList<string> PackageRelativePaths,
-    string? PackageDirectoryPath);
+    string? PackageDirectoryPath,
+    string? ReleaseContentDigest = null);
 
 /// <summary>
 /// Constructs the complete artifact-contract matrix for the current process.
@@ -148,7 +150,8 @@ internal static class DeliveryTemperatureArtifactContractCaseProvider
             assembly.RecordedFileVersion,
             assembly.EvidencePath,
             assembly.PackageRelativePaths,
-            assembly.PackageDirectoryPath);
+            assembly.PackageDirectoryPath,
+            assembly.ReleaseContentDigest);
     }
 }
 
@@ -1252,7 +1255,8 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             Array.AsReadOnly(packageEntries.Select(entry => entry.RelativePath).ToArray()),
             workshopContentDirectory,
             recordedFileVersion,
-            recordedTargetFrameworkName);
+            recordedTargetFrameworkName,
+            recordedContentDigest);
     }
 
     private static ReleaseContentEvidenceEntry ReadReleaseContentEntry(
@@ -1360,52 +1364,33 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         IReadOnlyList<ReleaseContentEvidenceEntry> manifestEntries,
         string suppliedDirectory)
     {
-        var declaredRelativePaths = manifestEntries
-            .Where(entry => entry.ContentArea == contentArea)
-            .Select(entry => entry.RelativePath)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var actualRelativePaths = new HashSet<string>(
-            StringComparer.OrdinalIgnoreCase);
-
-        // Enumeration is confined to the one explicitly supplied candidate. It
-        // verifies inventory and is never used to discover or rank artifacts.
-        foreach (string enumeratedPath in Directory.EnumerateFiles(
-                     contentDirectory,
-                     "*",
-                     SearchOption.AllDirectories))
+        var declaredRelativePaths = manifestEntries.Where(entry => entry.ContentArea == contentArea)
+            .Select(entry => entry.RelativePath).ToHashSet(StringComparer.Ordinal);
+        var actualRelativePaths = new HashSet<string>(StringComparer.Ordinal);
+        var directories = new Stack<DirectoryInfo>();
+        directories.Push(new DirectoryInfo(contentDirectory));
+        while (directories.TryPop(out var directory))
         {
-            string canonicalPath = CanonicalizeExistingPath(
-                enumeratedPath,
-                ExpectedPathKind.File);
-            RequireDescendant(
-                contentDirectory,
-                canonicalPath,
-                () => InvalidCandidate(
-                    suppliedDirectory,
-                    $"enumerated {contentArea} file escapes its content root"));
-            string relativePath = Path.GetRelativePath(
-                    contentDirectory,
-                    canonicalPath)
-                .Replace(Path.DirectorySeparatorChar, '/');
-            actualRelativePaths.Add(relativePath);
+            foreach (var entry in directory.EnumerateFileSystemInfos())
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 || entry.LinkTarget is not null)
+                    throw InvalidCandidate(suppliedDirectory, $"Linked entry in {contentArea}: {entry.Name}");
+                if (entry is DirectoryInfo child) directories.Push(child);
+                else
+                {
+                    string relative = Path.GetRelativePath(contentDirectory, entry.FullName).Replace(Path.DirectorySeparatorChar, '/');
+                    if (!actualRelativePaths.Add(relative))
+                        throw InvalidCandidate(suppliedDirectory, $"Duplicate physical {contentArea} path: {relative}");
+                }
+            }
         }
 
         if (!actualRelativePaths.SetEquals(declaredRelativePaths))
         {
-            string undeclared = string.Join(
-                ", ",
-                actualRelativePaths.Except(
-                    declaredRelativePaths,
-                    StringComparer.OrdinalIgnoreCase));
-            string missing = string.Join(
-                ", ",
-                declaredRelativePaths.Except(
-                    actualRelativePaths,
-                    StringComparer.OrdinalIgnoreCase));
-            throw InvalidCandidate(
-                suppliedDirectory,
-                $"{contentArea} inventory differs from the manifest; " +
-                $"undeclared=[{undeclared}], missing=[{missing}]");
+            string undeclared = string.Join(", ", actualRelativePaths.Except(declaredRelativePaths, StringComparer.Ordinal));
+            string missing = string.Join(", ", declaredRelativePaths.Except(actualRelativePaths, StringComparer.Ordinal));
+            throw InvalidCandidate(suppliedDirectory,
+                $"{contentArea} inventory differs from the manifest; undeclared=[{undeclared}], missing=[{missing}]");
         }
     }
 
@@ -2260,6 +2245,42 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
         NonCanonicalPrimaryAssemblyFileVersion,
         MissingPrimaryAssemblyTargetFrameworkName,
         WrongTargetFrameworkMoniker
+    }
+
+    [Test]
+    [Arguments("picture.jpeg", "workshop-listing/preview.jpg")]
+    [Arguments("picture.JPG", "workshop-listing/preview.jpg")]
+    [Arguments("picture.GIF", "workshop-listing/preview.gif")]
+    [Arguments("picture.png", "workshop-listing/preview.png")]
+    public async Task ReleaseCandidate_UsesTheCanonicalUploaderPreviewName(string input, string expected) =>
+        await Assert.That(CommittedWorkshopInventory.CanonicalPreviewPath(input)).IsEqualTo(expected);
+
+    [Test]
+    public async Task ReleaseCandidate_RejectsPhysicalListingCaseDifferences()
+    {
+        using var fixture = new ProvenanceBindingFixture();
+        string candidate = fixture.CreateValidReleaseCandidate();
+        string expected = Path.Combine(candidate, "workshop-listing", "preview.png");
+        string alternate = Path.Combine(candidate, "workshop-listing", "PREVIEW.PNG");
+        if (File.Exists(alternate))
+        {
+            // Case-insensitive volume: retain the content but change its actual directory spelling.
+            string temporary = expected + ".rename";
+            File.Move(expected, temporary);
+            File.Move(temporary, alternate);
+        }
+        else File.Copy(expected, alternate);
+        var locator = fixture.CreateLocator(null, candidate);
+        await Assert.That(locator.ResolveRequiredReleaseCandidate).ThrowsExactly<PipelineProvenanceBindingException>();
+    }
+
+    [Test]
+    public async Task CommittedProfile_AcceptsTomlStringsAndInlineComments()
+    {
+        byte[] content = "[catalogs]\ndirectory = 'translations' # runtime locales\n[workshop-listing]\npreview = 'picture#1.jpeg' # source"u8.ToArray();
+        using var profile = CommittedWorkshopInventory.ParseProfile(Directory.GetCurrentDirectory(), content);
+        await Assert.That(profile.RootElement.GetProperty("catalogs").GetProperty("directory").GetString()).IsEqualTo("translations");
+        await Assert.That(profile.RootElement.GetProperty("workshop-listing").GetProperty("preview").GetString()).IsEqualTo("picture#1.jpeg");
     }
 
     [Test]

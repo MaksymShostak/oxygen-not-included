@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace DeliveryTemperatureLimit.Tests.OniModPipelineIntegration;
 
@@ -32,19 +33,20 @@ internal static class CommittedWorkshopInventory
             return entry.Oid;
         }
 
-        var profile = OniModPipelineProfileContractReader.Read(
-            ReadGit(repository, "cat-file", "blob", Blob("oni-mod-pipeline.toml")));
-        if (profile.WorkshopDescription is null || profile.WorkshopChangeNotes is null || profile.WorkshopPreview is null)
-            throw new InvalidDataException("The committed mod profile must declare the three Workshop listing inputs.");
+        using var profile = ParseProfile(repository, ReadGit(repository, "cat-file", "blob", Blob("oni-mod-pipeline.toml")));
+        var config = profile.RootElement;
+        var listing = config.GetProperty("workshop-listing");
+        string previewSource = listing.GetProperty("preview").GetString()!;
         var expected = new Dictionary<string, ExpectedWorkshopFile>(StringComparer.Ordinal);
-        foreach (var mapping in profile.PackageFiles)
+        foreach (var mapping in config.GetProperty("package-files").EnumerateArray())
         {
-            string destination = "workshop-content/" + mapping.Destination;
-            if (mapping.Source == profile.PrimaryOutput)
+            string source = mapping.GetProperty("source").GetString()!;
+            string destination = "workshop-content/" + mapping.GetProperty("destination").GetString();
+            if (source == config.GetProperty("build").GetProperty("primary-output").GetString())
                 expected.Add(destination, new("runtime", null));
-            else if (mapping.Source == profile.CatalogDirectory)
+            else if (source == config.GetProperty("catalogs").GetProperty("directory").GetString())
             {
-                string prefix = mapping.Source + "/";
+                string prefix = source + "/";
                 foreach (string path in tree.Keys.Where(path => path.StartsWith(prefix, StringComparison.Ordinal)))
                 {
                     string oid = Blob(path);
@@ -54,13 +56,13 @@ internal static class CommittedWorkshopInventory
                         expected.Add(destination + "/" + name, new("runtime", oid));
                 }
             }
-            else expected.Add(destination, new("runtime", Blob(mapping.Source)));
+            else expected.Add(destination, new("runtime", Blob(source)));
         }
 
         foreach (var (source, destination, role) in new[]
         {
-            (profile.WorkshopDescription, "description.bbcode", "description"),
-            (profile.WorkshopChangeNotes, "change-notes.bbcode", "change-notes")
+            (listing.GetProperty("description").GetString()!, "description.bbcode", "description"),
+            (listing.GetProperty("change-notes").GetString()!, "change-notes.bbcode", "change-notes")
         })
         {
             string original = Utf8.GetString(ReadGit(repository, "cat-file", "blob", Blob(source)));
@@ -69,8 +71,8 @@ internal static class CommittedWorkshopInventory
             expected.Add("workshop-listing/" + destination, new(role, BlobId(Utf8.GetBytes(canonicalText))));
         }
 
-        string preview = "workshop-listing/preview" + Path.GetExtension(profile.WorkshopPreview).ToLowerInvariant();
-        expected.Add(preview, new("preview", Blob(profile.WorkshopPreview)));
+        string preview = CanonicalPreviewPath(previewSource);
+        expected.Add(preview, new("preview", Blob(previewSource)));
         return expected;
     }
 
@@ -79,6 +81,15 @@ internal static class CommittedWorkshopInventory
         using var stream = new MemoryStream(bytes, writable: false);
         return BlobId(stream);
     }
+
+    /// <summary>The ONI listing uses one canonical filename for each accepted image format.</summary>
+    internal static string CanonicalPreviewPath(string source) => Path.GetExtension(source).ToLowerInvariant() switch
+    {
+        ".jpg" or ".jpeg" => "workshop-listing/preview.jpg",
+        ".png" => "workshop-listing/preview.png",
+        ".gif" => "workshop-listing/preview.gif",
+        _ => throw new InvalidDataException($"Unsupported preview image extension in '{source}'.")
+    };
 
     /// <summary>Compare a staged file to the independently selected Git object while retaining the SHA-256 manifest check.</summary>
     internal static string BlobId(Stream stream)
@@ -91,20 +102,39 @@ internal static class CommittedWorkshopInventory
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 
-    private static byte[] ReadGit(string repository, params string[] arguments)
+    /// <summary>Use the repository's Python TOML reader for syntax, independently derive the expected package in this reader.</summary>
+    internal static JsonDocument ParseProfile(string repository, byte[] source)
     {
-        var start = new ProcessStartInfo("git")
+        string python = Environment.GetEnvironmentVariable("ONI_MOD_PIPELINE_PYTHON")
+            ?? (OperatingSystem.IsWindows() ? "python" : "python3");
+        const string reader = "import json,sys,tomllib; print(json.dumps(tomllib.load(sys.stdin.buffer)))";
+        return JsonDocument.Parse(Run(repository, python, ["-I", "-B", "-c", reader], source));
+    }
+
+    internal static byte[] ReadCommittedFile(string repository, string commit, string path) =>
+        ReadGit(repository, "cat-file", "blob", commit + ":" + path);
+
+    private static byte[] ReadGit(string repository, params string[] arguments) =>
+        Run(repository, "git", ["--no-lazy-fetch", "--no-replace-objects", .. arguments], null);
+
+    private static byte[] Run(string repository, string program, string[] arguments, byte[]? input)
+    {
+        var start = new ProcessStartInfo(program)
         {
             WorkingDirectory = repository, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
+            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = input is not null
         };
-        start.ArgumentList.Add("--no-lazy-fetch");
-        start.ArgumentList.Add("--no-replace-objects");
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
-        using var child = Process.Start(start) ?? throw new IOException("Could not start Git to read release inputs.");
+        using var child = Process.Start(start) ?? throw new IOException($"Could not start {program} to read release inputs.");
         var errors = child.StandardError.ReadToEndAsync();
         using var bytes = new MemoryStream();
-        child.StandardOutput.BaseStream.CopyTo(bytes);
+        var output = child.StandardOutput.BaseStream.CopyToAsync(bytes);
+        if (input is not null)
+        {
+            child.StandardInput.BaseStream.Write(input);
+            child.StandardInput.Close();
+        }
+        output.GetAwaiter().GetResult();
         child.WaitForExit();
         if (child.ExitCode != 0) throw new IOException("Could not read committed release inputs: " + errors.GetAwaiter().GetResult());
         return bytes.ToArray();

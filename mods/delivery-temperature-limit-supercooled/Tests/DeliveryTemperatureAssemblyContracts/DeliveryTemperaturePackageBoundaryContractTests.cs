@@ -13,7 +13,7 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
 
     public static IEnumerable<(string ContractRow, string ArtifactKind,
         string AssemblyPath, string EvidencePath, string PackageDirectoryPath,
-        string[] PackageRelativePaths)> ProvenanceBoundPackageCases
+        string[] PackageRelativePaths, string SourceCommit, string? ReleaseDigest)> ProvenanceBoundPackageCases
     {
         get
         {
@@ -28,7 +28,9 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
                     contractCase.AssemblyPath,
                     contractCase.EvidencePath,
                     contractCase.PackageDirectoryPath ?? string.Empty,
-                    contractCase.PackageRelativePaths.ToArray()
+                    contractCase.PackageRelativePaths.ToArray(),
+                    contractCase.SourceCommit,
+                    contractCase.ReleaseContentDigest
                 );
             }
         }
@@ -43,7 +45,9 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
         string assemblyPath,
         string evidencePath,
         string packageDirectoryPath,
-        string[] packageRelativePaths)
+        string[] packageRelativePaths,
+        string sourceCommit,
+        string? releaseDigest)
     {
         Console.WriteLine($"Package contract row: {contractRow}");
         await Assert.That(contractRow).IsEqualTo(artifactKind).Because("The display name and semantic artifact kind must remain identical.");
@@ -82,6 +86,8 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
                 .ToArray();
             await Assert.That(actualPackagePaths).IsEquivalentTo(packageRelativePaths, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("The immutable release-candidate package contains a missing " +
                 "or undeclared runtime file.");
+            await Assert.That(releaseDigest).IsNotNull();
+            Console.WriteLine($"Verified candidate run={Path.GetFileName(evidencePath)} commit={sourceCommit} contentDigest={releaseDigest}");
         }
         else
         {
