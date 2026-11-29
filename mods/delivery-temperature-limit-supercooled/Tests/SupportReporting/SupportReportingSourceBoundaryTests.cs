@@ -78,7 +78,8 @@ public sealed class SupportReportingSourceBoundaryTests
         string source = await ReadIntegrationFile(
             "SupportReportJsonFileWriter.cs");
 
-        await Assert.That(source).Contains("Application.persistentDataPath");
+        string reporter = await ReadIntegrationFile("DeliveryTemperatureSupportReporter.cs");
+        await Assert.That(reporter).Contains("Write(document, reportFileName, Application.persistentDataPath,");
         await Assert.That(source).Contains("\"DeliveryTemperatureLimit\"");
         await Assert.That(source).Contains("\"support-reports\"");
         await Assert.That(source).Contains("JsonConvert.SerializeObject");
@@ -133,12 +134,9 @@ public sealed class SupportReportingSourceBoundaryTests
     {
         string writer = await ReadIntegrationFile("SupportReportJsonFileWriter.cs");
         int promote = await RequireIndex(writer, "File.Move(temporaryPath, finalPath);", 0);
-        await RequireIndex(writer, "savedDocument = serialization.Document;", promote);
-
-        string reporter = await ReadIntegrationFile("DeliveryTemperatureSupportReporter.cs");
-        int written = await RequireIndex(reporter, "Write(document, reportFileName, out var savedDocument)", 0);
-        await RequireIndex(reporter, "playerLog = savedDocument.PlayerLog;", written);
-        await RequireIndex(reporter, "Render(savedDocument, reportFileName)", written);
+        await RequireIndex(writer, "summary = savedSummary;", promote);
+        await RequireIndex(writer, "playerLog = serialization.Document.PlayerLog;", promote);
+        await Assert.That(writer).Contains("Render(serialization.Document, validatedFileName)");
     }
 
     [Test]

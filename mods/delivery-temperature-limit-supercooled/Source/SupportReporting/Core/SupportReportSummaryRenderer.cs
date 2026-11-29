@@ -26,6 +26,10 @@ namespace DeliveryTemperatureLimit
             summary.Append("- Report ID: `");
             summary.Append(document.ReportId);
             summary.Append("`\n");
+            // The issue URL may retain only a prefix when DLC and integration facts are long.
+            summary.Append("- Player.log excerpt: ");
+            summary.Append(GetPlayerLogState(document.PlayerLog));
+            summary.Append('\n');
             summary.Append("- Local report file: `");
             summary.Append(validatedFileName);
             summary.Append("` (not attached automatically)\n");
@@ -46,8 +50,6 @@ namespace DeliveryTemperatureLimit
             AppendExternalModIntegrations(
                 summary,
                 document.Runtime.ExternalModIntegrations);
-            summary.Append("- Player.log excerpt: ");
-            summary.Append(GetPlayerLogState(document.PlayerLog));
             return summary.ToString();
         }
 
@@ -128,18 +130,17 @@ namespace DeliveryTemperatureLimit
             summary.Append("- External mod integrations:");
             if (integrations.Count == 0)
             {
-                summary.Append(" none\n");
+                summary.Append(" none");
                 return;
             }
 
-            summary.Append('\n');
             for (int integrationIndex = 0;
                  integrationIndex < integrations.Count;
                  integrationIndex++)
             {
                 SupportExternalModIntegrationSnapshot integration =
                     integrations[integrationIndex];
-                summary.Append("  - ");
+                summary.Append("\n  - ");
                 summary.Append(integration.DisplayName);
                 summary.Append(": match `");
                 summary.Append(integration.MatchState);
@@ -147,7 +148,6 @@ namespace DeliveryTemperatureLimit
                 AppendCapabilityDispositions(
                     summary,
                     integration.Capabilities);
-                summary.Append('\n');
             }
         }
 

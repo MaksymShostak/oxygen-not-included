@@ -16,6 +16,7 @@ public sealed class SupportReportSummaryRendererTests
         const string expected =
             "### Temperature Limit diagnostics\n\n" +
             "- Report ID: `00112233445566778899aabbccddeeff`\n" +
+            "- Player.log excerpt: not collected\n" +
             "- Local report file: `temperature-limit-support-20260831T070809123Z-00112233.json` (not attached automatically)\n" +
             "- ONI build / branch: `744825` / `public`\n" +
             "- Temperature Limit version: `1.3.0`\n" +
@@ -23,8 +24,7 @@ public sealed class SupportReportSummaryRendererTests
             "- DLCs: `EXPANSION1_ID`, `BASE_GAME`\n" +
             "- External mod integrations:\n" +
             "  - Fast Track: match `not-matched`; capabilities: " +
-            "`world-inventory-temperature-publication=not-applicable`\n" +
-            "- Player.log excerpt: not collected";
+            "`world-inventory-temperature-publication=not-applicable`";
         await Assert.That(summary).IsEqualTo(expected);
         await Assert.That(summary).DoesNotContain("SECRET ACTIVE MOD TITLE");
         await Assert.That(summary).DoesNotContain("SECRET RAW DIAGNOSTIC");
@@ -46,7 +46,7 @@ public sealed class SupportReportSummaryRendererTests
             document,
             "temperature-limit-support-20260831T070809123Z-00112233.json");
 
-        await Assert.That(summary).EndsWith("- Player.log excerpt: requested but unavailable");
+        await Assert.That(summary).Contains("- Player.log excerpt: requested but unavailable\n");
     }
 
     [Test]
@@ -58,8 +58,8 @@ public sealed class SupportReportSummaryRendererTests
             CreateDocument(log, "Example mod", "Example diagnostic"), "report.json");
 
         await Assert.That(summary).Contains("Local report file: `report.json` (not attached automatically)");
-        await Assert.That(summary).EndsWith("Player.log excerpt: included in the local JSON report. " +
-            "Attach that report to share the log; no files are attached automatically.");
+        await Assert.That(summary).Contains("Player.log excerpt: included in the local JSON report. " +
+            "Attach that report to share the log; no files are attached automatically.\n");
         await Assert.That(summary).DoesNotContain("PRIVATE LOG CONTENT");
     }
 
@@ -73,6 +73,19 @@ public sealed class SupportReportSummaryRendererTests
 
         await Assert.That(summary).Contains("shortened");
         await Assert.That(summary).DoesNotContain("private tail");
+    }
+
+    [Test]
+    public async Task IssuePrefill_WhenTheSummaryIsCapped_StillDisclosesStoredLogShortening()
+    {
+        var log = SupportPlayerLogSnapshot.Available("unity-console-log-path", 100, 20, true, [], "local-only tail");
+        var dlcs = SupportActiveDlcSnapshot.Available(Enumerable.Range(0, 180).Select(i => $"EXAMPLE_{i:D3}"));
+        var document = CreateDocument(log, "Example mod", "Example diagnostic", dlcs);
+        var link = SupportIssueUrlBuilder.Create(SupportReportSummaryRenderer.Render(document, "report.json"));
+        await Assert.That(link.SummaryWasShortened).IsTrue();
+        string prefill = Uri.UnescapeDataString(new Uri(link.Value).Query);
+        await Assert.That(prefill).Contains("Player.log excerpt: shortened");
+        await Assert.That(prefill).DoesNotContain("local-only tail");
     }
 
     [Test]

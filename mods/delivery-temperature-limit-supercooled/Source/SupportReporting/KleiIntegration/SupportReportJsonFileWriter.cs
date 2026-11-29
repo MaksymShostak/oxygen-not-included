@@ -5,7 +5,6 @@ using Newtonsoft.Json.Serialization;
 using System;
 using System.IO;
 using System.Text;
-using UnityEngine;
 
 namespace DeliveryTemperatureLimit
 {
@@ -18,11 +17,13 @@ namespace DeliveryTemperatureLimit
                 NullValueHandling = NullValueHandling.Ignore
             };
 
-        /// <summary>Returns the promoted path and the document whose UTF-8 bytes were written.</summary>
+        /// <summary>Publishes the local file and returns only facts from the exact serialized document.</summary>
         internal static string Write(
             SupportReportDocument document,
             string reportFileName,
-            out SupportReportDocument savedDocument)
+            string persistentDataPath,
+            out string summary,
+            out SupportPlayerLogSnapshot? playerLog)
         {
             if (document == null)
             {
@@ -31,7 +32,7 @@ namespace DeliveryTemperatureLimit
 
             string validatedFileName = ValidateFileName(reportFileName);
             string reportDirectory = Path.GetFullPath(Path.Combine(
-                Application.persistentDataPath,
+                persistentDataPath,
                 "DeliveryTemperatureLimit",
                 "support-reports"));
             Directory.CreateDirectory(reportDirectory);
@@ -55,6 +56,7 @@ namespace DeliveryTemperatureLimit
                         SupportReportLimits.MaximumReportBytes,
                         SerializeDocument);
                 string json = serialization.Json;
+                string savedSummary = SupportReportSummaryRenderer.Render(serialization.Document, validatedFileName);
                 using (var stream = new FileStream(
                     temporaryPath,
                     FileMode.CreateNew,
@@ -79,7 +81,8 @@ namespace DeliveryTemperatureLimit
                 }
 
                 File.Move(temporaryPath, finalPath);
-                savedDocument = serialization.Document;
+                summary = savedSummary;
+                playerLog = serialization.Document.PlayerLog;
                 return finalPath;
             }
             catch

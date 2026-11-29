@@ -174,10 +174,8 @@ namespace DeliveryTemperatureLimit
                     DiagnosticBuffer.CaptureSnapshot(),
                     DiagnosticBuffer.OmittedDistinctDiagnosticCount);
             // The final file-size check can shorten an already bounded log excerpt.
-            string path = SupportReportJsonFileWriter.Write(document, reportFileName, out var savedDocument);
-            playerLog = savedDocument.PlayerLog;
-            compactSummary = SupportReportSummaryRenderer.Render(savedDocument, reportFileName);
-            return path;
+            return SupportReportJsonFileWriter.Write(document, reportFileName, Application.persistentDataPath,
+                out compactSummary, out playerLog);
         }
 
         private static void MirrorToPlayerLog(
