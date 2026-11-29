@@ -211,8 +211,12 @@ public sealed class ReleaseCandidateVerifierTests
         await Assert.That(first.IsSuccess).IsTrue().Because(CandidateFixture.Render(first.Diagnostics));
         var firstEvidence = await ReadDerivedEvidenceAsync(candidate.Layout);
 
+        string operatorNote = candidate.Layout.CandidateDirectory + ".handoff.txt";
+        const string note = "Fixture account-holder review, no publication.";
+        await File.WriteAllTextAsync(operatorNote, note);
         var second = await candidate.VerifyAsync();
 
+        await Assert.That(await File.ReadAllTextAsync(operatorNote)).IsEqualTo(note);
         await Assert.That(second.IsSuccess).IsTrue().Because(CandidateFixture.Render(second.Diagnostics));
         var secondEvidence = await ReadDerivedEvidenceAsync(candidate.Layout);
         foreach (var path in firstEvidence.Keys)

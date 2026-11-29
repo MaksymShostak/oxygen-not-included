@@ -327,6 +327,13 @@ Open the candidate's generated `uploader-checklist.md` and check each item again
 - [ ] Title, mod types, tags, and DLC compatibility match `release-summary.md`.
 - [ ] The complete form is reviewed immediately before publication.
 
+For Delivery Temperature Limit, match the visible Workshop item to `3759075866`.
+Keep the completed handoff note outside the candidate, in the operator's existing private release records.
+Record the candidate run ID, digest, item ID, content directory and selected listing assets.
+The generated checklist inside the candidate is indexed evidence.
+Leave its bytes intact.
+For an actual publication, the account holder records the item and publication time separately.
+
 > [!IMPORTANT]
 > **Publish** is a deliberate authenticated human action.
 > ONI Mod Pipeline does not open, populate, submit, automate, simulate, or record publication.
