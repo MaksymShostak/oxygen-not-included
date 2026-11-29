@@ -16,12 +16,13 @@ public sealed class BoundSupportReportFileTests
         string managed = Environment.GetEnvironmentVariable("ONI_MANAGED_ASSEMBLY_DIRECTORY")
             ?? throw new InvalidOperationException("The installed game serializer must be identified.");
         using var directory = new PipelineTestTemporaryDirectory();
+        string dataDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "дані-測試")).FullName;
         var build = builds.Single();
         // Execute the fixture version recorded by the build, even when the checkout contains local edits.
         string probe = Path.Combine(directory.Path, "WriteBoundSupportReport.ps1");
         await File.WriteAllBytesAsync(probe, CommittedWorkshopInventory.ReadCommittedFile(
             locator.RepositoryRoot, build.SourceCommit, "tests/fixtures/WriteBoundSupportReport.ps1"));
-        await File.WriteAllTextAsync(Path.Combine(directory.Path, "dummy.log"), new string('x', 32 * 1024) + "\n/fixture/home/private-log-detail");
+        await File.WriteAllTextAsync(Path.Combine(dataDirectory, "dummy.log"), new string('x', 32 * 1024) + "\n/fixture/home/private-log-detail");
         var session = new SupportReportSession();
         var opened = new List<string>();
         JsonElement observation = default;
@@ -31,11 +32,12 @@ public sealed class BoundSupportReportFileTests
             // ONI ships a desktop Json.NET binary. Run its real writer outside the net10 test host.
             var launch = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
             {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8
             };
             foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                 probe, "-ModAssembly", build.AssemblyPath, "-ManagedDirectory", managed,
-                "-DataDirectory", directory.Path, "-Kind", kind.ToString() })
+                "-DataDirectory", dataDirectory, "-Kind", kind.ToString() })
                 launch.ArgumentList.Add(arg);
             using var process = Process.Start(launch) ?? throw new IOException("Could not start the game serializer fixture.");
             var stderr = process.StandardError.ReadToEndAsync();

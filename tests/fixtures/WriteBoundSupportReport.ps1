@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)] [ValidateSet('Standard','ExtendedPlayerLog')] [string] $Kind
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 foreach ($name in 'netstandard.dll', 'Newtonsoft.Json.dll') {
     [void][Reflection.Assembly]::LoadFrom((Join-Path $ManagedDirectory $name))
 }
