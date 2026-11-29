@@ -84,8 +84,10 @@ class GameReferenceIntegrityTests(unittest.TestCase):
         entries = self.entries()
         entries[references.MANIFEST] += b" "
         archive, catalog = self.repack(entries)
+        output = self.root / "acquired"
         with self.assertRaisesRegex(references.ReferenceError, "manifest.*pinned"):
-            references.verified_contents(archive, catalog)
+            references.acquire(output, catalog, archive)
+        self.assertFalse(output.exists())
 
     def test_unexpected_inventory_and_changed_dll_bytes_are_rejected(self):
         for extra in (False, True):
@@ -93,8 +95,10 @@ class GameReferenceIntegrityTests(unittest.TestCase):
                 entries = self.entries()
                 entries["unreviewed.targets" if extra else "references/Assembly-CSharp.dll"] = b"changed"
                 archive, catalog = self.repack(entries)
+                output = self.root / "acquired"
                 with self.assertRaisesRegex(references.ReferenceError, "inventory|DLL.*manifest"):
-                    references.verified_contents(archive, catalog)
+                    references.acquire(output, catalog, archive)
+                self.assertFalse(output.exists())
 
     def test_manifest_path_traversal_is_rejected_even_when_both_pins_match(self):
         entries = self.entries()
