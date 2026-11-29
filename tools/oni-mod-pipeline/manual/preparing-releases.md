@@ -219,6 +219,11 @@ For every check:
 5. retain a concise factual note useful to future reviewers.
 
 Complete save/load scenarios when declared.
+For Delivery Temperature Limit, use a copy of a legacy colony and a new disposable colony with distinguishable bin and rocket Storage Tile ranges.
+Record each building's values before and after switching colonies and reloading.
+Observe both an in-range delivery completing and an out-of-range delivery being refused after the reload.
+If enforcement stops, record the `DTL-GAMEPLAY-DISABLED` diagnostic, whether the warning appeared once and whether the saved settings survived a restart.
+An isolated failure of the options UI has a separate diagnostic and warning.
 After gameplay checks, inspect the current `Player.log` for expected initialization plus relevant Harmony, Unity lifecycle, and unhandled-exception messages.
 
 Automated tests do not substitute for human acceptance.

@@ -25,6 +25,17 @@ public sealed class RuntimeFailureStateTests
             var session = host.GetMethod("DetachGameSession", flags)!.Invoke(null, [1234]);
             Assert.NotNull(session);
             host.GetMethod("CompleteShutdown", flags)!.Invoke(null, [session]);
+            // The pending player warning belongs to the failed process, even after
+            // the old colony has been detached and another colony requests admission.
+            var newColony = (await Assert.That(() => ensure.Invoke(null, [5678]))
+                .Throws<System.Reflection.TargetInvocationException>())!;
+            await Assert.That(newColony.InnerException).IsAssignableTo<InvalidOperationException>();
+            object failure = host.GetField("RuntimeFailure", flags)!.GetValue(null)!;
+            var takeWarning = failure.GetType().GetMethod("TryTakeWarning",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            await Assert.That((bool)takeWarning.Invoke(failure, null)!).IsTrue();
+            await Assert.That((bool)takeWarning.Invoke(failure, null)!).IsFalse();
+            await Assert.That((bool)capture.Invoke(null, [null])!).IsFalse();
         }
         finally { context.Unload(); }
     }
