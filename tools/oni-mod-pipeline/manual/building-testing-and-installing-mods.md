@@ -86,6 +86,17 @@ The profile - not an ad hoc shell script - defines which projects are required.
 Rerun `test` whenever mod behavior, test code, test data, project dependencies, or relevant game references change.
 A successful earlier TRX file is evidence for its original run only.
 
+When changing patch installation or rollback, use the exact merged DLL named by the build result and the installed ONI Managed directory.
+From the repository root, run the ownership probe in a fresh Windows PowerShell 5.1 process.
+
+```text
+powershell.exe -NoProfile -NonInteractive -File tests/test_harmony_rollback.ps1 -ModAssembly <merged-DLL> -ManagedDirectory <ONI-Managed>
+```
+
+The probe fails the second registration in a batch of fixture methods and inspects Harmony's registry before, during and after rollback.
+Keep the emitted runtime, assembly digests and ownership observations with the build evidence.
+An in-game FastTrack compatibility claim additionally requires the paired U60 runs described in the [compatibility plan](../../../docs/plans/2026-11-25-oni-u60-mod-compatibility.md#accepted-fasttrack-release-policy).
+
 ## Install the exact development build
 
 Pass both the mod profile and the exact build result printed by `build`:
