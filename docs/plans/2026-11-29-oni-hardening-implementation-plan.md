@@ -85,7 +85,8 @@ Remove the unstaging, cleaning and tracked-file restoration operations, together
 Retain root discovery from a subdirectory, status, the optional export prompt, native `git archive` rules and the established interruption and error outcomes.
 Capture the approved commit identity once.
 Produce the ZIP from that commit regardless of local edits.
-Stage output to an owned sibling and publish it only on successful completion with a create-new destination.
+Hold the staged file and selected output directory through create-new publication on the same volume.
+Publish the file Git wrote by its open handle or descriptor.
 A collision, interruption or failed Git command must preserve existing output and user work.
 An unsupported no-replace filesystem operation must fail safely.
 An empty or negative answer at the export prompt ends after displaying status.
@@ -266,6 +267,7 @@ Fix the candidate-specific assumptions in both consumers.
 Derive the expected runtime names independently from the reviewed profile and this mod's committed locale inputs at the candidate commit.
 Derive the listing roles from the declared description, change notes and preview.
 Compare those expected sets to physically enumerated files, their lengths, SHA-256 and path-derived roles.
+For each source-controlled file, compute the manifest and Git object identities from the same open stream.
 Preserve the existing comparison between the packaged DLL, `PrimaryOutput` and its unique `BuildOutputs` entry.
 Validate the canonical combined digest independently of the production serializer against the specification and the existing two-entry golden vector.
 At this revision expect 21 runtime files and three listing files.

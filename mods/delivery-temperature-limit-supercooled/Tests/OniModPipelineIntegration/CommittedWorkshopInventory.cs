@@ -78,8 +78,9 @@ internal static class CommittedWorkshopInventory
 
     internal static string BlobId(byte[] bytes)
     {
-        using var stream = new MemoryStream(bytes, writable: false);
-        return BlobId(stream);
+        using var hash = GitBlobHash(bytes.LongLength);
+        hash.AppendData(bytes);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     /// <summary>The ONI listing uses one canonical filename for each accepted image format.</summary>
@@ -91,15 +92,30 @@ internal static class CommittedWorkshopInventory
         _ => throw new InvalidDataException($"Unsupported preview image extension in '{source}'.")
     };
 
-    /// <summary>Compare a staged file to the independently selected Git object while retaining the SHA-256 manifest check.</summary>
-    internal static string BlobId(Stream stream)
+    private static IncrementalHash GitBlobHash(long length)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-        hash.AppendData(Encoding.ASCII.GetBytes("blob " + stream.Length.ToString(CultureInfo.InvariantCulture) + "\0"));
+        var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        hash.AppendData(Encoding.ASCII.GetBytes("blob " + length.ToString(CultureInfo.InvariantCulture) + "\0"));
+        return hash;
+    }
+
+    /// <summary>Hash each observed byte once into both identities, with an independent exact-length check.</summary>
+    internal static (string Sha256, string? Blob) Measure(Stream content, long length, bool compareGitBlob)
+    {
+        using var manifest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var blob = compareGitBlob ? GitBlobHash(length) : null;
         byte[] buffer = new byte[64 * 1024];
-        int count;
-        while ((count = stream.Read(buffer)) > 0) hash.AppendData(buffer, 0, count);
-        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        for (long remaining = length; remaining > 0;)
+        {
+            int count = content.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+            if (count == 0) throw new EndOfStreamException("Candidate file ended before its declared length.");
+            manifest.AppendData(buffer, 0, count);
+            blob?.AppendData(buffer, 0, count);
+            remaining -= count;
+        }
+        if (content.ReadByte() != -1) throw new InvalidDataException("Candidate file exceeds its declared length.");
+        return (Convert.ToHexStringLower(manifest.GetHashAndReset()),
+            blob is null ? null : Convert.ToHexStringLower(blob.GetHashAndReset()));
     }
 
     /// <summary>Use the repository's Python TOML reader for syntax, independently derive the expected package in this reader.</summary>

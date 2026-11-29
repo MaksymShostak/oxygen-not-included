@@ -930,24 +930,19 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
                     suppliedDirectory,
                     $"manifest entry '{entry.RelativePath}' escapes " +
                     $"{entry.ContentArea}"));
-            VerifyFileDigest(
-                manifestFilePath,
-                new RecordedFileDigest(
-                    manifestFilePath,
-                    entry.ByteLength,
-                    entry.Sha256),
-                () => InvalidCandidate(
-                    suppliedDirectory,
-                    $"manifest entry {entry.ContentArea}/{entry.RelativePath} " +
-                    "has a changed length or SHA-256"));
             string candidatePath = entry.ContentArea + "/" + entry.RelativePath;
             if (!expectedInventory.TryGetValue(candidatePath, out var expected) || entry.Role != expected.Role)
                 throw InvalidCandidate(suppliedDirectory, $"Unexpected path or role for '{candidatePath}'.");
-            if (expected.GitBlobId is not null)
+            using var content = File.OpenRead(manifestFilePath);
+            try
             {
-                using var content = File.OpenRead(manifestFilePath);
-                if (CommittedWorkshopInventory.BlobId(content) != expected.GitBlobId)
-                    throw InvalidCandidate(suppliedDirectory, $"'{candidatePath}' differs from its committed input.");
+                var observed = CommittedWorkshopInventory.Measure(content, entry.ByteLength, expected.GitBlobId is not null);
+                if (observed.Sha256 != entry.Sha256 || observed.Blob != expected.GitBlobId)
+                    throw InvalidCandidate(suppliedDirectory, $"'{candidatePath}' differs from its manifest or committed input.");
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException)
+            {
+                throw InvalidCandidate(suppliedDirectory, $"Could not bind bytes for '{candidatePath}'.", error);
             }
             entries.Add(entry);
         }
@@ -2281,6 +2276,24 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
         using var profile = CommittedWorkshopInventory.ParseProfile(Directory.GetCurrentDirectory(), content);
         await Assert.That(profile.RootElement.GetProperty("catalogs").GetProperty("directory").GetString()).IsEqualTo("translations");
         await Assert.That(profile.RootElement.GetProperty("workshop-listing").GetProperty("preview").GetString()).IsEqualTo("picture#1.jpeg");
+    }
+
+    [Test]
+    public async Task CandidateFile_UsesOneForwardReadForBothContentIdentities()
+    {
+        using var packed = new MemoryStream();
+        using (var writer = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            writer.Write("abc"u8);
+        packed.Position = 0;
+        using var forwardOnly = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Decompress);
+        await Assert.That(forwardOnly.CanSeek).IsFalse();
+        var observed = CommittedWorkshopInventory.Measure(forwardOnly, 3, true);
+        await Assert.That(observed.Sha256).IsEqualTo("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        await Assert.That(observed.Blob).IsEqualTo("f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f");
+        using var content = new MemoryStream("abc"u8.ToArray());
+        await Assert.That(() => CommittedWorkshopInventory.Measure(content, 2, true)).ThrowsExactly<InvalidDataException>();
+        content.Position = 0;
+        await Assert.That(() => CommittedWorkshopInventory.Measure(content, 4, true)).ThrowsExactly<EndOfStreamException>();
     }
 
     [Test]
