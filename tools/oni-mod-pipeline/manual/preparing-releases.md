@@ -147,6 +147,8 @@ Confirm that the candidate identifies the intended commit and version, contains 
 For Delivery Temperature Limit, also run the package-boundary tests once against the completed candidate.
 Set `DELIVERY_TEMPERATURE_LIMIT_RELEASE_CANDIDATE_DIRECTORY` for that test process to the exact absolute candidate path printed by preparation.
 Use the same committed checkout and artifact root.
+For builds outside the checkout, supply its absolute path in `ONI_MOD_PIPELINE_REPOSITORY_ROOT` for that process.
+If preparation used a custom artifact root, also supply `ONI_MOD_PIPELINE_ARTIFACTS_DIRECTORY`.
 The independent reader compares the runtime catalogs, metadata, listing bytes and roles with committed Git inputs and checks the DLL against build provenance.
 
 ```text

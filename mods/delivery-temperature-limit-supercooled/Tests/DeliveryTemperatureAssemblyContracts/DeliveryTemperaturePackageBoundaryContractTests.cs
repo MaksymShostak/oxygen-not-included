@@ -52,7 +52,7 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
         await Assert.That(Path.GetFileName(assemblyPath)).IsEqualTo("DeliveryTemperatureLimit.dll").Because($"{contractRow} is not bound to the declared merged assembly.");
         await Assert.That(File.Exists(assemblyPath)).IsTrue().Because($"{contractRow} assembly does not exist at {assemblyPath}.");
         await AssertPackageMappingsAreExact(
-            OniModPipelineProfileContractReader.Read((await ProfilePath())));
+            OniModPipelineProfileContractReader.Read(ProfilePath()));
 
         if (string.Equals(
                 artifactKind,
@@ -96,14 +96,14 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
     [Test]
     public async Task PipelineProfile_WhenPackageMappingsAreInspected_ContainsOnlyReleaseContractFiles()
     {
-        var profile = OniModPipelineProfileContractReader.Read((await ProfilePath()));
+        var profile = OniModPipelineProfileContractReader.Read(ProfilePath());
         await AssertPackageMappingsAreExact(profile);
     }
 
     [Test]
     public async Task PipelineProfile_WhenPackageMappingsAreInspected_CannotShipFrameworkOrConfigurationFiles()
     {
-        var profile = OniModPipelineProfileContractReader.Read((await ProfilePath()));
+        var profile = OniModPipelineProfileContractReader.Read(ProfilePath());
         var prohibitedFrameworkFiles = new HashSet<string>(
             StringComparer.OrdinalIgnoreCase)
         {
@@ -167,17 +167,11 @@ public sealed class DeliveryTemperaturePackageBoundaryContractTests
         }
     }
 
-    private static async Task<string> ProfilePath() =>
+    private static string ProfilePath() =>
         Path.Combine(
-            (await RequiredEnvironmentVariable("ONI_MOD_PIPELINE_REPOSITORY_ROOT")),
+            PipelineProvenanceBoundAssemblyLocator.ResolveRepositoryRoot(),
             "mods",
             "delivery-temperature-limit-supercooled",
             "oni-mod-pipeline.toml");
 
-    private static async Task<string> RequiredEnvironmentVariable(string name)
-    {
-        var value = Environment.GetEnvironmentVariable(name);
-        await Assert.That(string.IsNullOrWhiteSpace(value)).IsFalse().Because($"Required environment variable {name} was not provided by oni-mod-pipeline.");
-        return value!;
-    }
 }

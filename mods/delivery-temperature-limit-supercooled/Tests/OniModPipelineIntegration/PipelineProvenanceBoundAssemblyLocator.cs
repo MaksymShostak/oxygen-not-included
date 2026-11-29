@@ -265,9 +265,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
     internal static PipelineProvenanceBoundAssemblyLocator
         CreateForCurrentPipelineEnvironment()
     {
-        string repositoryRoot =
-            Environment.GetEnvironmentVariable(RepositoryRootVariable) ??
-            ResolveRepositoryRootFromTestLocation();
+        string repositoryRoot = ResolveRepositoryRoot();
         string artifactsRoot =
             Environment.GetEnvironmentVariable(ArtifactsDirectoryVariable) ??
             Path.Combine(repositoryRoot, "artifacts");
@@ -1897,6 +1895,9 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
+
+    internal static string ResolveRepositoryRoot() =>
+        Environment.GetEnvironmentVariable(RepositoryRootVariable) ?? ResolveRepositoryRootFromTestLocation();
 
     private static string ResolveRepositoryRootFromTestLocation()
     {
