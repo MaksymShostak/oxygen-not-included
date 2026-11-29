@@ -2340,6 +2340,22 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
     }
 
     [Test]
+    public async Task CandidateHandoff_RequiresThePublicNameToIdentifyTheHeldObject()
+    {
+        using var scratch = new PipelineTestTemporaryDirectory();
+        string selected = Path.Combine(scratch.Path, "selected");
+        string other = Path.Combine(scratch.Path, "other");
+        await File.WriteAllTextAsync(selected, "same bytes");
+        await File.WriteAllTextAsync(other, "same bytes");
+        const string observation = UnixCandidateReader.PublicIdentityCheck +
+            "\nimport sys\nwith open(sys.argv[1], 'rb') as f:\n require_public_identity(f.fileno(), os.stat(sys.argv[2]), sys.argv[2])";
+        CommittedWorkshopInventory.RunPython(scratch.Path, [observation, selected, selected], null);
+        var error = (await Assert.That(() => CommittedWorkshopInventory.RunPython(scratch.Path,
+            [observation, selected, other], null)).ThrowsExactly<IOException>())!;
+        await Assert.That(error.Message).Contains("Public candidate path changed");
+    }
+
+    [Test]
     public async Task ReleaseCandidate_ValidatesProvenanceBeforeItsFinalDllMeasurement()
     {
         using var fixture = new ProvenanceBindingFixture();

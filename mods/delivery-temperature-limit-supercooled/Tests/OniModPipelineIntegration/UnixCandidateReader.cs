@@ -7,7 +7,14 @@ internal static class UnixCandidateReader
 {
     internal sealed record Identity(long Length, string Sha256, string Blob);
 
-    private const string Program = """
+    internal const string PublicIdentityCheck = """
+        import os
+        def require_public_identity(held_fd, named_stat, label):
+            if not os.path.samestat(os.fstat(held_fd), named_stat):
+                raise ValueError('Public candidate path changed: ' + label)
+        """;
+
+    private const string Program = PublicIdentityCheck + "\n" + """
         import contextlib, hashlib, json, os, stat, sys
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         def ordinary(parent, name):
@@ -37,10 +44,18 @@ internal static class UnixCandidateReader
                     or identity.st_mtime_ns != current.st_mtime_ns or identity.st_ctime_ns != current.st_ctime_ns):
                 raise ValueError('Candidate file changed during observation: ' + name)
         with contextlib.ExitStack() as owned:
+            bindings = []
             def directory(parent, name):
                 fd = os.open(name, flags | os.O_DIRECTORY, dir_fd=parent)
                 owned.callback(os.close, fd)
+                bindings.append((parent, name, fd))
                 return fd
+            def verify_public_file(f, relative):
+                # An open directory follows its inode across a rename. The caller receives a pathname.
+                for parent, name, fd in bindings:
+                    require_public_identity(fd, os.stat(name, dir_fd=parent, follow_symlinks=False), name)
+                public = os.path.join(sys.argv[1], relative)
+                require_public_identity(f.fileno(), os.stat(public, follow_symlinks=False), relative)
             root = directory(None, '/')
             for part in os.path.abspath(sys.argv[1]).split('/'):
                 if part:
@@ -55,6 +70,7 @@ internal static class UnixCandidateReader
                     for block in chunks(f, identity.st_size):
                         sys.stdout.buffer.write(block)
                     stable(f, identity, parent, name)
+                    verify_public_file(f, 'release-evidence/' + name)
             else:
                 expected = json.load(sys.stdin)
                 observed = {}
@@ -72,6 +88,8 @@ internal static class UnixCandidateReader
                             sha.update(block)
                             blob.update(block)
                         stable(f, identity, fd, name)
+                        if key == primary:
+                            verify_public_file(f, key)
                         observed[key] = dict(Length=size, Sha256=sha.hexdigest(), Blob=blob.hexdigest())
                 for area in ('workshop-content', 'workshop-listing'):
                     area_fd = directory(root, area)
