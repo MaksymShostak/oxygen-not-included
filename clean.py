@@ -2,8 +2,10 @@
 
 from contextlib import ExitStack
 import errno
+import hashlib
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,13 @@ ZIP_PATH = Path("artifacts", "release-source.zip")
 def _write_archive(root, commit, stage):
     subprocess.run(["git", "archive", "--format=zip", commit], cwd=root, stdout=stage, check=True)
     stage.flush()
+
+
+def _verify_archive_location(destination, directory_identity, file_identity):
+    """Report success only if the public pathname still selects the directory and file we published."""
+    if not os.path.samestat(directory_identity, destination.parent.stat(follow_symlinks=False)) or not os.path.samestat(
+            file_identity, destination.stat(follow_symlinks=False)):
+        raise OSError(errno.ESTALE, "The archive location changed during publication; replacement paths were preserved.")
 
 
 def _export_posix(root, commit):
@@ -44,6 +53,7 @@ def _export_posix(root, commit):
                 # linkat via procfs publishes the open inode in the pinned directory.
                 os.link(f"/proc/self/fd/{stage.fileno()}", ZIP_PATH.name,
                         dst_dir_fd=output_fd, follow_symlinks=True)
+                _verify_archive_location(root / ZIP_PATH, os.fstat(output_fd), os.fstat(stage.fileno()))
         elif sys.platform == "darwin":
             import ctypes
             clone = getattr(ctypes.CDLL(None, use_errno=True), "fclonefileat", None)
@@ -57,6 +67,16 @@ def _export_posix(root, commit):
                 if clone(stage.fileno(), output_fd, os.fsencode(ZIP_PATH.name), 0) != 0:
                     error = ctypes.get_errno()
                     raise OSError(error, os.strerror(error), str(root / ZIP_PATH))
+                # The clone has a new inode. Bind its observed bytes and public name before reporting it.
+                clone_fd = os.open(ZIP_PATH.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=output_fd)
+                with os.fdopen(clone_fd, "rb") as published:
+                    identity = os.fstat(clone_fd)
+                    stage.seek(0)
+                    if not stat.S_ISREG(identity.st_mode) or identity.st_size != os.fstat(stage.fileno()).st_size:
+                        raise OSError(errno.ESTALE, "The published archive changed.")
+                    if hashlib.file_digest(stage, "sha256").digest() != hashlib.file_digest(published, "sha256").digest():
+                        raise OSError(errno.ESTALE, "The published archive bytes changed.")
+                    _verify_archive_location(root / ZIP_PATH, os.fstat(output_fd), identity)
         else:
             raise OSError(errno.ENOTSUP, "This filesystem needs descriptor-bound, create-new archive publication.")
 

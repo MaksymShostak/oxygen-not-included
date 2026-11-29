@@ -128,6 +128,38 @@ class CleanScriptTests(unittest.TestCase):
             self.assertEqual(list((self.root / "artifacts").iterdir()), [])
             self.assert_work_preserved()
 
+    def test_location_check_rejects_another_directory_or_file_without_changing_them(self):
+        original = self.root / "original"
+        alternate = self.root / "alternate"
+        for directory in (original, alternate):
+            directory.mkdir()
+            (directory / "archive").write_bytes(b"fixture")
+        one, two = original / "archive", alternate / "archive"
+        clean._verify_archive_location(one, original.stat(), one.stat())
+        for directory_identity, file_identity in [(original.stat(), two.stat()), (alternate.stat(), one.stat())]:
+            with self.assertRaises(OSError):
+                clean._verify_archive_location(two, directory_identity, file_identity)
+        self.assertEqual(one.read_bytes(), two.read_bytes())
+
+    @unittest.skipUnless(os.name == "posix", "Open POSIX directories can be renamed during export")
+    def test_relocated_output_is_not_reported_as_an_archive_at_the_old_path(self):
+        run = subprocess.run
+        output = self.root / clean.ZIP_PATH.parent
+        relocated = self.root / "relocated"
+
+        def relocate_after_git(args, **kwargs):
+            result = run(args, **kwargs)
+            if args[:2] == ["git", "archive"]:
+                output.rename(relocated)
+                output.mkdir()
+                (output / clean.ZIP_PATH.name).write_bytes(b"replacement")
+            return result
+
+        with mock.patch.object(clean.subprocess, "run", side_effect=relocate_after_git):
+            self.assertEqual(self.invoke("yes"), 1)
+        self.assertEqual((output / clean.ZIP_PATH.name).read_bytes(), b"replacement")
+        self.assert_work_preserved()
+
     def test_publication_never_reopens_a_visible_staging_filename(self):
         native_link = os.link
         native_run = subprocess.run
