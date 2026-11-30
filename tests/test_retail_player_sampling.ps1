@@ -30,16 +30,24 @@ $ledgerType = $assembly.GetType('OniPlayerTests.LoadPauseOwnership', $true)
 $change = $ledgerType.GetMethod('Record', $flags)
 $owns = $ledgerType.GetMethod('Owns', $flags)
 $origin = $change.GetParameters()[2].ParameterType
-function Record($ledger, [int]$before, [int]$after, [string]$source) {
-    $change.Invoke($ledger, [object[]]@($before, $after, [Enum]::Parse($origin, $source)))
+function Record($ledger, [int]$before, [int]$after, [string]$source, $owner = $null) {
+    $change.Invoke($ledger, [object[]]@($before, $after, [Enum]::Parse($origin, $source), $owner))
 }
 $ledger = [Activator]::CreateInstance($ledgerType, $true)
+$notice = [object]::new()
+$otherModal = [object]::new()
 Record $ledger 0 1 'Load'
-Record $ledger 1 2 'NoticeOpened'
+Record $ledger 1 2 'ModalOpened' $notice
 if ($owns.Invoke($ledger, [object[]]@(2))) { throw 'Nested modal pause cannot be consumed.' }
-Record $ledger 2 1 'NoticeClosed'
+Record $ledger 2 3 'ModalOpened' $otherModal
+Record $ledger 3 2 'ModalClosed' $otherModal
+Record $ledger 2 1 'ModalClosed' $notice
 if (!$owns.Invoke($ledger, [object[]]@(1))) { throw 'The original single load pause was lost.' }
 Record $ledger 1 2 'Other'
 Record $ledger 2 1 'Other'
 if ($owns.Invoke($ledger, [object[]]@(1))) { throw 'A later alarm or unrelated pause cannot be consumed.' }
+Record $ledger 0 1 'Load'
+Record $ledger 1 2 'ModalOpened' $notice
+Record $ledger 2 1 'ModalClosed' $otherModal
+if ($owns.Invoke($ledger, [object[]]@(1))) { throw 'A different modal cannot release the original pause owner.' }
 'Startup, modal, ordinary load pause and unrelated pause controls passed.'

@@ -17,10 +17,13 @@ namespace OniPlayerTests
         private static readonly FieldInfo? Screens = typeof(KScreenManager).GetField("screenStack", Fields);
         private static readonly FieldInfo? Count = typeof(SpeedControlScreen).GetField("pauseCount", Fields);
         private static readonly MethodInfo Notify = AccessTools.DeclaredMethod(typeof(KMod.Manager), nameof(KMod.Manager.NotifyDialog));
+        private static readonly MethodInfo DisplayDialog = AccessTools.DeclaredMethod(typeof(KMod.Manager), "Dialog");
+        private static readonly MethodInfo PopulateDialog = AccessTools.DeclaredMethod(typeof(ConfirmDialogScreen), nameof(ConfirmDialogScreen.PopupConfirmDialog));
         private static readonly MethodInfo Pause = AccessTools.DeclaredMethod(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Pause));
         private static readonly MethodInfo Unpause = AccessTools.DeclaredMethod(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Unpause));
         private static readonly MethodInfo GameSpawn = AccessTools.DeclaredMethod(typeof(Game), "OnSpawn");
         private static readonly MethodInfo ModalShow = AccessTools.DeclaredMethod(typeof(KModalScreen), "OnShow");
+        private static readonly MethodInfo ModalMenuShow = AccessTools.DeclaredMethod(typeof(KModalButtonMenu), "OnShow");
         private static readonly MethodInfo FormatEvents = AccessTools.DeclaredMethod(typeof(KMod.Manager), "MakeEventList",
             new[] { typeof(List<KMod.Event>) });
 
@@ -32,7 +35,8 @@ namespace OniPlayerTests
         private SpeedControlScreen? speedOwner;
         private Notice? opening;
         private Notice? pending;
-        private bool acknowledging, acknowledged, disabled;
+        private KScreen? changingModal;
+        private bool acknowledged, disabled;
         private int pauseMessages;
         internal bool Detached { get; private set; }
 
@@ -53,6 +57,9 @@ namespace OniPlayerTests
             {
                 var h = controls.harmony;
                 h.Patch(Notify, prefix: Hook(nameof(BeforeNotice)), finalizer: Hook(nameof(AfterNotice)));
+                h.Patch(PopulateDialog, postfix: Hook(nameof(AfterPopup)));
+                foreach (var show in new[] { ModalShow, ModalMenuShow })
+                    h.Patch(show, prefix: Hook(nameof(BeforeModalChange)), finalizer: Hook(nameof(AfterModalChange)));
                 h.Patch(Pause, prefix: Hook(nameof(BeforePause)), postfix: Hook(nameof(AfterChange)));
                 h.Patch(Unpause, prefix: Hook(nameof(BeforeUnpause)), postfix: Hook(nameof(AfterChange)));
                 return controls;
@@ -71,7 +78,7 @@ namespace OniPlayerTests
             var stack = Stack;
             if (stack != null)
                 for (int i = stack.Count - 1; i >= 0; i--)
-                    if (stack[i] != null && stack[i].IsModal()) return stack[i];
+                    if (stack[i] != null && stack[i].IsScreenActive() && stack[i].IsModal()) return stack[i];
             return null;
         }
 
@@ -84,6 +91,7 @@ namespace OniPlayerTests
             internal readonly string Title, Body;
             internal readonly ConfirmDialogScreen[] Previous;
             internal ConfirmDialogScreen? Dialog;
+            internal bool Ambiguous;
             internal Notice(Game game, string title, string body, ConfirmDialogScreen[] previous)
             { Game = game; Title = title; Body = body; Previous = previous; }
         }
@@ -111,16 +119,39 @@ namespace OniPlayerTests
         }
 
         // The original notification always runs, including its native event clearing and any other mods' callbacks.
-        private static void AfterNotice(Notice? __state, Exception? __exception)
+        private static void AfterPopup(ConfirmDialogScreen __instance, bool __runOriginal, string text, string title_text,
+            System.Action? on_confirm, System.Action? on_cancel, System.Action? on_configurable_clicked)
+        {
+            var self = active;
+            var note = self?.opening;
+            if (self == null || note == null) return;
+            try
+            {
+                if (!__runOriginal || note.Dialog != null || note.Previous.Contains(__instance) ||
+                    title_text != note.Title || text != note.Body || on_confirm != null || on_cancel != null ||
+                    on_configurable_clicked != null || !HasDirectCallers(PopulateDialog, DisplayDialog, Notify))
+                {
+                    note.Ambiguous = true;
+                    return;
+                }
+                note.Dialog = __instance;
+            }
+            catch (Exception ex) { self.StopObserving(ex); }
+        }
+
+        private static void AfterNotice(Notice? __state, Exception? __exception, bool __runOriginal)
         {
             var self = active;
             if (self == null || __state == null || self.opening != __state) return;
             self.opening = null;
             try
             {
-                if (__exception != null || !(TopModal() is ConfirmDialogScreen dialog) ||
-                    __state.Previous.Contains(dialog)) return;
-                __state.Dialog = dialog;
+                if (!__runOriginal || __exception != null || __state.Ambiguous || __state.Dialog == null ||
+                    TopModal() != __state.Dialog)
+                {
+                    UnityEngine.Debug.LogWarning("[ONI Player Tests] native companion notice ownership was not confirmed " + self.attempt);
+                    return;
+                }
                 if (MatchesNotice(__state)) self.pending = __state;
                 else UnityEngine.Debug.LogWarning("[ONI Player Tests] companion notice presentation did not match " + self.attempt);
             }
@@ -148,13 +179,21 @@ namespace OniPlayerTests
             if (n.Game != Game.Instance || n.Dialog == null || TopModal() != n.Dialog || !MatchesNotice(n)) return;
             pending = null;
             acknowledged = true;
-            acknowledging = true;
-            try
-            {
-                n.Dialog.OnSelect_OK();
-                UnityEngine.Debug.Log("[ONI Player Tests] acknowledged companion-only mod difference " + attempt);
-            }
-            finally { acknowledging = false; }
+            n.Dialog.OnSelect_OK();
+            UnityEngine.Debug.Log("[ONI Player Tests] acknowledged companion-only mod difference " + attempt);
+        }
+
+        // Track only the pause actually added or released by this same native modal instance.
+        // Observing a modal never grants permission to acknowledge it.
+        private static void BeforeModalChange(KScreen __instance, out KScreen? __state)
+        {
+            __state = active?.changingModal;
+            if (active != null) active.changingModal = __instance;
+        }
+
+        private static void AfterModalChange(KScreen? __state)
+        {
+            if (active != null) active.changingModal = __state;
         }
 
         private sealed class Change
@@ -162,8 +201,10 @@ namespace OniPlayerTests
             internal readonly FixtureLoadControls Owner;
             internal readonly int Before;
             internal readonly LoadPauseOwnership.Origin Source;
-            internal Change(FixtureLoadControls owner, int before, LoadPauseOwnership.Origin source)
-            { Owner = owner; Before = before; Source = source; }
+            internal readonly KScreen? Modal;
+            internal readonly string Caller;
+            internal Change(FixtureLoadControls owner, int before, LoadPauseOwnership.Origin source, KScreen? modal, string caller)
+            { Owner = owner; Before = before; Source = source; Modal = modal; Caller = caller; }
         }
 
         private static void BeforePause(SpeedControlScreen __instance, out Change? __state) =>
@@ -182,9 +223,10 @@ namespace OniPlayerTests
                 var source = LoadPauseOwnership.Origin.Other;
                 var caller = DirectCaller(method);
                 if (method == Pause && caller == GameSpawn) source = LoadPauseOwnership.Origin.Load;
-                else if (caller == ModalShow && method == Pause && self.opening != null) source = LoadPauseOwnership.Origin.NoticeOpened;
-                else if (caller == ModalShow && method == Unpause && self.acknowledging) source = LoadPauseOwnership.Origin.NoticeClosed;
-                return new Change(self, PauseCount(speed), source);
+                else if ((caller == ModalShow || caller == ModalMenuShow) && self.changingModal != null)
+                    source = method == Pause ? LoadPauseOwnership.Origin.ModalOpened : LoadPauseOwnership.Origin.ModalClosed;
+                string name = caller == null ? "unknown" : caller.DeclaringType?.Name + "." + caller.Name;
+                return new Change(self, PauseCount(speed), source, self.changingModal, name);
             }
             catch (Exception ex) { self.StopObserving(ex); return null; }
         }
@@ -201,6 +243,24 @@ namespace OniPlayerTests
             return null;
         }
 
+        private static bool HasDirectCallers(MethodInfo target, MethodInfo immediate, MethodInfo outer)
+        {
+            int matched = 0;
+            foreach (var frame in new StackTrace(false).GetFrames() ?? Array.Empty<StackFrame>())
+            {
+                var method = Harmony.GetOriginalMethodFromStackframe(frame) ?? frame.GetMethod();
+                if (matched == 0) { if (method == target) matched = 1; continue; }
+                if (matched == 1)
+                {
+                    if (method == target) continue;
+                    if (method != immediate) return false;
+                    matched = 2;
+                }
+                else if (method != immediate) return method == outer;
+            }
+            return false;
+        }
+
         private static void AfterChange(SpeedControlScreen __instance, Change? __state)
         {
             if (__state == null || active != __state.Owner) return;
@@ -209,12 +269,12 @@ namespace OniPlayerTests
             {
                 int after = PauseCount(__instance);
                 if (!ReferenceEquals(self.speedOwner, __instance)) self.pauses.Reset();
-                self.pauses.Record(__state.Before, after, __state.Source);
+                self.pauses.Record(__state.Before, after, __state.Source, __state.Modal);
                 self.speedOwner = __instance;
                 if (self.pauseMessages < 12)
                 {
                     self.pauseMessages++;
-                    UnityEngine.Debug.Log($"[ONI Player Tests] {self.attempt} pause {__state.Before}->{after} {__state.Source}");
+                    UnityEngine.Debug.Log($"[ONI Player Tests] {self.attempt} pause {__state.Before}->{after} {__state.Source} caller={__state.Caller}");
                 }
             }
             catch (Exception ex) { self.StopObserving(ex); }
@@ -233,7 +293,7 @@ namespace OniPlayerTests
             if (active != this) return;
             active = null;
             Detached = true;
-            foreach (var target in new[] { Notify, Pause, Unpause })
+            foreach (var target in new[] { Notify, PopulateDialog, ModalShow, ModalMenuShow, Pause, Unpause })
             {
                 try
                 {

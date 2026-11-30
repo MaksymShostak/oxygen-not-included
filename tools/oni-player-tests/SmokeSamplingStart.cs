@@ -21,17 +21,24 @@ namespace OniPlayerTests
     /// <summary>Prove which single pause the smoke can release from observed native transitions.</summary>
     internal sealed class LoadPauseOwnership
     {
-        internal enum Origin { Other, Load, NoticeOpened, NoticeClosed }
-        private bool owns, notice;
-        internal void Record(int before, int after, Origin source)
+        internal enum Origin { Other, Load, ModalOpened, ModalClosed }
+        private readonly System.Collections.Generic.List<object> modalOwners = new System.Collections.Generic.List<object>();
+        private bool owns;
+        internal void Record(int before, int after, Origin source, object? owner)
         {
             if (before == after) return;
-            if (source == Origin.Load && before == 0 && after == 1) { owns = true; notice = false; return; }
-            if (owns && !notice && source == Origin.NoticeOpened && before == 1 && after == 2) { notice = true; return; }
-            if (owns && notice && source == Origin.NoticeClosed && before == 2 && after == 1) { notice = false; return; }
+            if (source == Origin.Load && before == 0 && after == 1) { Reset(); owns = true; return; }
+            if (owns && owner != null && before == modalOwners.Count + 1)
+            {
+                int existing = modalOwners.FindIndex(item => ReferenceEquals(item, owner));
+                if (source == Origin.ModalOpened && existing < 0 && after == before + 1)
+                { modalOwners.Add(owner); return; }
+                if (source == Origin.ModalClosed && existing >= 0 && after == before - 1)
+                { modalOwners.RemoveAt(existing); return; }
+            }
             Reset();
         }
-        internal void Reset() { owns = false; notice = false; }
-        internal bool Owns(int count) => owns && !notice && count == 1;
+        internal void Reset() { owns = false; modalOwners.Clear(); }
+        internal bool Owns(int count) => owns && modalOwners.Count == 0 && count == 1;
     }
 }
