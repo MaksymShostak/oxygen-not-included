@@ -109,9 +109,12 @@ internal static class StorageBinDelivery
         }
         foreach (var transfer in row.GetProperty("transfers").EnumerateArray())
         {
+            double completed = transfer.GetProperty("time").GetDouble();
+            // Reporting latency is outside the proof window for adverse and favorable observations alike.
+            if (double.IsFinite(completed) && completed > start + plan.PhaseSeconds && completed <= end) continue;
             double before = transfer.GetProperty("beforeKg").GetDouble(), after = transfer.GetProperty("afterKg").GetDouble();
             double kg = transfer.GetProperty("kg").GetDouble(), k = transfer.GetProperty("kelvin").GetDouble();
-            double choreStart = transfer.GetProperty("choreStart").GetDouble(), completed = transfer.GetProperty("time").GetDouble();
+            double choreStart = transfer.GetProperty("choreStart").GetDouble();
             int source = transfer.GetProperty("source").GetInt32();
             bool supplied = Flag(transfer, "nativeTakeStore") && transfer.GetProperty("worker").GetInt32() >= 0 &&
                 transfer.GetProperty("chore").GetInt32() >= 0 && transfer.GetProperty("cell").GetInt32() == plan.Cell &&

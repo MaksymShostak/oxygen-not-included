@@ -49,4 +49,24 @@ public sealed class StorageBinDeliveryTests
         var controls = new SmokeVerdict("passed", "All delivery controls completed.");
         await Assert.That(StorageBinDelivery.Reconcile(controls, exit, copy, markers).Status).IsEqualTo(expected);
     }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Evaluate_LateForbiddenOrUnattributedActivityCannotRewriteFrozenControls(bool qualifiedWorker)
+    {
+        var plan = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 250, 295, 10, true);
+        object Transfer(int source, bool relaxed, double time, int worker) => new { source, item = source, worker, chore = 1,
+            choreStart = relaxed ? 140 : 100, time, phase = relaxed ? "relaxed" : "bounded", nativeTakeStore = true,
+            binId = 40, cell = 301, world = 0, kg = 10, kelvin = source == 11 ? 275 : 335, beforeKg = 0, afterKg = 10 };
+        var first = JsonSerializer.SerializeToElement(new { ready = true, lost = false, phase = "bounded", world = 0, cell = 301, binId = 40,
+            lowK = 250, highK = 295, startTime = 100, endTime = 135, acceptsCeramic = true,
+            decisions = new[] { new { source = 12, kelvin = 335, beforeProduct = true, afterProduct = false, allowed = false,
+                originalRan = true, binId = 40, cell = 301, world = 0, time = 105 } },
+            transfers = new[] { Transfer(11, false, 107, 7), Transfer(12, false, 125, qualifiedWorker ? 7 : -1) } });
+        var second = JsonSerializer.SerializeToElement(new { ready = true, lost = false, phase = "relaxed", world = 0, cell = 301, binId = 40,
+            lowK = 250, highK = 0, startTime = 140, endTime = 148, acceptsCeramic = true, decisions = Array.Empty<object>(),
+            transfers = new[] { Transfer(12, true, 144, 7) } });
+        await Assert.That(StorageBinDelivery.Evaluate(plan, first, second, 0, 99).Status).IsEqualTo("passed");
+    }
 }

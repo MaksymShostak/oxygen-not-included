@@ -122,6 +122,7 @@ The bounded hot control requires an actual native pickup evaluation that entered
 The game must supply the exact item returned by the native delivery's pickup operation.
 Phase evidence and final process, save, log and observer checks are recorded separately.
 The simulation budget limits each observation phase; elapsed time alone cannot establish exclusion.
+Observations after a phase's simulation deadline are kept as diagnostics outside its verdict.
 Read back the result with `--scenario storage-bin-temperature-filter`.
 
 ### Inspect the smoke record

@@ -33,7 +33,13 @@ namespace OniPlayerTests
         private DeliveryScope? delivering;
         private string phase = "bounded";
         private double start;
-        private bool lost, coldDelivered, hotDelivered, hotRefused, forbidden, storing;
+        private bool coldDelivered, hotDelivered, hotRefused, forbidden, storing;
+        private double? firstLoss;
+        private bool lost
+        {
+            get => firstLoss.HasValue;
+            set { if (value && !firstLoss.HasValue) firstLoss = Now; }
+        }
         internal bool Detached { get; private set; }
 
         private sealed class Job
@@ -407,17 +413,23 @@ namespace OniPlayerTests
         {
             if (!ownsFixture() || !StorageBinFixture.InWorld(storage.gameObject, world, out int pos) || pos != cell)
                 throw new InvalidOperationException("The selected bin is no longer in the authorized scene.");
+            double reported = Now, deadline = start + seconds;
+            JArray Segment(JArray events, bool late) => new JArray(events.Where(e => ((double)e["time"]! > deadline) == late).Select(e => e.DeepClone()));
             return new JObject { ["ready"] = true, ["phase"] = phase, ["world"] = (int)Grid.WorldIdx[pos],
                 ["binId"] = storage.GetComponent<KPrefabID>().InstanceID, ["cell"] = pos,
                 ["lowK"] = Bound("LowLimit"), ["highK"] = Bound("HighLimit"), ["acceptsCeramic"] = filter.ContainsTag(ceramic),
-                ["lost"] = lost || storing, ["startTime"] = start, ["endTime"] = Now, ["decisions"] = decisions.DeepClone(),
-                ["transfers"] = transfers.DeepClone(), ["outstandingJobs"] = jobs.Count };
+                ["lost"] = (firstLoss.HasValue && firstLoss.Value <= deadline) || (storing && reported <= deadline),
+                ["startTime"] = start, ["endTime"] = Math.Min(reported, deadline), ["reportedAt"] = reported,
+                ["decisions"] = Segment(decisions, false), ["transfers"] = Segment(transfers, false), ["outstandingJobs"] = jobs.Count,
+                ["afterDeadline"] = new JObject { ["transfers"] = Segment(transfers, true), ["decisions"] = Segment(decisions, true),
+                    ["lost"] = firstLoss.HasValue && firstLoss.Value > deadline } };
         }
 
         internal void Relax()
         {
             if (!ownsFixture() || phase != "bounded") throw new InvalidOperationException("The bounded bin is no longer selected.");
             phase = "relaxed"; start = Now;
+            firstLoss = null;
             hotDelivered = coldDelivered = hotRefused = forbidden = false;
             transfers = new JArray(); decisions = new JArray(); seenDecisions.Clear();
             limitType.GetMethod("Disable", Type.EmptyTypes)!.Invoke(limits, null);
