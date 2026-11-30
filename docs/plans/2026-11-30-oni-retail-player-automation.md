@@ -57,6 +57,31 @@ The scope of this amendment ends at the Storage Bin trial.
 Rocket, construction, save/reload, UI, support reporting and headless qualification retain their original requirements.
 [Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
 
+### Storage Bin results on retail build 764961
+
+The Blueprints save is a cycle-zero sandbox colony with three Duplicants on `expansion1::clusters/VanillaSandstoneCluster`, seed `1462017780`.
+The saved DLC list includes Spaced Out and DLC2 through DLC5.
+The active Local candidate and the other enabled mods are identified in each result.
+The supplied fixture's standard bin is in world 0 at cell 137495.
+Three loose 1,000 kg ceramic piles were measured at cells 137487, 137491 and 137489, at about 253.16, 300.15 and 336.64 K respectively.
+These are measurements of the supplied checkpoint.
+Rebuilding a colony from the seed and qualifying an isolated profile remain open.
+
+| Check                                   | External attempt                   | Observed result                                                                                                                                                                                                                                                                           |
+| --------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One bin, `[250, 295) K`                 | `bd2c08eac38341e692f6cc18e4c70287` | The product rejected an otherwise eligible 336.64 K pickup. Duplicants delivered 1,000 kg from the cold pile, then 200 kg from that hot pile after clearing the limit.                                                                                                                    |
+| Whole-Kelvin boundaries, `[253, 336) K` | `f877326e44c24e5299a3df32054bd04d` | A Duplicant deposited ceramic at 253.20 K. The bin rejected the 336.61 K source until relaxation, then received 400 kg from it.                                                                                                                                                           |
+| Two bins, sweep and Copy Settings       | `3ab114e18e164d05a12693455aa1e57e` | The new bin at cell 137496 rejected the 300.15 K pile. In that same sweep ONI selected the original bin, where the assigned Duplicant deposited 840 kg. The new bin received 200 kg of cold ceramic under its copied limit and 400 kg of hot ceramic after the disabled limit was copied. |
+| Two-bin repeat on a fresh copy          | `29ef2866df2e47ee8a458f5e00480374` | The same ordered sweep produced an 840 kg deposit at the original bin. The new bin received 200 kg from the cold pile and then 200 kg from the formerly excluded hot pile.                                                                                                                |
+
+Both two-bin runs observed the chosen pickup or its split through native errand selection, assignment and storage.
+The original bin kept its independent `[295, 336) K` range after each copy.
+Both ordinary material filters contained only Ceramic.
+Both players exited normally, their observers detached, and the external reader reproduced the verdicts from the stored observations.
+All 608 pipeline tests passed at `ef82bb8`.
+These shared-profile results qualify the listed cases on the recorded loadout.
+The candidate still awaits its eight human acceptance checks.
+
 ### Release reference
 
 The inspected ONI repository commit is `f3b5f5531930318f7311573f578cf4a571bdccfc`.
