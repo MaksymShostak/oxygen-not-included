@@ -239,7 +239,7 @@ internal static class RetailSmokeRunner
                 storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt ?? build?.InventoryAttempt,
                 constructionPlan, constructionStartup = Field(identity, "constructionStartup"), construction = constructionRow,
                 constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
-                sideScreen = uiRow, sideScreenResults = uiResults,
+                sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");

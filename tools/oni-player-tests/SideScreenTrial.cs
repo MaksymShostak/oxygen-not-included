@@ -52,7 +52,7 @@ namespace OniPlayerTests
             unit = GameUtil.temperatureUnit.ToString().ToLowerInvariant();
             (lowText, highText, invalidText) = unit switch { "celsius" => ("10", "30", "40"), "fahrenheit" => ("50", "86", "104"),
                 "kelvin" => ("283", "303", "313"), _ => throw new InvalidOperationException("Unsupported native temperature unit.") };
-            Facts = new JObject { ["world"] = world, ["cell"] = cell, ["binId"] = id, ["unit"] = unit,
+            Facts = new JObject { ["observationVersion"] = 2, ["world"] = world, ["cell"] = cell, ["binId"] = id, ["unit"] = unit, ["nativeUnitSuffix"] = GameUtil.GetTemperatureUnitSuffix().Trim(),
                 ["startFrame"] = Time.frameCount, ["startTime"] = GameClock.Instance.GetTimeAsDouble(), ["edits"] = edits, ["keys"] = keys, ["camera"] = cameraEvents };
             steps = Run().GetEnumerator();
         }
@@ -81,7 +81,8 @@ namespace OniPlayerTests
             string Label(string field) => Field<GameObject>(field)?.GetComponentInChildren<TMP_Text>(true)?.text ?? "";
             edits.Add(new JObject { ["stage"] = stage, ["frame"] = Time.frameCount, ["time"] = GameClock.Instance.GetTimeAsDouble(), ["focus"] = Focus(),
                 ["lowK"] = (int)lowK.GetValue(limit), ["highK"] = (int)highK.GetValue(limit), ["lowText"] = low!.text, ["highText"] = high!.text,
-                ["lowUnit"] = Label("lowUnitLabel"), ["highUnit"] = Label("highUnitLabel"), ["feedback"] = Field<TMP_Text>("statusText")?.text ?? "" });
+                ["lowUnit"] = Label("lowUnitLabel"), ["highUnit"] = Label("highUnitLabel"), ["feedback"] = Field<TMP_Text>("statusText")?.text ?? "",
+                ["feedbackActive"] = Field<GameObject>("statusLabel")?.activeInHierarchy == true });
         }
 
         private static IEnumerable<int> Until(Func<bool> ready, string condition)
@@ -94,16 +95,29 @@ namespace OniPlayerTests
             }
         }
 
-        private static void Click(GameObject target)
+        private void RequireWidget(GameObject control)
+        {
+            if (!owns() || bin == null || widget == null || !widget.gameObject.activeInHierarchy || !control.activeInHierarchy ||
+                !ReferenceEquals(Field<Component>("target"), limit) || bin.GetComponent<KPrefabID>().InstanceID != (int)plan["binId"]! ||
+                !StorageBinFixture.InWorld(bin.gameObject, (int)plan["world"]!, out int cell) || cell != (int)plan["cell"]! ||
+                (control != Field<TMP_InputField>("lowField")?.gameObject && control != Field<TMP_InputField>("highField")?.gameObject && control != Field<GameObject>("clearButton")))
+                throw new InvalidOperationException("The live widget or control is no longer bound to the approved bin.");
+        }
+
+        private void Click(GameObject target)
         {
             var e = new PointerEventData(UIEvents.current) { button = PointerEventData.InputButton.Left };
+            RequireWidget(target);
             ExecuteEvents.Execute(target, e, ExecuteEvents.pointerDownHandler);
+            RequireWidget(target);
             ExecuteEvents.Execute(target, e, ExecuteEvents.pointerUpHandler);
+            RequireWidget(target);
             ExecuteEvents.Execute(target, e, ExecuteEvents.pointerClickHandler);
         }
 
         private IEnumerable<int> FocusField(TMP_InputField f)
         {
+            RequireWidget(f.gameObject);
             UIEvents.current.SetSelectedGameObject(f.gameObject);
             Click(f.gameObject);
             foreach (int tick in Until(() => f.isFocused && UIEvents.current.currentSelectedGameObject == f.gameObject,
@@ -114,8 +128,11 @@ namespace OniPlayerTests
         private static readonly Type UnityEvent = ProcessKey.GetParameters()[0].ParameterType;
 
         // This is the live TMP editor's public path to KeyPressed. No product listener is called directly.
-        private static void Key(TMP_InputField field, KeyCode code, char character = '\0', bool control = false)
+        private void Key(TMP_InputField field, KeyCode code, char character = '\0', bool control = false)
         {
+            RequireWidget(field.gameObject);
+            if (!field.isFocused || UIEvents.current.currentSelectedGameObject != field.gameObject)
+                throw new InvalidOperationException("The selected TMP field lost focus before the edit.");
             var e = Activator.CreateInstance(UnityEvent)!;
             var kind = UnityEvent.GetProperty("type")!;
             kind.SetValue(e, Enum.Parse(kind.PropertyType, "KeyDown"));
@@ -134,6 +151,7 @@ namespace OniPlayerTests
             if (text.Length == 0) Key(field, KeyCode.Delete);
             else foreach (char digit in text) Key(field, (KeyCode)((int)KeyCode.Alpha0 + digit - '0'), digit);
             trace["typed"] = field.text; trace["delete"] = text.Length == 0; keys.Add(trace);
+            RequireWidget(field.gameObject);
             UIEvents.current.SetSelectedGameObject(null);
             yield return 0;
             foreach (int f in Until(() => !field.isFocused && !Captures(field == low ? lowScreen : highScreen), "end-of-frame input release")) yield return f;
@@ -148,7 +166,12 @@ namespace OniPlayerTests
             {
                 bool more;
                 try { more = e.MoveNext(); }
-                catch (Exception ex) { Facts["keyboardIssue"] = ex.Message; camera.Dispose(); more = false; }
+                catch (Exception ex)
+                {
+                    Facts["keyboardIssue"] = ex.Message; camera.Dispose();
+                    if (!camera.Detached) throw new InvalidOperationException("The queued pan could not be released in the authorized fixture.");
+                    more = false;
+                }
                 if (!more) yield break;
                 yield return 0;
             }
@@ -158,7 +181,7 @@ namespace OniPlayerTests
         {
             DetailsScreen.Instance.DeselectAndClose();
             yield return 0;
-            try { camera = new SideScreenCameraProbe(attempt, inputType); }
+            try { SideScreenCameraProbe.Install(attempt, inputType, owns, out camera); }
             catch (Exception ex) { Facts["keyboardIssue"] = ex.Message; }
             foreach (int f in Pan("closed")) yield return f;
             SelectTool.Instance.Select(bin.GetComponent<KSelectable>(), true);
@@ -173,12 +196,14 @@ namespace OniPlayerTests
             }, "the active temperature widget bound to the fixture bin")) yield return f;
             lowScreen = (KScreen)low!.GetComponent(inputType); highScreen = (KScreen)high!.GetComponent(inputType);
             if (lowScreen == null || highScreen == null) throw new InvalidOperationException("The active fields lack their native keyboard capture screens.");
+            camera?.BindEditors(lowScreen, highScreen);
             ObserveEdit("initial");
             foreach (int f in Pan("open")) yield return f;
             foreach (int f in Edit(high, highText, "high-first")) yield return f;
             foreach (int f in Edit(low, lowText, "bounded")) yield return f;
             foreach (int f in FocusField(high)) yield return f;
             foreach (int f in Pan("focused", highScreen)) yield return f;
+            RequireWidget(high.gameObject);
             UIEvents.current.SetSelectedGameObject(null);
             yield return 0;
             foreach (int f in Until(() => !high.isFocused && !Captures(highScreen), "the released temperature editor")) yield return f;

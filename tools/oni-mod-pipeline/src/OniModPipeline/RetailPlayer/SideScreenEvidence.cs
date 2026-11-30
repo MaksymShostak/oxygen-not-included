@@ -13,10 +13,12 @@ internal sealed record SideScreenResults(SmokeVerdict Editing, SmokeVerdict Keyb
 internal static class SideScreenEvidence
 {
     internal const string Scenario = "temperature-side-screen";
+    internal const int CurrentEvaluationVersion = 2;
 
-    internal static SideScreenResults Evaluate(StorageBinPlan p, JsonElement facts, int world, double lastTick)
+    internal static SideScreenResults Evaluate(StorageBinPlan p, JsonElement facts, int world, double lastTick, int version = CurrentEvaluationVersion)
     {
         p.Validate();
+        if (version is not (1 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown side-screen evaluation version.");
         if (p.IsStorageTile || p.AddFallback || p.ColdControl != null || p.UsesIntermediate || p.LowK != 0 || p.HighK != 303)
             throw new InvalidDataException("A side-screen trial requires an existing ordinary bin and the declared UI control.");
         if (!facts.TryGetProperty("binId", out var id))
@@ -27,7 +29,7 @@ internal static class SideScreenEvidence
         if (world != p.World || facts.GetProperty("world").GetInt32() != world || facts.GetProperty("cell").GetInt32() != p.Cell ||
             id.GetInt32() != p.BinId || !double.IsFinite(lastTick) || facts.GetProperty("startTime").GetDouble() < lastTick)
             throw new InvalidDataException("The observed side screen differs from the designated bin, world or session.");
-        return new(Editing(facts), Keyboard(facts), Delivery(p, facts, lastTick));
+        return new(Editing(facts, version), Keyboard(facts, version), Delivery(p, facts, lastTick));
     }
 
     private static bool Flag(JsonElement e, string key) => e.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
@@ -40,7 +42,7 @@ internal static class SideScreenEvidence
             Flag(f, "lowCapture") == (field == "low") && Flag(f, "highCapture") == (field == "high");
     }
 
-    private static SmokeVerdict Editing(JsonElement f)
+    private static SmokeVerdict Editing(JsonElement f, int version)
     {
         var (l, h, bad, suffix) = SmokeEvidence.Text(f, "unit") switch {
             "celsius" => ("10", "30", "40", "°C"), "fahrenheit" => ("50", "86", "104", "°F"), "kelvin" => ("283", "303", "313", "K"),
@@ -50,6 +52,10 @@ internal static class SideScreenEvidence
             ("both-deleted", "", "", 0, 0), ("before-button", "", h, 0, 303), ("button-cleared", "", "", 0, 0) };
         var rows = f.GetProperty("edits").EnumerateArray().ToArray();
         var keys = f.GetProperty("keys").EnumerateArray().ToArray();
+        // Retail 764961's Celsius and Fahrenheit strings use U+00BA. New records also retain the game's own localized suffix.
+        string? native = version >= 2 ? SmokeEvidence.Text(f, "nativeUnitSuffix") : null;
+        bool UnitMatches(string? observed) => native != null ? native.Length > 0 && observed == native :
+            observed == suffix || (version >= 2 && observed == suffix.Replace('°', 'º'));
         int previous = f.GetProperty("startFrame").GetInt32();
         for (int i = 0; i < stages.Length; i++)
         {
@@ -57,7 +63,7 @@ internal static class SideScreenEvidence
             var (name, lower, upper, lk, hk) = stages[i]; var row = rows[i];
             int frame = row.GetProperty("frame").GetInt32();
             if (SmokeEvidence.Text(row, "stage") != name || frame <= previous || !Focus(row.GetProperty("focus"), "", true) ||
-                SmokeEvidence.Text(row, "lowUnit") != suffix || SmokeEvidence.Text(row, "highUnit") != suffix ||
+                !UnitMatches(SmokeEvidence.Text(row, "lowUnit")) || SmokeEvidence.Text(row, "highUnit") != SmokeEvidence.Text(row, "lowUnit") ||
                 row.GetProperty("highK").GetInt32() != hk || (hk != 0 && row.GetProperty("lowK").GetInt32() != lk) ||
                 SmokeEvidence.Text(row, "highText") != upper || (SmokeEvidence.Text(row, "lowText") != lower &&
                     !(name == "invalid" && SmokeEvidence.Text(row, "lowText") == l)))
@@ -73,14 +79,16 @@ internal static class SideScreenEvidence
                     SmokeEvidence.Text(key, "typed") != (field == "high" ? upper : lower) || Flag(key, "delete") != name.EndsWith("-deleted", StringComparison.Ordinal))
                     return new("failed", "The observed TMP edit or Delete event differs at " + name + ".");
             }
-            if (name == "invalid" && string.IsNullOrWhiteSpace(SmokeEvidence.Text(row, "feedback"))) return new("failed", "An invalid range produced no visible validation feedback.");
+            if (name == "invalid" && (string.IsNullOrWhiteSpace(SmokeEvidence.Text(row, "feedback")) ||
+                (version >= 2 && f.TryGetProperty("observationVersion", out var observed) && observed.GetInt32() >= 2 && !Flag(row, "feedbackActive"))))
+                return new("failed", "An invalid range produced no visible validation feedback.");
             previous = frame;
         }
         if (!Flag(f, "editingComplete") || keys.Length != 7 || rows.Length != stages.Length) return new("inconclusive", "The live field controls did not finish cleanly.");
         return new("passed", "High-first editing, a rejected draft, TMP Delete and the native Clear button preserved the expected limits and responsive frames.");
     }
 
-    private static SmokeVerdict Keyboard(JsonElement f)
+    private static SmokeVerdict Keyboard(JsonElement f, int version)
     {
         var rows = f.GetProperty("camera").EnumerateArray().ToArray();
         if (rows.Length != 4 || SmokeEvidence.Text(f, "keyboardIssue") is { Length: > 0 })
@@ -101,7 +109,8 @@ internal static class SideScreenEvidence
             if (focused && (!Flag(row, "fieldDownConsumed") || !Flag(row, "fieldUpConsumed") || Flag(row, "cameraDownConsumed") ||
                     Math.Abs(held - before) > 0.01 || Math.Abs(after - before) > 0.01))
                 return new("failed", "The focused temperature editor did not consume the pan gesture with a stationary camera.");
-            if (!focused && (!Flag(row, "cameraDownConsumed") || held - before <= 0.01))
+            if (!focused && (!Flag(row, "cameraDownConsumed") || held - before <= 0.01 || (version >= 2 &&
+                    (!Flag(row, "cameraUpConsumed") || Flag(row, "fieldDownConsumed") || Flag(row, "fieldUpConsumed") || Flag(row, "cameraPanningAfter")))))
                 return new(i == 3 && Flag(row, "fieldDownConsumed") ? "failed" : "inconclusive", "The camera did not receive and move for the " + stages[i] + " control.");
             previous = row.GetProperty("endFrame").GetInt32();
         }

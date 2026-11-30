@@ -16,6 +16,10 @@ public sealed class SideScreenEvidenceTests
     [Arguments("missing-dispatch", "passed", "inconclusive", "passed")]
     [Arguments("wrong-source", "passed", "passed", "inconclusive")]
     [Arguments("wrong-destination", "passed", "passed", "inconclusive")]
+    [Arguments("retail-celsius-suffix", "passed", "passed", "passed")]
+    [Arguments("wrong-unit", "failed", "passed", "passed")]
+    [Arguments("hidden-warning", "failed", "passed", "passed")]
+    [Arguments("swallowed-camera-release", "passed", "inconclusive", "passed")]
     public async Task Evaluate_KeepsFieldCameraAndPhysicalSupplyEvidenceIndependent(string trial, string e, string k, string d)
     {
         var p = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 0, 303, 45, true);
@@ -26,7 +30,9 @@ public sealed class SideScreenEvidenceTests
             ("both-deleted", "", "", 0, 0), ("before-button", "", "30", 0, 303), ("button-cleared", "", "", 0, 0) };
         var edits = stages.Select((s, i) => new { stage = s.Item1, lowText = s.Item2, highText = s.Item3,
             lowK = trial == "invalid-applied" && i == 3 ? 313 : s.Item4, highK = trial == "bad-high-first" && i == 1 ? 0 : s.Item5,
-            frame = 10 + i * 4, time = 20 + i, lowUnit = "°C", highUnit = "°C", feedback = i == 3 ? "Invalid range" : "", focus = Focus(true) }).ToArray();
+            frame = 10 + i * 4, time = 20 + i, lowUnit = trial == "wrong-unit" ? "ºF" : trial == "retail-celsius-suffix" ? "ºC" : "°C",
+            highUnit = trial == "retail-celsius-suffix" ? "ºC" : "°C", feedback = i == 3 ? "Invalid range" : "",
+            feedbackActive = i == 3 && trial != "hidden-warning", focus = Focus(true) }).ToArray();
         var keys = edits.Skip(1).Take(7).Select(row =>
         {
             string field = row.stage is "high-first" or "both-deleted" or "before-button" ? "high" : "low";
@@ -36,12 +42,13 @@ public sealed class SideScreenEvidenceTests
         var camera = new[] { "closed", "open", "focused", "released" }.Select((stage, i) => new { stage, action = "PanRight", binding = "D",
             startFrame = 20 * i + 2, endFrame = 20 * i + 15, beforeX = 12.0, heldX = stage == "focused" && trial != "camera-leak" || trial == "no-camera-control" ? 12 : 14,
             afterX = stage == "focused" ? 12 : 14, downConsumed = trial != "missing-dispatch", upConsumed = true, actionReleased = true,
-            cameraDownConsumed = stage != "focused", fieldDownConsumed = stage == "focused", fieldUpConsumed = stage == "focused",
+            cameraDownConsumed = stage != "focused", cameraUpConsumed = stage != "focused" && trial != "swallowed-camera-release",
+            fieldDownConsumed = stage == "focused", fieldUpConsumed = stage == "focused",
             focusBefore = Focus(i != 0, i == 2 ? "high" : ""), focusHeld = Focus(i != 0, i == 2 ? "high" : "") });
         var transfer = new { phase = "relaxed", assignmentPhase = "relaxed", nativeTakeStore = true, item = 50, source = trial == "wrong-source" ? 11 : 12,
             worker = 14, chore = 81, choreStart = 33, time = 38, kg = 200, beforeKg = 10, afterKg = 210, kelvin = 336,
             binId = trial == "wrong-destination" ? 41 : 40, cell = 301, world = 0, effectiveHighK = 0 };
-        var f = JsonSerializer.SerializeToElement(new { world = 0, binId = 40, cell = 301, startTime = 20, startFrame = 1, unit = "celsius", complete = true,
+        var f = JsonSerializer.SerializeToElement(new { observationVersion = 2, world = 0, binId = 40, cell = 301, startTime = 20, startFrame = 1, unit = "celsius", complete = true,
             editingComplete = true, edits, keys, camera, delivery = new { startTime = 32, endTime = 40, binId = 40, cell = 301, world = 0,
                 highK = 0, acceptsCeramic = true, lost = false, transfers = new[] { transfer } } });
         var result = SideScreenEvidence.Evaluate(p, f, 0, 19.0);

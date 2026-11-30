@@ -55,7 +55,8 @@ internal static class SmokeResultReader
                 if (!completeUi || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("The UI result lacks the selected inventory or observations.");
                 var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing UI fixture roles.");
-                var assessment = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
+                var assessment = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble(),
+                    record.TryGetProperty("sideScreenEvaluationVersion", out var v) ? v.GetInt32() : 1);
                 var terminal = StorageBinDelivery.Reconcile(assessment.Combined, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
                     record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
                 if (!JsonElement.DeepEquals(record.GetProperty("sideScreenResults"), JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire)) ||
