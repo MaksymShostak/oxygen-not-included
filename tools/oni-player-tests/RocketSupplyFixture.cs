@@ -77,7 +77,6 @@ namespace OniPlayerTests
             if (move == null || !worker.GetComponent<Navigator>().CanReach(insideCell)) throw new InvalidOperationException("The assigned Duplicant cannot walk to the interior door.");
             move.MoveToLocation(insideCell); Facts["order"] = "move-one";
             SelectMaterial(bin, false);
-            SelectMaterial(tile, true);
         }
 
         private void SelectMaterial(Storage target, bool isTile)
@@ -146,6 +145,9 @@ namespace OniPlayerTests
                 Facts["enteredAt"] = GameClock.Instance.GetTimeAsDouble();
                 Facts["enteredCell"] = cell;
                 UnityEngine.Debug.Log("[ONI Player Tests] observed assigned Duplicant inside the grounded rocket");
+                // The native selector can create a fetch immediately. Offer it only after the assigned worker has entered.
+                try { SelectMaterial(tile, true); }
+                catch (InvalidOperationException ex) { Facts["issue"] = ex.Message; }
             }
         }
     }

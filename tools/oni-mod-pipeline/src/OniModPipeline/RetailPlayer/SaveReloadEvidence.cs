@@ -118,7 +118,8 @@ internal static class SaveReloadEvidence
             return new(first, new("failed", "The native transition, distinct colony or reloaded object identities failed reconciliation."), delivery);
         trip = new("passed", "The marked bin and rocket-interior tile retained their distinct bounds across a native save, another colony and a fresh load.");
         if (f.TryGetProperty("supply", out var supplied)) delivery = CheckSupply(supplied, reload.GetProperty("bin"), reload.GetProperty("tile"),
-            p.ObservationSeconds, reload.GetProperty("lastTime").GetDouble());
+            p.ObservationSeconds, reload.GetProperty("lastTime").GetDouble(),
+            f.TryGetProperty("workerWorldEvidenceVersion", out var workerVersion) ? workerVersion.GetInt32() : 0);
         if (p.BoardForSupply && delivery.Status != "failed")
         {
             if (f.TryGetProperty("boarding", out var boarding) && boarding.TryGetProperty("groundedThroughout", out var grounded) && grounded.ValueKind == JsonValueKind.False)
@@ -180,8 +181,9 @@ internal static class SaveReloadEvidence
         return new("passed", "One Duplicant boarded the grounded rocket and delivered the selected material to the restored tile. The restored bin also received an in-range delivery.");
     }
 
-    private static SmokeVerdict CheckSupply(JsonElement row, JsonElement bin, JsonElement tile, int seconds, double reloadedTick)
+    private static SmokeVerdict CheckSupply(JsonElement row, JsonElement bin, JsonElement tile, int seconds, double reloadedTick, int workerWorldVersion)
     {
+        if (workerWorldVersion is not (0 or 1)) throw new InvalidDataException("Unknown worker world evidence version.");
         double start = row.GetProperty("startTime").GetDouble(), end = row.GetProperty("endTime").GetDouble();
         bool lost = row.GetProperty("lost").GetBoolean(), atBin = false, atTile = false;
         if (!double.IsFinite(start) || !double.IsFinite(end) || start < reloadedTick || end < start || end > start + seconds) throw new InvalidDataException("Invalid post-reload interval.");
@@ -194,6 +196,8 @@ internal static class SaveReloadEvidence
                 0, 0, 1, 1, lo, hi, seconds, false);
             if (!StorageBinDelivery.IsPhysicalDeposit(role, t, "bounded", start, end, start) || SmokeEvidence.Text(t, "assignmentPhase") != "bounded" ||
                 t.GetProperty("persistedLowK").GetInt32() != lo || t.GetProperty("effectiveHighK").GetInt32() != hi ||
+                (workerWorldVersion == 1 && (t.GetProperty("assignmentWorld").GetInt32() < 0 ||
+                    t.GetProperty("workerWorldAtDeposit").GetInt32() != target.GetProperty("world").GetInt32())) ||
                 string.IsNullOrEmpty(SmokeEvidence.Text(t, "element"))) { lost = true; continue; }
             if (!StorageBinDelivery.Allows(role, t.GetProperty("kelvin").GetDouble())) return new("failed", "A Duplicant delivered outside a restored building's range.");
             if (isBin) atBin = true; else atTile = true;

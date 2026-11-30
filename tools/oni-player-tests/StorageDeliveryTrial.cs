@@ -54,11 +54,12 @@ namespace OniPlayerTests
 
         private sealed class Job
         {
-            internal readonly int Worker, Chore, Generation, PickedItem;
+            internal readonly int Worker, Chore, Generation, PickedItem, AssignmentWorld;
+            internal readonly GameObject? Actor;
             internal readonly double Started;
             internal readonly string Phase;
-            internal Job(int worker, int chore, double started, string stage, int generation, int pickedItem)
-            { Worker = worker; Chore = chore; Started = started; Phase = stage; Generation = generation; PickedItem = pickedItem; }
+            internal Job(int worker, int chore, double started, string stage, int generation, int pickedItem, GameObject? actor, int assignmentWorld)
+            { Worker = worker; Chore = chore; Started = started; Phase = stage; Generation = generation; PickedItem = pickedItem; Actor = actor; AssignmentWorld = assignmentWorld; }
         }
 
         private StorageDeliveryTrial(string attempt, JObject plan, Storage target, TreeFilterable? ordinaryFilter,
@@ -126,6 +127,7 @@ namespace OniPlayerTests
             var role = new JObject { ["world"] = (int)Grid.WorldIdx[Grid.PosToCell(fixture.BinStorage.gameObject)], ["coldId"] = -1,
                 ["hotId"] = -2, ["lowK"] = 250, ["highK"] = 295, ["phaseSeconds"] = seconds };
             var type = product.GetType("DeliveryTemperatureLimit.TemperatureLimit", true);
+            fixture.Facts["workerWorldEvidenceVersion"] = 1;
             var t = new StorageDeliveryTrial(attempt, role, fixture.BinStorage, null, null, type, null, null, owns, persistence: fixture);
             installed = active = t;
             try { t.phase = "setup"; t.Install(); t.start = Now; t.phase = "bounded"; }
@@ -394,12 +396,13 @@ namespace OniPlayerTests
             {
                 var worker = context.consumerState?.gameObject;
                 int targetWorld = t.persistence == null ? t.world : Grid.WorldIdx[Grid.PosToCell(__instance.destination.gameObject)];
-                if (worker == null || worker.GetComponent<MinionIdentity>() == null ||
-                    !StorageBinFixture.InWorld(worker, targetWorld, out _)) return;
+                if (worker == null || worker.GetComponent<MinionIdentity>() == null) return;
+                int workerCell = Grid.PosToCell(worker);
+                if (!Grid.IsValidCell(workerCell) || (t.persistence == null && Grid.WorldIdx[workerCell] != targetWorld)) return;
                 if (t.jobs.Count >= 128) { t.lost = true; return; }
                 int id = worker.GetComponent<KPrefabID>().InstanceID;
                 var selected = t.phase == "bounded" && t.sweeps != null ? t.sweeps.BeginJob(__instance, context, id) : (0, -1);
-                t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2);
+                t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2, t.persistence == null ? null : worker, Grid.WorldIdx[workerCell]);
             }
             catch (Exception) { t.lost = true; }
         }
@@ -548,6 +551,9 @@ namespace OniPlayerTests
                 bool paired = t.delivering != null && t.delivering.Chore.destination == __instance && ReferenceEquals(t.delivering.Taken, pickup) &&
                     NativePatchCallers.DirectCaller(StoreMethod) == CompleteMethod;
                 var assignment = paired ? t.delivering?.Worker : null;
+                if (t.persistence != null && assignment != null &&
+                    (assignment.Actor == null || assignment.Actor.GetComponent<KPrefabID>()?.InstanceID != assignment.Worker ||
+                    !StorageBinFixture.InWorld(assignment.Actor, Grid.WorldIdx[Grid.PosToCell(__instance.gameObject)], out _))) assignment = null;
                 var persisted = t.persistence?.Bounds(__instance);
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
                     Element = e.ElementID, Before = __instance.GetMassAvailable(e.ElementID), NativeTakeStore = paired, Assignment = assignment, TileMaterial = t.TileMaterial(),
@@ -584,6 +590,9 @@ namespace OniPlayerTests
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
                 if (t.persistence != null)
                 {
+                    var recorded = (JObject)rows[rows.Count - 1]!;
+                    recorded["assignmentWorld"] = job?.AssignmentWorld ?? -1;
+                    recorded["workerWorldAtDeposit"] = job == null ? -1 : (int)Grid.WorldIdx[Grid.PosToCell(job.Actor)];
                     if (job != null && job.Phase == t.phase && __state.NativeTakeStore)
                     {
                         if (__instance == t.storage) t.coldDelivered = true; else t.hotDelivered = true;

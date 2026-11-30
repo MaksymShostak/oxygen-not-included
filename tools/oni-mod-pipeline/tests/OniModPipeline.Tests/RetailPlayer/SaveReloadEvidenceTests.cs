@@ -48,6 +48,8 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("no-tile-opportunity", "passed", "passed", "inconclusive")]
     [Arguments("out-of-range", "passed", "passed", "failed")]
     [Arguments("launch-before-entry", "passed", "passed", "failed")]
+    [Arguments("cross-world-job", "passed", "passed", "passed")]
+    [Arguments("wrong-deposit-world", "passed", "passed", "inconclusive")]
     [Arguments("missing-checkpoint-digest", "passed", "failed", "inconclusive")]
     [Arguments("write-other-session", "passed", "failed", "inconclusive")]
     [Arguments("wrong-terminal-scene", "passed", "failed", "inconclusive")]
@@ -74,10 +76,12 @@ public sealed class SaveReloadEvidenceTests
         object Deposit(bool tile) => new { binId = tile ? 20 : 10, world = tile ? 3 : 0, cell = tile ? 505 : 111, element = "Ceramic",
             persistedLowK = tile ? 283 : 245, effectiveHighK = tile ? 323 : 315, phase = "bounded", assignmentPhase = "bounded",
             nativeTakeStore = true, worker = 14, chore = 85, item = 50, kg = 20, beforeKg = 100, afterKg = 120, kelvin = test == "out-of-range" ? 339 : 300,
+            assignmentWorld = 0, workerWorldAtDeposit = tile && test != "wrong-deposit-world" ? 3 : 0,
             choreStart = 25, time = 30 };
         var facts = JsonSerializer.SerializeToElement(new { before, written, sentinel, reloaded, lastStage = test == "wrong-terminal-scene" ? "sentinel" : "checkpoint", terminalWorld = 0,
             checkpointSha256 = test == "missing-checkpoint-digest" ? null : outputSha, historyPrivate = true,
             boarding = test == "launch-before-entry" ? new { groundedThroughout = false } : null,
+            workerWorldEvidenceVersion = test is "cross-world-job" or "wrong-deposit-world" ? 1 : 0,
             supply = new { startTime = 23, endTime = 35, lost = false, transfers = test == "no-tile-opportunity" ? new[] { Deposit(false) } : [Deposit(false), Deposit(true)] } });
         var disk = JsonSerializer.SerializeToElement(new { build = 764961, sha256 = test == "wrong-checkpoint" ? sha : outputSha, colonyIdentitySha256 = colony,
             targets = new[] { new { savedId = 10, x = 5, y = 6, prefab = "StorageLocker", hasStoredLimit = true, lowK = 245, highK = 315 },
