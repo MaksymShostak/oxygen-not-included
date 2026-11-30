@@ -46,7 +46,8 @@ namespace OniPlayerTests
             const string fallback = "storage-bin-fallback-copy";
             const string tile = "storage-tile-temperature-filter";
             const string construction = "construction-temperature-filter";
-            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction) return null;
+            const string ui = "temperature-side-screen";
+            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction && scenario != ui) return null;
             var buildPlan = auth["constructionPlan"] as JObject;
             if ((scenario == construction) != (buildPlan != null)) return null;
             if (buildPlan != null)
@@ -58,9 +59,12 @@ namespace OniPlayerTests
                     new[] { "cell", "coldCell", "middleCell", "hotCell" }.Select(k => (int)buildPlan[k]!).Distinct().Count() != 4) return null;
             }
             var binPlan = auth["storageBinPlan"] as JObject;
-            if ((scenario == "storage-bin-temperature-filter" || scenario == fallback || scenario == tile) != (binPlan != null) ||
+            if ((scenario == "storage-bin-temperature-filter" || scenario == fallback || scenario == tile || scenario == ui) != (binPlan != null) ||
                 (scenario == fallback) != ((bool?)binPlan?["addFallback"] == true) ||
                 (scenario == tile) != ((bool?)binPlan?["isStorageTile"] == true) || (scenario != tile && (bool?)binPlan?["placeTile"] == true)) return null;
+            if (scenario == ui && ((int?)binPlan?["lowK"] != 0 || (int?)binPlan?["highK"] != 303 || (int?)binPlan?["fallbackSourceId"] >= 0 ||
+                new[] { "world", "cell", "binId", "coldId", "hotId", "coldCell", "hotCell", "phaseSeconds" }
+                    .Any(k => binPlan?[k]?.Type != JTokenType.Integer || (int)binPlan[k]! < 0) || (int)binPlan!["phaseSeconds"]! == 0)) return null;
             var resize = binPlan?["coldControl"];
             if (resize != null && resize.Type != JTokenType.Null)
             {
@@ -70,7 +74,7 @@ namespace OniPlayerTests
                 double before = (double)masses["beforeKg"]!, after = (double)masses["afterKg"]!;
                 if (!(after > 0 && after < before && before <= float.MaxValue)) return null;
             }
-            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == construction ? "shared-profile-construction" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
+            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == ui ? "shared-profile-ui" : scenario == construction ? "shared-profile-construction" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
                 "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();

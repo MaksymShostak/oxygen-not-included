@@ -14,7 +14,7 @@ namespace OniPlayerTests
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
-        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, Quit }
+        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, SideScreen, Quit }
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
@@ -38,6 +38,7 @@ namespace OniPlayerTests
         private StorageTileFixture? tileFixture;
         private double placementStart;
         private ConstructionFixture? construction;
+        private SideScreenTrial? sideScreen;
         private JObject? constructionStartup;
         private JObject? finalBounded;
         private GameClock? sampledClock;
@@ -85,6 +86,12 @@ namespace OniPlayerTests
                 {
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
                     PrepareBinTrial();
+                }
+                else if (phase == Phase.SideScreen)
+                {
+                    VerifySampleSource();
+                    try { if (!sideScreen!.Advance()) FinishSideScreen(null); }
+                    catch (Exception ex) { FinishSideScreen(ex); }
                 }
                 else if (phase == Phase.Construction && Time.realtimeSinceStartup >= nextSamplingCheck)
                 {
@@ -167,6 +174,18 @@ namespace OniPlayerTests
                 sentBinFixture = true;
                 pending = channel.ExchangeAsync(reply);
             }
+            else if (kind == "start-side-screen" && phase == Phase.Quit && permit.Scenario == "temperature-side-screen" && permit.StorageBinPlan != null &&
+                sideScreen == null && !binStarted && JToken.DeepEquals(message["plan"], permit.StorageBinPlan))
+            {
+                VerifySampleSource(); binStarted = true;
+                try
+                {
+                    sideScreen = new SideScreenTrial(attempt, permit.StorageBinPlan, ProductAssembly(),
+                        () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture());
+                    phase = Phase.SideScreen;
+                }
+                catch (Exception ex) { FinishSideScreen(ex); }
+            }
             else if (kind == "start-construction" && phase == Phase.Quit && permit.ConstructionPlan != null && construction == null &&
                 constructionStartup != null && JToken.DeepEquals(message["plan"], permit.ConstructionPlan))
             {
@@ -213,10 +232,26 @@ namespace OniPlayerTests
             {
                 VerifyActiveFixture();
                 binTrial?.Dispose();
+                sideScreen?.Dispose();
                 quitRequested = true;
                 Application.Quit();
             }
             else throw new InvalidDataException("Unexpected smoke protocol phase.");
+        }
+
+        private void FinishSideScreen(Exception? error)
+        {
+            sideScreen?.Dispose();
+            var facts = sideScreen?.Facts ?? new JObject();
+            if (error != null)
+            {
+                UnityEngine.Debug.LogWarning("[ONI Player Tests] side screen " + error);
+                facts["issue"] = error is InvalidOperationException ? error.Message : "Live UI unavailable: " + error.GetType().Name;
+            }
+            facts["observersDetached"] = sideScreen == null || sideScreen.Detached;
+            var reply = Envelope("side-screen-observed"); reply["observations"] = facts;
+            UnityEngine.Debug.Log("[ONI Player Tests] observed side screen " + attempt);
+            phase = Phase.Quit; pending = channel.ExchangeAsync(reply);
         }
 
         private void PrepareBinTrial()
@@ -460,6 +495,7 @@ namespace OniPlayerTests
             channel.Dispose();
             loadControls?.Dispose();
             binTrial?.Dispose();
+            sideScreen?.Dispose();
             // Native scene loading is asynchronous. An authorized isolated load with no live world is also ours to end.
             if (permit.Scope == "isolated" && (IsActiveFixture() || (phase == Phase.Scene && Game.Instance == null)))
                 Application.Quit();
@@ -469,6 +505,7 @@ namespace OniPlayerTests
         {
             loadControls?.Dispose();
             binTrial?.Dispose();
+            sideScreen?.Dispose();
             host?.Dispose();
             channel?.Dispose();
         }
@@ -484,7 +521,7 @@ namespace OniPlayerTests
                 var terminal = Envelope("quitting-fixture");
                 terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
                 terminal["world"] = ClusterManager.Instance.activeWorldId;
-                terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached);
+                terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached) && (sideScreen == null || sideScreen.Detached);
                 // The already-waiting host reads this small frame. A lost reader must not hang the game during teardown.
                 channel.SendAsync(terminal).Wait(TimeSpan.FromSeconds(2));
             }

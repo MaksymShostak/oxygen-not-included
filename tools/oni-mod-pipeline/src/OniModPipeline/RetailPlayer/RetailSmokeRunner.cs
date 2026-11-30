@@ -21,9 +21,10 @@ internal static class RetailSmokeRunner
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario) ||
+        bool ui = scenario == SideScreenEvidence.Scenario;
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario) ||
             (scenario == ConstructionDelivery.Scenario) != (construction != null) ||
-            (scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario) != (selection != null) ||
+            (scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or SideScreenEvidence.Scenario) != (selection != null) ||
             (scenario == StorageTileDelivery.Scenario) != (selection?.IsStorageTile == true) ||
             (scenario == StorageBinFallback.Scenario) != (selection?.AddFallback == true))
             throw new ArgumentException("The retail scenario and its authorized fixture effects do not agree.");
@@ -60,6 +61,7 @@ internal static class RetailSmokeRunner
         DateTime? peerStartedUtc = null;
         JsonElement? identity = null, ticks = null, binInventory = null, bounded = null, relaxed = null;
         JsonElement? constructionRow = null;
+        JsonElement? uiRow = null, uiResults = null;
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
@@ -119,7 +121,18 @@ internal static class RetailSmokeRunner
                 verdict = StorageBinFixtureEvidence.Evaluate(binInventory.Value, ticks.Value.GetProperty("firstWorld").GetInt32(),
                     ticks.Value.GetProperty("lastTime").GetDouble());
             }
-            if (verdict.Status == "passed" && plan != null)
+            if (verdict.Status == "passed" && ui && plan != null)
+            {
+                phase = "side-screen";
+                await pipe.SendAsync(new { schemaVersion = 1, kind = "start-side-screen", attemptId = attempt, nonce, plan = planJson }, token);
+                var result = await pipe.ReceiveAsync(attempt, nonce, "side-screen-observed", token);
+                uiRow = result.GetProperty("observations").Clone();
+                await WritePrivateRecordAsync(workspace.PrivateDirectory, "side-screen.json", uiRow.Value, token);
+                var assessment = SideScreenEvidence.Evaluate(plan, uiRow.Value, ticks.Value.GetProperty("lastWorld").GetInt32(), ticks.Value.GetProperty("lastTime").GetDouble());
+                uiResults = JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire);
+                verdict = assessment.Combined;
+            }
+            if (verdict.Status == "passed" && !ui && plan != null)
             {
                 phase = "bounded-storage-bin";
                 await pipe.SendAsync(new { schemaVersion = 1, kind = "start-bin", attemptId = attempt, nonce, plan = planJson }, token);
@@ -226,6 +239,7 @@ internal static class RetailSmokeRunner
                 storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt ?? build?.InventoryAttempt,
                 constructionPlan, constructionStartup = Field(identity, "constructionStartup"), construction = constructionRow,
                 constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
+                sideScreen = uiRow, sideScreenResults = uiResults,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");

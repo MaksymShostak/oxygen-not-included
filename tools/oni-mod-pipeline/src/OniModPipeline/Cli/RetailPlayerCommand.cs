@@ -45,6 +45,7 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreatePlayerCommand(StorageTileDelivery.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFallback.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(ConstructionDelivery.Scenario));
+        command.Subcommands.Add(CreatePlayerCommand(SideScreenEvidence.Scenario));
         command.Subcommands.Add(CreateConstructionComparison());
         command.Subcommands.Add(CreateInspectResultCommand());
         return command;
@@ -84,8 +85,10 @@ internal static class RetailPlayerCommand
         bool fallback = scenario == StorageBinFallback.Scenario;
         bool tile = scenario == StorageTileDelivery.Scenario;
         bool construction = scenario == ConstructionDelivery.Scenario;
+        bool ui = scenario == SideScreenEvidence.Scenario;
         bool trial = scenario == StorageBinDelivery.Scenario || fallback || tile;
-        var smoke = construction ? new Command("construction", "Observe a Duplicant supplying a Ceramic Insulated Tile blueprint under one effective startup option.")
+        var smoke = ui ? new Command("side-screen", "Exercise the live bin temperature editor, camera routing and post-clear delivery in one private colony.")
+            : construction ? new Command("construction", "Observe a Duplicant supplying a Ceramic Insulated Tile blueprint under one effective startup option.")
             : fallback ? new Command("storage-bin-fallback", "Place one temporary receiver and observe native sweep fallback and Copy Settings.")
             : tile ? new Command("storage-tile", "Observe cold delivery, hot refusal and reversal on one ordinary Storage Tile.")
             : trial ? new Command("storage-bin", "Observe a Duplicant's ceramic deliveries before and after relaxing a bin's limits.")
@@ -97,7 +100,7 @@ internal static class RetailPlayerCommand
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
-        var shared = new Option<bool>(construction ? "--shared-profile-construction" : tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
+        var shared = new Option<bool>(ui ? "--shared-profile-ui" : construction ? "--shared-profile-construction" : tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
             { Description = "Opt in to this specific case on the current player's profile." };
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
@@ -122,6 +125,7 @@ internal static class RetailPlayerCommand
         if (fallback) smoke.Options.Add(intermediate);
         if (trial)
             foreach (Option option in new Option[] { basis, cell, low, high, seconds, ceramic }) smoke.Options.Add(option);
+        if (ui) foreach (Option option in new Option[] { basis, cell, seconds, ceramic }) smoke.Options.Add(option);
         var comparison = new Option<string>("--comparison-id") { Required = true, Description = "One 32-digit GUID shared by both fresh construction arms." };
         var arm = new Option<string>("--arm") { Required = true, Description = "Expected process startup option: enabled or disabled." };
         if (construction)
@@ -136,8 +140,8 @@ internal static class RetailPlayerCommand
             try
             {
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
-                var selection = trial ? new StorageBinSelection(result.GetValue(basis)!, result.GetValue(cell), result.GetValue(low),
-                    result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback, fallback && result.GetValue(intermediate),
+                var selection = trial || ui ? new StorageBinSelection(result.GetValue(basis)!, result.GetValue(cell), ui ? 0 : result.GetValue(low),
+                    ui ? 303 : result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback, fallback && result.GetValue(intermediate),
                     tile, tile && result.GetValue(placeTile), tile ? result.GetValue(coldControlKg) : null) : null;
                 var build = construction ? new ConstructionSelection(result.GetValue(comparison)!, result.GetValue(arm) switch {
                     "enabled" => true, "disabled" => false, _ => throw new InvalidDataException("Choose the enabled or disabled startup arm.") },

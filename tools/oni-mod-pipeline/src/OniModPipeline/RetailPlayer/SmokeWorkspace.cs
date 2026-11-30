@@ -50,6 +50,7 @@ internal sealed class SmokeWorkspace
         {
             "smoke" => "shared-profile-smoke",
             ConstructionDelivery.Scenario => "shared-profile-construction",
+            SideScreenEvidence.Scenario => "shared-profile-ui",
             StorageTileDelivery.Scenario => "shared-profile-storage-tile",
             StorageBinFallback.Scenario => "shared-profile-storage-bin-fallback",
             _ => "shared-profile-storage-bin"

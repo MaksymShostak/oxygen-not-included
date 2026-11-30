@@ -42,6 +42,7 @@ namespace OniPlayerTests
         private int setupFetchCalls, setupStoreCalls;
         private double start;
         private bool coldDelivered, hotDelivered, hotRefused, forbidden, storing;
+        private bool afterUiClear;
         private double? firstLoss;
         private bool lost
         {
@@ -110,6 +111,38 @@ namespace OniPlayerTests
             var t = active;
             if (t == null || !__runOriginal || t.construction == null) return;
             try { t.construction.OnFetchComplete(__instance); } catch (Exception) { t.lost = true; }
+        }
+
+        internal static void StartAfterUiClear(string attempt, JObject plan, Assembly product, BuildingComplete bin, Func<bool> owns,
+            out StorageDeliveryTrial? installed)
+        {
+            installed = null;
+            int world = Read(plan, "world"), id = Read(plan, "binId");
+            if (active != null || !owns() || bin.Def.PrefabID != StorageLockerConfig.ID || bin.GetComponent<KPrefabID>().InstanceID != id ||
+                !StorageBinFixture.InWorld(bin.gameObject, world, out int cell) || cell != Read(plan, "cell"))
+                throw new InvalidOperationException("The selected UI fixture is no longer available.");
+            var type = product.GetType("DeliveryTemperatureLimit.TemperatureLimit", true);
+            var limit = bin.gameObject.GetComponent(type); var store = bin.GetComponent<Storage>(); var filter = bin.GetComponent<TreeFilterable>();
+            if (limit == null || store == null || filter == null || store.RemainingCapacity() <= 0 ||
+                (int)type.GetProperty("HighLimit")!.GetValue(limit) != 0) throw new InvalidOperationException("The UI did not leave an available bin with its upper bound cleared.");
+            var hot = FixtureCeramicPile.Find(Read(plan, "hotId"), Read(plan, "hotCell"), world);
+            if (hot.GetComponent<PrimaryElement>().Temperature < Read(plan, "highK")) throw new InvalidOperationException("The hot UI control no longer exceeds the edited bound.");
+            var t = new StorageDeliveryTrial(attempt, plan, store, filter, limit, type, null, null, owns);
+            bool accepted = filter.ContainsTag(t.ceramic);
+            if (!accepted && (bool?)plan["enableCeramic"] != true) throw new InvalidOperationException("The cleared bin excludes Ceramic.");
+            t.afterUiClear = true; installed = active = t;
+            try
+            {
+                t.lineage.Add(t.hotId, t.hotId);
+                t.phase = "setup"; t.Install(); t.start = Now; t.phase = "relaxed";
+                if (!accepted)
+                {
+                    var expected = new HashSet<Tag>(filter.AcceptedTags) { t.ceramic };
+                    filter.AddTagToFilter(t.ceramic);
+                    if (!expected.SetEquals(filter.AcceptedTags)) throw new InvalidOperationException("The bin material filter changed beyond Ceramic.");
+                }
+            }
+            catch { t.Dispose(); throw; }
         }
 
         internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, StorageTileFixture? tile,
@@ -430,6 +463,7 @@ namespace OniPlayerTests
             internal bool SelectedLineage;
             internal JObject? TileMaterial;
             internal JObject? ConstructionSite;
+            internal int? EffectiveHighK;
         }
 
         private bool DescendedFrom(int item, int source)
@@ -491,6 +525,7 @@ namespace OniPlayerTests
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
                     Before = __instance.GetMassAvailable(SimHashes.Ceramic), NativeTakeStore = paired, Assignment = assignment, TileMaterial = t.TileMaterial(),
                     ConstructionSite = t.construction?.ObserveSite(),
+                    EffectiveHighK = t.afterUiClear ? t.Bound("HighLimit") : (int?)null,
                     SelectedLineage = assignment != null && t.DescendedFrom(Id(pickup), assignment.PickedItem) };
                 if (paired) t.delivering!.Taken = null;
             }
@@ -515,6 +550,7 @@ namespace OniPlayerTests
                     ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,
                     ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass, ["tileMaterial"] = __state.TileMaterial,
                     ["constructionSite"] = __state.ConstructionSite,
+                    ["effectiveHighK"] = __state.EffectiveHighK,
                     ["generation"] = job?.Generation ?? 0, ["pickedItem"] = job?.PickedItem ?? -1, ["selectedLineage"] = __state.SelectedLineage,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
