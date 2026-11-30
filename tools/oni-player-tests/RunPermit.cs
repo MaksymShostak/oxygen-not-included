@@ -42,10 +42,13 @@ namespace OniPlayerTests
             if (!session.HasValue || session.Value < 0 || !InSession(player.Id, session.Value)) return null;
             string id = (string?)auth["attemptId"] ?? "", nonce = (string?)auth["nonce"] ?? "", scope = (string?)auth["profileScope"] ?? "";
             string scenario = (string?)auth["scenario"] ?? "smoke";
-            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter") return null;
+            const string fallback = "storage-bin-fallback-copy";
+            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback) return null;
             var binPlan = auth["storageBinPlan"] as JObject;
-            if ((scenario == "storage-bin-temperature-filter") != (binPlan != null)) return null;
-            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : "shared-profile-storage-bin";
+            if ((scenario == "storage-bin-temperature-filter" || scenario == fallback) != (binPlan != null) ||
+                (scenario == fallback) != ((bool?)binPlan?["addFallback"] == true)) return null;
+            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == fallback ?
+                "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();
             if (!Guid.TryParseExact(id, "N", out _) || nonce.Length != 64 || !nonce.All(Uri.IsHexDigit) ||

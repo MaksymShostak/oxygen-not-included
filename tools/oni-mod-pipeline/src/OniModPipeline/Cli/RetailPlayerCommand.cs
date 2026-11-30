@@ -42,6 +42,7 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreatePlayerCommand("smoke"));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFixtureEvidence.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinDelivery.Scenario));
+        command.Subcommands.Add(CreatePlayerCommand(StorageBinFallback.Scenario));
         command.Subcommands.Add(CreateInspectResultCommand());
         return command;
     }
@@ -77,8 +78,10 @@ internal static class RetailPlayerCommand
     private static Command CreatePlayerCommand(string scenario)
     {
         bool inventory = scenario == StorageBinFixtureEvidence.Scenario;
-        bool trial = scenario == StorageBinDelivery.Scenario;
-        var smoke = trial ? new Command("storage-bin", "Observe a Duplicant's ceramic deliveries before and after relaxing a bin's limits.")
+        bool fallback = scenario == StorageBinFallback.Scenario;
+        bool trial = scenario == StorageBinDelivery.Scenario || fallback;
+        var smoke = fallback ? new Command("storage-bin-fallback", "Place one temporary receiver and observe native sweep fallback and Copy Settings.")
+            : trial ? new Command("storage-bin", "Observe a Duplicant's ceramic deliveries before and after relaxing a bin's limits.")
             : inventory ? new Command("inspect-bin-fixture", "Inspect the native bins, loose ceramic and Duplicants in a named QA colony.")
             : new Command("smoke", "Load one QA copy in the windowed retail player and observe advancing simulation.");
         var inputs = new InputOptions(smoke);
@@ -87,7 +90,7 @@ internal static class RetailPlayerCommand
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
-        var shared = new Option<bool>(inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
+        var shared = new Option<bool>(fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
             { Description = "Opt in to this specific case on the current player's profile." };
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
@@ -113,7 +116,7 @@ internal static class RetailPlayerCommand
             {
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
                 var selection = trial ? new StorageBinSelection(result.GetValue(basis)!, result.GetValue(cell), result.GetValue(low),
-                    result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic)) : null;
+                    result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

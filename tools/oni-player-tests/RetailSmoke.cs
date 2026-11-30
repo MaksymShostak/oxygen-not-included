@@ -14,7 +14,7 @@ namespace OniPlayerTests
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
-        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinBounded, BinRelaxed, Quit }
+        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Quit }
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
@@ -34,6 +34,8 @@ namespace OniPlayerTests
         private bool sentBinFixture;
         private StorageBinTrial? binTrial;
         private bool binStarted;
+        private BinCopyFixture? extraBin;
+        private double placementStart;
         private JObject? finalBounded;
         private GameClock? sampledClock;
         private GameScheduler? sampledScheduler;
@@ -75,6 +77,11 @@ namespace OniPlayerTests
                 {
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
                     CheckSimulation();
+                }
+                else if (phase == Phase.BinPreparation && Time.realtimeSinceStartup >= nextSamplingCheck)
+                {
+                    nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
+                    PrepareBinTrial();
                 }
                 else if ((phase == Phase.BinBounded || phase == Phase.BinRelaxed) && Time.realtimeSinceStartup >= nextSamplingCheck)
                 {
@@ -145,29 +152,15 @@ namespace OniPlayerTests
                 sentBinFixture = true;
                 pending = channel.ExchangeAsync(reply);
             }
-            else if (kind == "start-bin" && phase == Phase.Quit && permit.Scenario == "storage-bin-temperature-filter" &&
+            else if (kind == "start-bin" && phase == Phase.Quit &&
+                (permit.Scenario == "storage-bin-temperature-filter" || permit.Scenario == "storage-bin-fallback-copy") &&
                 permit.StorageBinPlan != null && !binStarted && JToken.DeepEquals(message["plan"], permit.StorageBinPlan))
             {
                 VerifySampleSource();
                 binStarted = true;
-                try
-                {
-                    var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
-                    var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
-                    StorageBinTrial.Start(attempt, permit.StorageBinPlan, assembly,
-                        () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
-                            Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
-                    phase = Phase.BinBounded;
-                    UnityEngine.Debug.Log("[ONI Player Tests] bounded storage-bin trial " + attempt);
-                }
-                catch (Exception ex)
-                {
-                    UnityEngine.Debug.LogWarning("[ONI Player Tests] bin setup " + ex.GetType().Name + ": " + ex.Message);
-                    var reply = Envelope("bin-bounded");
-                    reply["observations"] = new JObject { ["ready"] = false, ["cleanupFailed"] = binTrial != null && !binTrial.Detached,
-                        ["reason"] = ex is InvalidOperationException ? ex.Message : "Native observer or fixture setup unavailable." };
-                    pending = channel.ExchangeAsync(reply);
-                }
+                placementStart = GameClock.Instance.GetTimeAsDouble();
+                phase = Phase.BinPreparation;
+                PrepareBinTrial();
             }
             else if (kind == "relax-bin" && phase == Phase.Quit && binTrial != null && finalBounded == null)
             {
@@ -185,6 +178,44 @@ namespace OniPlayerTests
                 Application.Quit();
             }
             else throw new InvalidDataException("Unexpected smoke protocol phase.");
+        }
+
+        private void PrepareBinTrial()
+        {
+            VerifySampleSource();
+            if (host == null || host.HasExited || System.DateTime.UtcNow >= expiresUtc)
+                throw new IOException("The fixture setup authorization expired.");
+            try
+            {
+                var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
+                var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
+                var plan = permit.StorageBinPlan!;
+                if (permit.Scenario == "storage-bin-fallback-copy")
+                {
+                    // Place exactly once; ONI may register the new building on a later native frame.
+                    extraBin ??= BinCopyFixture.Place(plan);
+                    if (!extraBin.IsSpawned(assembly.GetType("DeliveryTemperatureLimit.TemperatureLimit", true)))
+                    {
+                        if (GameClock.Instance.GetTimeAsDouble() - placementStart >= (int)plan["phaseSeconds"]!)
+                            throw new InvalidOperationException("The newly placed receiver did not register before the fixture deadline.");
+                        return;
+                    }
+                }
+                StorageBinTrial.Start(attempt, plan, assembly, extraBin,
+                    () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
+                        Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
+                phase = Phase.BinBounded;
+                UnityEngine.Debug.Log("[ONI Player Tests] bounded storage-bin trial " + attempt);
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[ONI Player Tests] bin setup " + ex.GetType().Name + ": " + ex.Message);
+                var reply = Envelope("bin-bounded");
+                reply["observations"] = new JObject { ["ready"] = false, ["cleanupFailed"] = binTrial != null && !binTrial.Detached,
+                    ["reason"] = ex is InvalidOperationException ? ex.Message : "Native observer or fixture setup unavailable." };
+                phase = Phase.Quit;
+                pending = channel.ExchangeAsync(reply);
+            }
         }
 
         private JObject Identity(bool checkCloud)

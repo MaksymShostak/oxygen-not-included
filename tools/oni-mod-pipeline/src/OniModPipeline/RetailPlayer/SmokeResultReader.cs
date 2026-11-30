@@ -22,8 +22,10 @@ internal static class SmokeResultReader
         if (record.ValueKind != JsonValueKind.Object || record.EnumerateObject().Any(p => !names.Add(p.Name)))
             throw new InvalidDataException("The smoke record must be an object with unique fields.");
         string? status = SmokeEvidence.Text(record, "status");
-        string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : "shared-profile-storage-bin";
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario) ||
+        string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == StorageBinFallback.Scenario ?
+            "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
+        bool trial = scenario is StorageBinDelivery.Scenario or StorageBinFallback.Scenario;
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageBinFallback.Scenario) ||
             record.GetProperty("schemaVersion").GetInt32() != 1 || SmokeEvidence.Text(record, "scenario") != scenario ||
             SmokeEvidence.Text(record, "attemptId") != attemptDirectory.Name ||
             !Guid.TryParseExact(SmokeEvidence.Text(record, "runId"), "N", out _) ||
@@ -34,7 +36,7 @@ internal static class SmokeResultReader
             SmokeEvidence.Text(record, "playerMode") != "windowed" || string.IsNullOrWhiteSpace(SmokeEvidence.Text(record, "reason")) ||
             status is not ("passed" or "failed" or "inconclusive" or "cancelled" or "unavailable"))
             throw new InvalidDataException("The external smoke record has an unsupported schema, scope, identity or outcome.");
-        bool completeTrial = scenario == StorageBinDelivery.Scenario && SmokeEvidence.Text(record, "phase") == "complete" &&
+        bool completeTrial = trial && SmokeEvidence.Text(record, "phase") == "complete" &&
             record.TryGetProperty("bounded", out var trialData) && trialData.ValueKind == JsonValueKind.Object;
         if (status == "passed" || (scenario == StorageBinFixtureEvidence.Scenario && status == "unavailable") || completeTrial)
         {
@@ -49,10 +51,12 @@ internal static class SmokeResultReader
                 if (measured.Status != status || measured.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The recorded Storage Bin fixture outcome disagrees with the measured prerequisites.");
             }
-            if (scenario == StorageBinDelivery.Scenario)
+            if (trial)
             {
                 var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire)
                     ?? throw new InvalidDataException("Missing independent bin plan.");
+                if (plan.AddFallback != (scenario == StorageBinFallback.Scenario))
+                    throw new InvalidDataException("The trial's fixture effects differ from the selected scenario.");
                 if (!Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("Missing source inventory identity.");
                 var second = record.GetProperty("relaxed");

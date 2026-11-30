@@ -21,8 +21,10 @@ internal static class RetailSmokeRunner
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario) ||
-            (scenario == StorageBinDelivery.Scenario) != (selection != null)) throw new ArgumentException("The retail scenario and its inputs do not agree.");
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageBinFallback.Scenario) ||
+            (scenario is StorageBinDelivery.Scenario or StorageBinFallback.Scenario) != (selection != null) ||
+            (scenario == StorageBinFallback.Scenario) != (selection?.AddFallback == true))
+            throw new ArgumentException("The retail scenario and its authorized fixture effects do not agree.");
         var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision, scenario);
         var selected = selection?.Read(inputs, workspace);
         var plan = selected?.Plan;

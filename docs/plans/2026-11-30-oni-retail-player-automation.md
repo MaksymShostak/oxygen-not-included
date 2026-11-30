@@ -48,6 +48,10 @@ The maintainer authorized the Storage Bin delivery trial on this Windows account
 The trial can adjust the fixture's building temperature limits or sweep designations.
 After native inspection, the maintainer also authorized enabling only Ceramic in the ordinary material filter of the standard bin at cell 137495 in those private copies.
 The separate Smart Storage Bin retains its original settings.
+For the fallback and Copy Settings case the maintainer also authorized placing one additional standard bin with a Ceramic filter in a fresh private copy.
+Use ONI's normal placement checks and target only the existing standard bin and that new receiver.
+The one-bin trial on build 764961 observed the product change an eligible hot pickup to ineligible at the original bin.
+Duplicants delivered 1,000 kg from the cold source while the range was active and 200 kg from the same formerly excluded hot source after relaxation.
 Keep the original save, the managed product and formal release evidence separate from the trial's working data and results.
 The scope of this amendment ends at the Storage Bin trial.
 Rocket, construction, save/reload, UI, support reporting and headless qualification retain their original requirements.

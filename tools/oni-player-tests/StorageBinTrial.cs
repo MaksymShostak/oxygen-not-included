@@ -19,6 +19,8 @@ namespace OniPlayerTests
         private readonly TreeFilterable filter;
         private readonly Component limits;
         private readonly Type limitType;
+        private readonly BinCopyFixture? copyFixture;
+        private BinSweepTrace? sweeps;
         private readonly Tag ceramic;
         private readonly int world, binId, cell, low, high, coldId, hotId, seconds;
         private readonly Dictionary<int, int> lineage = new Dictionary<int, int>();
@@ -52,12 +54,12 @@ namespace OniPlayerTests
         }
 
         private StorageBinTrial(string attempt, JObject plan, Storage target, TreeFilterable ordinaryFilter,
-            Component component, Type type, Func<bool> owns)
+            Component component, Type type, BinCopyFixture? copyFixture, Func<bool> owns)
         {
             harmony = new Harmony("MaksymShostak.OniPlayerTests.bin." + attempt);
-            storage = target; filter = ordinaryFilter; limits = component; limitType = type; ownsFixture = owns;
+            storage = target; filter = ordinaryFilter; limits = component; limitType = type; ownsFixture = owns; this.copyFixture = copyFixture;
             ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
-            world = Read(plan, "world"); binId = Read(plan, "binId"); cell = Read(plan, "cell");
+            world = Read(plan, "world"); binId = target.GetComponent<KPrefabID>().InstanceID; cell = Grid.PosToCell(target.gameObject);
             low = Read(plan, "lowK"); high = Read(plan, "highK"); seconds = Read(plan, "phaseSeconds");
             coldId = Read(plan, "coldId"); hotId = Read(plan, "hotId");
         }
@@ -70,7 +72,7 @@ namespace OniPlayerTests
         private static bool Live => active != null && active.ownsFixture();
         private int Bound(string name) => (int)limitType.GetProperty(name)!.GetValue(limits);
 
-        internal static void Start(string attempt, JObject plan, Assembly product, Func<bool> owns, out StorageBinTrial? installed)
+        internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, Func<bool> owns, out StorageBinTrial? installed)
         {
             installed = null;
             if (active != null || !owns()) throw new InvalidOperationException("The working fixture is no longer exclusively selected.");
@@ -104,7 +106,13 @@ namespace OniPlayerTests
             var hot = FindSource(hotId, Read(plan, "hotCell"));
             int coldK = (int)cold.GetComponent<PrimaryElement>().Temperature, hotK = (int)hot.GetComponent<PrimaryElement>().Temperature;
             if (coldK < low || coldK >= high || hotK < high) throw new InvalidOperationException("Source temperatures no longer straddle the selected range.");
-            var trial = new StorageBinTrial(attempt, plan, store, filter, limit, type, owns);
+            if (((bool?)plan["addFallback"] == true) != (copy != null) || (copy != null && copy.Source != bin))
+                throw new InvalidOperationException("The fixture effect is outside this trial.");
+            var receiver = copy?.Receiver ?? bin;
+            var receiverStore = receiver.GetComponent<Storage>(); var receiverFilter = receiver.GetComponent<TreeFilterable>();
+            var receiverLimit = receiver.gameObject.GetComponent(type);
+            if (receiverStore == null || receiverFilter == null || receiverLimit == null) throw new InvalidOperationException("Receiver is incomplete.");
+            var trial = new StorageBinTrial(attempt, plan, receiverStore, receiverFilter, receiverLimit, type, copy, owns);
             bool wasAccepted = filter.ContainsTag(trial.ceramic);
             if (!wasAccepted && (bool?)plan["enableCeramic"] != true) throw new InvalidOperationException("The bin excludes ceramic.");
             trial.lineage.Add(coldId, coldId); trial.lineage.Add(hotId, hotId);
@@ -113,16 +121,27 @@ namespace OniPlayerTests
             try
             {
                 trial.Install();
+                if (copy != null)
+                {
+                    trial.sweeps = new BinSweepTrace(store, receiverStore, trial.Root, coldId, product);
+                    trial.sweeps.Install(trial.harmony, trial.hooks);
+                }
                 trial.start = Now;
                 type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
                 type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
-                if (trial.Bound("LowLimit") != low || trial.Bound("HighLimit") != high)
+                if ((int)type.GetProperty("LowLimit")!.GetValue(limit) != low || (int)type.GetProperty("HighLimit")!.GetValue(limit) != high)
                     throw new InvalidOperationException("The building did not apply the bounded range.");
                 if (!wasAccepted)
                 {
                     var expected = new HashSet<Tag>(filter.AcceptedTags) { trial.ceramic };
                     filter.AddTagToFilter(trial.ceramic);
                     if (!expected.SetEquals(filter.AcceptedTags)) throw new InvalidOperationException("Ordinary filter changes exceeded the ceramic tag.");
+                }
+                if (copy != null)
+                {
+                    copy.CopyBounded(type, coldK, hotK);
+                    if (!receiverFilter.ContainsTag(trial.ceramic))
+                        throw new InvalidOperationException("Native copy did not enable ceramic in the new receiver.");
                 }
                 cold.GetComponent<Clearable>().MarkForClear(false, false);
                 hot.GetComponent<Clearable>().MarkForClear(false, false);
@@ -407,8 +426,8 @@ namespace OniPlayerTests
             catch (Exception) { t.lost = true; }
         }
 
-        internal bool CanReport => lost || forbidden || Now - start >= seconds ||
-            (phase == "bounded" ? coldDelivered && hotRefused : hotDelivered);
+        internal bool CanReport => lost || sweeps?.Lost == true || forbidden || Now - start >= seconds ||
+            (phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(transfers)) : hotDelivered);
 
         internal JObject Report()
         {
@@ -419,8 +438,12 @@ namespace OniPlayerTests
             return new JObject { ["ready"] = true, ["phase"] = phase, ["world"] = (int)Grid.WorldIdx[pos],
                 ["binId"] = storage.GetComponent<KPrefabID>().InstanceID, ["cell"] = pos,
                 ["lowK"] = Bound("LowLimit"), ["highK"] = Bound("HighLimit"), ["acceptsCeramic"] = filter.ContainsTag(ceramic),
-                ["lost"] = (firstLoss.HasValue && firstLoss.Value <= deadline) || (storing && reported <= deadline),
+                ["lost"] = (firstLoss.HasValue && firstLoss.Value <= deadline) || (storing && reported <= deadline) ||
+                    (phase == "bounded" && sweeps?.LostBy(deadline) == true),
                 ["startTime"] = start, ["endTime"] = Math.Min(reported, deadline), ["reportedAt"] = reported,
+                ["copySettings"] = copyFixture?.Facts.DeepClone(), ["sweeps"] = phase == "bounded" && sweeps != null ? Segment(sweeps.Choices, false) : new JArray(),
+                ["sweepRanges"] = sweeps?.Ranges ?? 0, ["firstBinRejections"] = sweeps?.RejectedFirst ?? 0,
+                ["receiverAcceptances"] = sweeps?.AcceptedReceiver ?? 0,
                 ["decisions"] = Segment(decisions, false), ["transfers"] = Segment(transfers, false), ["outstandingJobs"] = jobs.Count,
                 ["afterDeadline"] = new JObject { ["transfers"] = Segment(transfers, true), ["decisions"] = Segment(decisions, true),
                     ["lost"] = firstLoss.HasValue && firstLoss.Value > deadline } };
@@ -433,13 +456,15 @@ namespace OniPlayerTests
             firstLoss = null;
             hotDelivered = coldDelivered = hotRefused = forbidden = false;
             transfers = new JArray(); decisions = new JArray(); seenDecisions.Clear();
-            limitType.GetMethod("Disable", Type.EmptyTypes)!.Invoke(limits, null);
+            if (copyFixture == null) limitType.GetMethod("Disable", Type.EmptyTypes)!.Invoke(limits, null);
+            else { sweeps!.Stop(); copyFixture.CopyDisabled(limitType); }
         }
 
         public void Dispose()
         {
             if (Detached || (active != null && active != this)) return;
             if (active == this) active = null;
+            sweeps?.Stop();
             Detached = true;
             foreach (var method in hooks)
             {

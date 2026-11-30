@@ -4,7 +4,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
 /// <summary>Independent roles and whole-Kelvin thresholds fixed before starting a delivery trial.</summary>
 internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
-    int LowK, int HighK, int PhaseSeconds, bool EnableCeramic)
+    int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false)
 {
     internal void Validate()
     {
@@ -14,7 +14,7 @@ internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId
     }
 }
 
-internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic)
+internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false)
 {
     internal (StorageBinPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
     {
@@ -25,7 +25,7 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         var header = ModInstallation.ModInstaller.ReadJsonFile<JsonElement>(path);
         string launch = SmokeEvidence.Text(header, "launchMode") ?? "";
         var record = SmokeResultReader.Read(path, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, launch,
-            workspace.Scope, StorageBinFixtureEvidence.Scenario);
+            workspace.Scope == "shared-profile-storage-bin-fallback" ? "shared-profile-storage-bin" : workspace.Scope, StorageBinFixtureEvidence.Scenario);
         if (SmokeEvidence.Text(record, "status") is not ("passed" or "unavailable") ||
             SmokeEvidence.Text(record, "observedGameSha256") != workspace.GameHash ||
             SmokeEvidence.Text(record, "expectedProductSha256") != workspace.ProductHash)
@@ -47,7 +47,7 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         var cold = facts.GetProperty("coldest"); var hot = facts.GetProperty("hottest");
         var plan = new StorageBinPlan(world, bin.GetProperty("id").GetInt32(), Cell, cold.GetProperty("id").GetInt32(),
             cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
-            LowK, HighK, PhaseSeconds, EnableCeramic);
+            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback);
         plan.Validate();
         if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
             StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
@@ -69,13 +69,28 @@ internal static class StorageBinDelivery
         if (plan.World != observedWorld || !double.IsFinite(lastTick) ||
             (bounded.GetProperty("ready").GetBoolean() && bounded.GetProperty("startTime").GetDouble() < lastTick))
             return new("failed", "The bounded observation is not in the confirmed world after the smoke ticks.");
-        var first = CheckPhase(plan, bounded, false, lastTick);
+        var receiverPlan = plan;
+        if (plan.AddFallback && bounded.GetProperty("ready").GetBoolean())
+        {
+            var copy = bounded.GetProperty("copySettings");
+            if (!StorageBinFallback.ValidBoundedCopy(plan, copy))
+                return new("failed", "The bounded receiver did not establish a genuine independent native copy.");
+            receiverPlan = plan with { BinId = copy.GetProperty("receiverId").GetInt32(), Cell = copy.GetProperty("receiverCell").GetInt32() };
+        }
+        var first = CheckPhase(receiverPlan, bounded, false, lastTick);
         if (first.Status is "failed" or "unavailable") return first;
         if (relaxed == null) return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
-        var second = CheckPhase(plan, relaxed.Value, true, bounded.GetProperty("startTime").GetDouble());
+        var second = CheckPhase(receiverPlan, relaxed.Value, true, bounded.GetProperty("startTime").GetDouble());
         if (second.Status != "passed") return second;
         if (relaxed.Value.GetProperty("startTime").GetDouble() < bounded.GetProperty("endTime").GetDouble())
             return new("failed", "The relaxed trial overlaps the bounded evidence.");
+        if (first.Status == "passed" && plan.AddFallback)
+        {
+            var copy = relaxed.Value.GetProperty("copySettings");
+            if (copy.GetProperty("receiverId").GetInt32() != receiverPlan.BinId || copy.GetProperty("receiverCell").GetInt32() != receiverPlan.Cell)
+                return new("failed", "The relaxed Copy Settings receiver differs from the bounded receiver.");
+            return StorageBinFallback.EvaluateCopyAndSweep(plan, copy, bounded);
+        }
         return first.Status == "passed"
             ? new("passed", "A Duplicant supplied the bounded bin with allowed ceramic. The hot source was refused and reached that bin after relaxation.")
             : first;

@@ -46,7 +46,12 @@ internal sealed class SmokeWorkspace
         ProductHash = source.RuntimeFiles.Single(f => f.RelativePath == "DeliveryTemperatureLimit.dll").Sha256;
         BuildReferenceHash = source.Provenance.GameReferences.Single(f => f.Path.EndsWith("/Assembly-CSharp.dll", StringComparison.Ordinal)).Sha256;
         GameHash = expectedRuntimeSha?.ToLowerInvariant() ?? BuildReferenceHash;
-        Scope = shared ? (scenario == "smoke" ? "shared-profile-smoke" : "shared-profile-storage-bin") : "isolated";
+        Scope = !shared ? "isolated" : scenario switch
+        {
+            "smoke" => "shared-profile-smoke",
+            StorageBinFallback.Scenario => "shared-profile-storage-bin-fallback",
+            _ => "shared-profile-storage-bin"
+        };
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
