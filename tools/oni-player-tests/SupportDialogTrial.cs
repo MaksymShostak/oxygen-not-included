@@ -64,12 +64,30 @@ namespace OniPlayerTests
                 throw new InvalidOperationException("The selected report control is no longer in the owned dialog.");
         }
 
-        private void Click(GameObject go)
+        private IEnumerable<int> Click(GameObject go)
         {
-            RequireOwned(go);
+            // PLib populates layout and the native loading curtain across frames. Wait for a real pointer path.
+            double until = Time.realtimeSinceStartup + 20;
+            string detail = "";
+            PointerEventData? pointer;
+            while ((pointer = PointerFor(go, out detail)) == null)
+            {
+                if (Time.realtimeSinceStartup >= until)
+                    throw new InvalidOperationException("The private control " + go.name + " could not receive a pointer. " + detail);
+                yield return 0;
+            }
+            RequireOwned(go); ExecuteEvents.Execute(go, pointer, ExecuteEvents.pointerDownHandler);
+            RequireOwned(go); ExecuteEvents.Execute(go, pointer, ExecuteEvents.pointerUpHandler);
+            if (go != null && go.activeInHierarchy && ReferenceEquals(Dialog(), dialog))
+            { RequireOwned(go); ExecuteEvents.Execute(go, pointer, ExecuteEvents.pointerClickHandler); }
+        }
+
+        private PointerEventData? PointerFor(GameObject go, out string detail)
+        {
+            RequireOwned(go); detail = "";
             var stack = (List<KScreen>)AccessTools.Field(typeof(KScreenManager), "screenStack").GetValue(KScreenManager.Instance);
             if (stack.LastOrDefault(s => s != null && s.IsScreenActive() && s.IsModal()) is KScreen top && top != screen && !screen!.transform.IsChildOf(top.transform))
-                throw new InvalidOperationException("Another modal screen covers the report dialog.");
+            { detail = "Another modal screen is active."; return null; }
             var rect = go.GetComponent<RectTransform>();
             Canvas.ForceUpdateCanvases();
             var scroll = go.GetComponentInParent<ScrollRect>();
@@ -85,19 +103,28 @@ namespace OniPlayerTests
                     Canvas.ForceUpdateCanvases();
                 }
             }
-            var canvas = go.GetComponentInParent<Canvas>().rootCanvas;
-            var point = RectTransformUtility.WorldToScreenPoint(canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera, rect.TransformPoint(rect.rect.center));
+            var raycaster = go.GetComponentInParent<GraphicRaycaster>();
             var system = UnityEngine.EventSystems.EventSystem.current;
-            var e = new PointerEventData(system) { button = PointerEventData.InputButton.Left, position = point };
+            if (raycaster == null || !raycaster.isActiveAndEnabled || system == null)
+            { detail = "The native UI raycaster is unavailable."; return null; }
+            string topName = "none";
             var hits = new List<RaycastResult>();
-            system.RaycastAll(e, hits);
-            if (hits.Count == 0 || !hits[0].gameObject.transform.IsChildOf(go.transform))
-                throw new InvalidOperationException("The report control cannot receive a pointer at its visible centre.");
-            e.pointerCurrentRaycast = hits[0];
-            RequireOwned(go); ExecuteEvents.Execute(go, e, ExecuteEvents.pointerDownHandler);
-            RequireOwned(go); ExecuteEvents.Execute(go, e, ExecuteEvents.pointerUpHandler);
-            // A native button can hide its own panel on release. Do not send a click to a different replacement widget.
-            if (go != null && go.activeInHierarchy && ReferenceEquals(Dialog(), dialog)) { RequireOwned(go); ExecuteEvents.Execute(go, e, ExecuteEvents.pointerClickHandler); }
+            var bounds = rect.rect;
+            foreach (float x in new[] { 0.5f, 0.25f, 0.75f })
+                foreach (float y in new[] { 0.5f, 0.25f, 0.75f })
+                {
+                    var local = new Vector2(bounds.xMin + x * bounds.width, bounds.yMin + y * bounds.height);
+                    var point = RectTransformUtility.WorldToScreenPoint(raycaster.eventCamera, rect.TransformPoint(local));
+                    if (point.x < 0 || point.y < 0 || point.x >= Screen.width || point.y >= Screen.height) continue;
+                    var e = new PointerEventData(system) { button = PointerEventData.InputButton.Left, position = point };
+                    hits.Clear(); system.RaycastAll(e, hits);
+                    if (hits.Count == 0) continue;
+                    var first = hits[0]; topName = first.gameObject.name;
+                    if (first.gameObject != go && !first.gameObject.transform.IsChildOf(go.transform)) continue;
+                    e.pointerCurrentRaycast = first; return e;
+                }
+            detail = "Native top hit=" + topName + " rect=" + bounds.size;
+            return null;
         }
 
         private GameObject Button(string name) => screen!.GetComponentsInChildren<KButton>(false).Single(b => b.gameObject.name == name).gameObject;
@@ -114,13 +141,13 @@ namespace OniPlayerTests
             var show = AccessTools.DeclaredMethod(product.GetType("PeterHan.PLib.Options.POptions", true), "ShowDialog", new[] { typeof(Type), typeof(System.Action<object>) });
             show.Invoke(null, new object?[] { product.GetType("DeliveryTemperatureLimit.DeliveryTemperatureLimitOptions", true), null });
             foreach (int i in Wait(() => (dialog = Dialog()) != null && (screen = Field("screen") as KScreen) != null && screen.IsScreenActive(), "the native Options dialog")) yield return i;
-            Click((GameObject)Field("reportButton")!); yield return 0;
-            Click(Button("AdvancedTroubleshootingHeader")); yield return 0;
+            foreach (int frame in Click((GameObject)Field("reportButton")!)) yield return frame; yield return 0;
+            foreach (int frame in Click(Button("AdvancedTroubleshootingHeader"))) yield return frame; yield return 0;
             Facts["defaultInclude"] = Include();
             if (Include()) throw new InvalidOperationException("The report dialog included a log by default.");
             foreach (string stage in new[] { "standard", "available", "missing", "shortened", "failed" })
             {
-                if (stage == "available") { Click((GameObject)Field("includeLogControl")!); yield return 0; }
+                if (stage == "available") { foreach (int frame in Click((GameObject)Field("includeLogControl")!)) yield return frame; yield return 0; }
                 bool include = Include(), link = hooks!.HandoffReady && (stage == "available" || stage == "failed");
                 if (include != (stage != "standard")) throw new InvalidOperationException("The actual log consent differs from the selected private case.");
                 hooks!.Begin(stage);
@@ -128,10 +155,10 @@ namespace OniPlayerTests
                 cases.Add(row);
                 string prior = Last("lastPath");
                 if (stage == "failed") UnityEngine.Debug.Log("[ONI Player Tests] beginning expected support writer failure " + attempt);
-                Click(Button(link ? "ContinueToGitHub" : "CreateReport"));
+                foreach (int frame in Click(Button(link ? "ContinueToGitHub" : "CreateReport"))) yield return frame;
                 yield return 0;
                 foreach (int i in Wait(() => !(bool)Field("reporting")!, "the real report writer")) yield return i;
-                if (stage == "standard") { Click(Button("ReportDetailsHeader")); yield return 0; }
+                if (stage == "standard") { foreach (int frame in Click(Button("ReportDetailsHeader"))) yield return frame; yield return 0; }
                 var status = (GameObject)Field("supportLabel")!; var details = (GameObject)Field("reportDetailsLabel")!;
                 string path = Last("lastPath"), summary = Last("lastSummary");
                 row["endFrame"] = Time.frameCount; row["logOpens"] = hooks.Opens; row["writerCalls"] = hooks.Writes; row["browserCallbacks"] = hooks.BrowserCalls;
@@ -160,8 +187,8 @@ namespace OniPlayerTests
                     output.Write(new JObject { ["summary"] = summary, ["writerSummary"] = hooks.WriterSummary, ["url"] = hooks.CapturedUrl }.ToString(Newtonsoft.Json.Formatting.None));
                 }
             }
-            Click(Button("BackToOptions")); yield return 0;
-            Click(Button("Cancel")); yield return 0;
+            foreach (int frame in Click(Button("BackToOptions"))) yield return frame; yield return 0;
+            foreach (int frame in Click(Button("Cancel"))) yield return frame; yield return 0;
             foreach (int i in Wait(() => Dialog() == null, "normal Options closure")) yield return i;
             Facts["complete"] = true;
         }
@@ -184,8 +211,11 @@ namespace OniPlayerTests
             if (dialog != null && ReferenceEquals(Dialog(), dialog) && Field("lifetime") is MonoBehaviour lifetime && lifetime != null)
             {
                 if (Field("reporting") is true) return false;
+                var reportSession = Field("reportSession");
+                if (reportSession != null && Facts["defaultInclude"]?.Type == JTokenType.Boolean)
+                    AccessTools.Property(reportSession.GetType(), "IncludeGameLog").SetValue(reportSession, (bool)Facts["defaultInclude"]!);
                 object? session = Field("session");
-                if (session != null && AccessTools.Property(session.GetType(), "IsDirty").GetValue(session) is false)
+                if (session == null || AccessTools.Property(session.GetType(), "IsDirty").GetValue(session) is false)
                 {
                     if (Field("reportOpen") is true) AccessTools.DeclaredMethod(dialog.GetType(), "BackToOptions").Invoke(dialog, null);
                     AccessTools.DeclaredMethod(dialog.GetType(), "RequestClose").Invoke(dialog, null);

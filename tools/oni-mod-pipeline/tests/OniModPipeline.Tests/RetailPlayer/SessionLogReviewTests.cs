@@ -9,6 +9,7 @@ public sealed class SessionLogReviewTests
     [Test]
     [Arguments("private", "passed")]
     [Arguments("other-attempt", "inconclusive")]
+    [Arguments("neighbour-path", "inconclusive")]
     [Arguments("actual-fault", "failed")]
     public async Task SupportFailure_IsLimitedToTheExpectedPrivateWriterInterval(string trial, string status)
     {
@@ -21,6 +22,7 @@ public sealed class SessionLogReviewTests
             "[WARNING] Delivery Temperature Limit [DTL-OPTIONS]: Local support report creation failed. System.IO.IOException: '/OniPlayerTests/attempts/" + folderId + "/support-qa/failed' already exists.",
             prefix + "observed expected support writer failure " + id, prefix + "observed support report " + id, prefix + "quitting verified fixture " + id };
         if (trial == "actual-fault") log.Insert(8, "Delivery Temperature Limit [DTL-GAMEPLAY-DISABLED]");
+        if (trial == "neighbour-path") log[7] = log[7].Replace("/failed'", "/failed-other'");
         using var temp = new TemporaryDirectory();
         string file = temp.GetPath("Player.log"); await File.WriteAllLinesAsync(file, log);
         var actual = await SessionLogReview.ReadAsync(file, id, SupportDialogEvidence.Scenario, CancellationToken.None);

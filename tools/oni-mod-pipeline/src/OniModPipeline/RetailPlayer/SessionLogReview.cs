@@ -73,7 +73,7 @@ internal static partial class SessionLogReview
                     if (faultStart > 0 && faultEnd == 0 && expectedFault == 0 &&
                         (line.Contains("[DTL-OPTIONS]: Local support report creation failed. System.IO.IOException:", StringComparison.Ordinal) ||
                          line.Contains("[DTL-OPTIONS]: Local support report creation failed. System.IO.DirectoryNotFoundException:", StringComparison.Ordinal)) &&
-                        slashes.Contains("/OniPlayerTests/attempts/" + attempt + "/support-qa/failed", StringComparison.OrdinalIgnoreCase) &&
+                        IsPrivateFailurePath(slashes, attempt) &&
                         !line.Contains("[FATAL]", StringComparison.OrdinalIgnoreCase))
                     { expectedFault = lines; continue; }
                 }
@@ -115,6 +115,17 @@ internal static partial class SessionLogReview
     }
 
     private static Evidence Missing(string reason) => new("unavailable", reason, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, []);
+
+    private static bool IsPrivateFailurePath(string line, string attempt)
+    {
+        string suffix = "/OniPlayerTests/attempts/" + attempt + "/support-qa/failed";
+        int pos = line.IndexOf(suffix, StringComparison.OrdinalIgnoreCase);
+        if (pos < 0) return false;
+        string tail = line[(pos + suffix.Length)..];
+        const string folder = "/DeliveryTemperatureLimit/support-reports";
+        return tail.Length == 0 || tail[0] is '\'' or '"' || tail.StartsWith(folder, StringComparison.OrdinalIgnoreCase)
+            && (tail.Length == folder.Length || tail[folder.Length] is '\'' or '"');
+    }
 
     internal static SmokeVerdict VerifyBinding(System.Text.Json.JsonElement record, Evidence log)
     {

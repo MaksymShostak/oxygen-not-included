@@ -131,7 +131,8 @@ internal static class SupportDialogEvidence
                 file.SummaryMatches && file.UrlMatches && file.Bytes is > 0 and < MaximumReport &&
                 (link ? file.UrlCharacters is > 0 and <= 1800 : file.UrlCharacters == 0) && row.GetProperty("detailsActive").GetBoolean() && row.GetProperty("detailsMatch").GetBoolean() &&
                 file.Kind == (stage == "standard" ? "standard" : "extended-player-log") &&
-                (stage == "standard" ? file.LogState == "not-included" : stage == "missing" ? file.LogState == "unavailable" && file.IncludedLogBytes == 0 :
+                (stage is "standard" or "missing" ? file.LogState == (stage == "standard" ? "not-included" : "unavailable") &&
+                    file.IncludedLogBytes == 0 && file.OriginalLogBytes == 0 && !file.Truncated && !file.Marker && !file.Redacted :
                     file.LogState == "available" && file.Marker && file.Redacted && file.Truncated == (stage == "shortened") &&
                     file.IncludedLogBytes is > 0 and <= 6 * 1024 * 1024 && (file.OriginalLogBytes > file.IncludedLogBytes) == (stage == "shortened"));
             else ok &= file == null && !row.TryGetProperty("file", out _) && !row.TryGetProperty("fileSha256", out _);
