@@ -23,11 +23,14 @@ public sealed class RetailLaunchTests
             "\"AppState\" { \"appid\" \"457140\" \"installdir\" \"OxygenNotIncluded\" }");
         string executable = Path.Combine(game, "OxygenNotIncluded.exe"), log = temp.GetPath("attempt", "Player.log");
         var system = new GameInstallationCandidateSource(HostOperatingSystem.Windows, temp.Path, temp.GetPath("Documents"), [steam]);
+        if (!registered)
+        {
+            await Assert.That(() => RetailLaunch.Select(executable, log, system)).Throws<InvalidDataException>();
+            return;
+        }
         var launch = RetailLaunch.Select(executable, log, system);
-        await Assert.That(launch.ThroughSteam).IsEqualTo(registered);
-        await Assert.That(launch.Start.FileName).IsEqualTo(registered ? Path.Combine(steam, "steam.exe") : executable);
-        string[] expected = registered ? ["-applaunch", "457140", "-screen-fullscreen", "0", "-logFile", log]
-            : ["-screen-fullscreen", "0", "-logFile", log];
+        await Assert.That(launch.Start.FileName).IsEqualTo(Path.Combine(steam, "steam.exe"));
+        string[] expected = ["-applaunch", "457140", "-screen-fullscreen", "0", "-logFile", log];
         await Assert.That(launch.Start.ArgumentList.SequenceEqual(expected)).IsTrue();
     }
 

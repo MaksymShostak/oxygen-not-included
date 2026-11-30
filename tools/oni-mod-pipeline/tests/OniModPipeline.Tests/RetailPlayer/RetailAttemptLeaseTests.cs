@@ -17,7 +17,7 @@ public sealed class RetailAttemptLeaseTests
         string id = Guid.NewGuid().ToString("N"), nonce = new('f', 64);
         lease.Reconcile(null);
         lease.Arm(id, nonce, process, DateTime.UtcNow.AddMinutes(1), "shared-profile-smoke");
-        using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = File.OpenRead(temp.GetPath("active-attempt.json"));
         using var record = await JsonDocument.ParseAsync(reader);
         await Assert.That(record.RootElement.GetProperty("attemptId").GetString()).IsEqualTo(id);
         await Assert.That(record.RootElement.GetProperty("nonce").GetString()).IsEqualTo(nonce);
@@ -38,10 +38,13 @@ public sealed class RetailAttemptLeaseTests
         using var retry = new RetailAttemptLease(path);
         await Assert.That(() => retry.Reconcile(null)).Throws<InvalidDataException>();
         await Assert.That(() => retry.Reconcile(Guid.NewGuid().ToString("N"))).Throws<InvalidDataException>();
-        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        // A partial next publication must never replace the last durable recovery decision.
+        await File.WriteAllTextAsync(temp.GetPath("active-attempt.json.interrupted.partial"), "{");
+        using (var file = File.OpenRead(temp.GetPath("active-attempt.json")))
         using (var record = await JsonDocument.ParseAsync(file))
             await Assert.That(record.RootElement.TryGetProperty("nonce", out _)).IsFalse();
         retry.Reconcile(id);
+        retry.Reconcile(null);
         await Assert.That(new FileInfo(path).Length).IsEqualTo(0L);
     }
 }

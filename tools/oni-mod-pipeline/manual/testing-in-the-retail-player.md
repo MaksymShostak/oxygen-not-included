@@ -82,7 +82,8 @@ oni-mod-pipeline @smoke --shared-profile-smoke
 
 If Steam needs a person to open the game, finish the first attempt and close the player before retrying.
 For an unattended Steam installation the runner asks its registered Steam client to start ONI and authenticates the new game process using an attempt-specific log destination.
-It checks the app registration and manifest before staging or launch.
+Both launch modes require Steam's unique app registration and matching installation manifest before staging or launch.
+Copied executables and other storefronts need separately qualified launch procedures.
 Add `--launch-mode operator-started` to the applicable command and open the windowed retail player when the runner announces readiness.
 Fixture selection and observation remain automatic.
 The report records the launch mode separately from the profile used.

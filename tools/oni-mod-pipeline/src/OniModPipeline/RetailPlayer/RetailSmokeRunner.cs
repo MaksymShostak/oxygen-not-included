@@ -45,7 +45,7 @@ internal static class RetailSmokeRunner
         var token = watchdog.Token;
         var clock = Stopwatch.StartNew();
         var armed = DateTime.UtcNow;
-        Process? started = null, peer = null;
+        Process? peer = null;
         DateTime? peerStartedUtc = null;
         JsonElement? identity = null, ticks = null;
         var phase = "startup";
@@ -65,12 +65,9 @@ internal static class RetailSmokeRunner
             lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope);
             if (launch == "unattended")
             {
-                provider = launchPlan.ThroughSteam ? "steam" : "player";
-                var launched = Process.Start(launchPlan.Start) ?? throw new InvalidOperationException("The launch request did not start.");
+                provider = "steam";
+                using var launched = Process.Start(launchPlan.Start) ?? throw new InvalidOperationException("The launch request did not start.");
                 launchRequested = true;
-                // Steam's client or short-lived forwarding process is never the owned player.
-                if (launchPlan.ThroughSteam) launched.Dispose();
-                else started = launched;
             }
             else
             {
@@ -78,23 +75,8 @@ internal static class RetailSmokeRunner
                 await error.FlushAsync();
                 launchRequested = true;
             }
-            var connect = pipe.AcceptPlayerAsync(workspace.PlayerExecutable, self.SessionId, armed, token);
-            if (started != null)
-            {
-                var exit = started.WaitForExitAsync(token);
-                if (await Task.WhenAny(connect, exit) == exit && !connect.IsCompleted)
-                {
-                    token.ThrowIfCancellationRequested();
-                    await exit;
-                    watchdog.Cancel();
-                    try { using var late = await connect; } catch (OperationCanceledException) { }
-                    throw new InvalidOperationException("The directly started player exited before the companion connected.");
-                }
-            }
-            peer = await connect.ConfigureAwait(false);
+            peer = await pipe.AcceptPlayerAsync(workspace.PlayerExecutable, self.SessionId, armed, token);
             peerStartedUtc = peer.StartTime.ToUniversalTime();
-            if (started != null && started.Id != peer.Id)
-                throw new InvalidDataException("The unattended attempt connected to a different process.");
             phase = "identity";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "identify", attemptId = attempt, nonce,
                 hostProcessId = self.Id, deadlineUtc = armed.AddSeconds(seconds), profileScope = workspace.Scope }, token);
@@ -151,12 +133,12 @@ internal static class RetailSmokeRunner
         }
         finally
         {
-            // Steam and unrelated operator-started processes never inherit the directly launched player's authority.
-            await RecoverPlayerAsync(shared, conflictingColony, started, peer, fixtureAuthorized,
+            // Neither Steam nor an unrelated player inherits lifecycle authority from a launch request.
+            await RecoverPlayerAsync(shared, conflictingColony, peer, fixtureAuthorized,
                 owned => StopIsolatedPlayerAsync(owned, error));
-            if ((peer ?? started) is { HasExited: false } live)
+            if (peer is { HasExited: false } live)
                 await error.WriteLineAsync($"Player {live.Id} is still open. End this QA session before retrying.");
-            requiresRecovery = launchRequested && (peer == null || !peer.HasExited || started is { HasExited: false });
+            requiresRecovery = launchRequested && (peer == null || !peer.HasExited);
             if (requiresRecovery)
             {
                 lease.RequireRecovery(attempt);
@@ -165,7 +147,6 @@ internal static class RetailSmokeRunner
             else lease.Clear();
         }
 
-        using (started)
         using (peer)
         {
             var final = new
@@ -202,11 +183,10 @@ internal static class RetailSmokeRunner
         record is { } node && node.TryGetProperty(key, out var field) ? field : null;
 
     /// <summary>Recover only an owned isolated process. A shared player's active colony is unknown after EOF.</summary>
-    internal static Task RecoverPlayerAsync(bool shared, bool conflictingColony, Process? started, Process? peer,
+    internal static Task RecoverPlayerAsync(bool shared, bool conflictingColony, Process? peer,
         bool fixtureAuthorized, Func<Process, Task> stop)
     {
-        var owned = started ?? (fixtureAuthorized ? peer : null);
-        return !shared && !conflictingColony && owned is { HasExited: false } ? stop(owned) : Task.CompletedTask;
+        return !shared && !conflictingColony && fixtureAuthorized && peer is { HasExited: false } ? stop(peer) : Task.CompletedTask;
     }
 
     private static async Task StopIsolatedPlayerAsync(Process owned, TextWriter error)

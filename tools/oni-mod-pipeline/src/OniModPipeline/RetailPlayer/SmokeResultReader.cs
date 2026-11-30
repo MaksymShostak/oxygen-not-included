@@ -42,7 +42,7 @@ internal static class SmokeResultReader
                 !CandidateLayout.IsCanonicalRunId(SmokeEvidence.Text(record, "candidateRunId")) ||
                 selection is not ("candidate-reference" or "explicit-compatibility") ||
                 (selection == "candidate-reference" && reference != runtime) ||
-                (launch == "unattended" ? provider is not ("player" or "steam") : provider != "operator") ||
+                provider != (launch == "unattended" ? "steam" : "operator") ||
                 SmokeEvidence.Text(record, "observedDisplayMode") != "Windowed" ||
                 record.GetProperty("processStartedUtc").GetDateTimeOffset() < record.GetProperty("armedUtc").GetDateTimeOffset() ||
                 record.GetProperty("watchdogSeconds").GetInt32() <= 0 || record.GetProperty("elapsedSeconds").GetDouble() < 0)

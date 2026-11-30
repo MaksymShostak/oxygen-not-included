@@ -3,56 +3,77 @@ using System.Text.Json;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
-/// <summary>The active account's exclusive writer publishes a private, expiring authorization for its companion.</summary>
+/// <summary>The account-local writer lock protects an atomically published game authorization and recovery record.</summary>
 internal sealed class RetailAttemptLease : IDisposable
 {
-    private readonly FileStream stream;
+    private readonly FileStream writer;
+    private readonly string registration;
 
     internal RetailAttemptLease(string path)
     {
         SmokeWorkspace.CheckPath(path);
-        stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        registration = Path.Combine(Path.GetDirectoryName(path)!, "active-attempt.json");
+        SmokeWorkspace.CheckPath(registration);
+        writer = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
     internal void Reconcile(string? confirmedAttempt)
     {
-        if (stream.Length == 0)
+        string? prior = null;
+        if (File.Exists(registration))
+        {
+            SmokeWorkspace.CheckPath(registration);
+            using var file = new FileStream(registration, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            prior = PriorAttempt(file);
+        }
+        else if (writer.Length != 0) prior = PriorAttempt(writer); // An interrupted pre-split lease remains recoverable.
+        if (prior == null)
         {
             if (confirmedAttempt != null) throw new InvalidDataException("There is no previous attempt to reconcile.");
             return;
         }
-        if (stream.Length > 4096) throw new InvalidDataException("Invalid QA profile lease; inspect it before recovery.");
-        stream.Position = 0;
-        using var record = JsonDocument.Parse(stream);
-        string? prior = SmokeEvidence.Text(record.RootElement, "attemptId");
-        if (!Guid.TryParseExact(prior, "N", out _) || prior != confirmedAttempt)
+        if (prior != confirmedAttempt)
             throw new InvalidDataException($"Check that the previous QA player has ended, then pass --reconcile-attempt {prior}.");
         Clear();
     }
 
-    internal void Arm(string attempt, string nonce, Process host, DateTime expires, string scope)
+    private static string? PriorAttempt(Stream file)
     {
-        Write(new { schemaVersion = 1, state = "armed", attemptId = attempt, nonce,
-            hostProcessId = host.Id, hostStartedMs = new DateTimeOffset(host.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(),
-            sessionId = host.SessionId, deadlineUtc = expires, profileScope = scope });
+        if (file.Length is <= 0 or > 4096) throw new InvalidDataException("Invalid QA authorization record; inspect it before recovery.");
+        file.Position = 0;
+        using var document = JsonDocument.Parse(file);
+        var item = document.RootElement;
+        if (item.GetProperty("schemaVersion").GetInt32() != 1) throw new InvalidDataException("Unknown QA authorization version.");
+        if (SmokeEvidence.Text(item, "state") == "idle") return null;
+        var prior = SmokeEvidence.Text(item, "attemptId");
+        return Guid.TryParseExact(prior, "N", out _) ? prior : throw new InvalidDataException("Invalid prior QA attempt ID.");
     }
 
-    internal void RequireRecovery(string attempt) => Write(new { schemaVersion = 1, state = "recovery", attemptId = attempt });
+    internal void Arm(string attempt, string nonce, Process host, DateTime expires, string scope) =>
+        Publish(new { schemaVersion = 1, state = "armed", attemptId = attempt, nonce,
+            hostProcessId = host.Id, hostStartedMs = new DateTimeOffset(host.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(),
+            sessionId = host.SessionId, deadlineUtc = expires, profileScope = scope });
+
+    internal void RequireRecovery(string attempt) => Publish(new { schemaVersion = 1, state = "recovery", attemptId = attempt });
 
     internal void Clear()
     {
-        stream.SetLength(0);
-        stream.Flush(true);
+        Publish(new { schemaVersion = 1, state = "idle" });
+        if (writer.Length != 0) { writer.SetLength(0); writer.Flush(true); }
     }
 
-    private void Write(object record)
+    private void Publish(object value)
     {
-        stream.Position = 0;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(record);
-        stream.Write(bytes);
-        stream.SetLength(bytes.Length);
-        stream.Flush(true);
+        SmokeWorkspace.CheckPath(registration);
+        string temporary = registration + "." + Guid.NewGuid().ToString("N") + ".partial";
+        using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(file, value);
+            file.Flush(true);
+        }
+        // A crash on either side of the rename leaves one complete authorization as the recovery authority.
+        File.Move(temporary, registration, overwrite: true);
     }
 
-    public void Dispose() => stream.Dispose();
+    public void Dispose() => writer.Dispose();
 }

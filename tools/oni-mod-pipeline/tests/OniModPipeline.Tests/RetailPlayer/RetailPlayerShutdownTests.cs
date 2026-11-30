@@ -11,10 +11,11 @@ public sealed class RetailPlayerShutdownTests
     [Arguments(true, false, true, false, false)]
     [Arguments(false, false, false, false, false)]
     [Arguments(false, true, true, true, false)]
-    [Arguments(false, false, true, false, true)]
-    [Arguments(false, false, false, true, true)]
+    [Arguments(false, false, true, false, false)]
+    [Arguments(false, false, false, true, false)]
+    [Arguments(false, false, true, true, true)]
     public async Task Disconnect_RequiresAnOwnedIsolatedPlayerBeforeRequestingShutdown(
-        bool shared, bool differentColony, bool directlyStarted, bool authorized, bool expectedStop)
+        bool shared, bool differentColony, bool connected, bool authorized, bool expectedStop)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -23,8 +24,8 @@ public sealed class RetailPlayerShutdownTests
         }
         using var live = Process.GetCurrentProcess();
         var targets = new List<int>();
-        await RetailSmokeRunner.RecoverPlayerAsync(shared, differentColony, directlyStarted ? live : null,
-            live, authorized, process => { targets.Add(process.Id); return Task.CompletedTask; });
+        await RetailSmokeRunner.RecoverPlayerAsync(shared, differentColony, connected ? live : null,
+            authorized, process => { targets.Add(process.Id); return Task.CompletedTask; });
         await Assert.That(targets.SequenceEqual(expectedStop ? [live.Id] : Array.Empty<int>())).IsTrue();
     }
 }

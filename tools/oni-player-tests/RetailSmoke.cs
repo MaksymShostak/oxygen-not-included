@@ -18,7 +18,7 @@ namespace OniPlayerTests
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
-        private Task? acknowledgement;
+        private bool quitRequested;
         private RunPermit permit = null!;
         private IReadOnlyList<KMod.Mod> mods = null!;
         private string attempt = "", nonce = "", fixturePath = "", fixtureHash = "";
@@ -46,15 +46,7 @@ namespace OniPlayerTests
                     if (host.HasExited || System.DateTime.UtcNow >= expiresUtc)
                         throw new IOException("The QA runner is gone or its attempt has expired.");
                 }
-                if (acknowledgement != null)
-                {
-                    if (!acknowledgement.IsCompleted) return;
-                    acknowledgement.GetAwaiter().GetResult();
-                    VerifyActiveFixture();
-                    enabled = false;
-                    channel.Dispose();
-                    Application.Quit();
-                }
+                if (quitRequested) VerifyActiveFixture();
                 else if (pending != null)
                 {
                     if (!pending.IsCompleted) return;
@@ -113,10 +105,8 @@ namespace OniPlayerTests
             else if (kind == "quit" && phase == Phase.Quit)
             {
                 VerifyActiveFixture();
-                var terminal = Envelope("quitting-fixture");
-                terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
-                terminal["world"] = ClusterManager.Instance.activeWorldId;
-                acknowledgement = channel.SendAsync(terminal);
+                quitRequested = true;
+                Application.Quit();
             }
             else throw new InvalidDataException("Unexpected smoke protocol phase.");
         }
@@ -241,14 +231,35 @@ namespace OniPlayerTests
             UnityEngine.Debug.LogWarning("[ONI Player Tests] " + phase + " " + error.GetType().Name + " " + attempt);
             // A broken channel or user-driven scene change grants no authority over another colony.
             enabled = false;
+            quitRequested = false;
             channel.Dispose();
-            if (permit.Scope == "isolated" && Game.Instance != null && IsActiveFixture()) Application.Quit();
+            // Native scene loading is asynchronous. An authorized isolated load with no live world is also ours to end.
+            if (permit.Scope == "isolated" && (IsActiveFixture() || (phase == Phase.Scene && Game.Instance == null)))
+                Application.Quit();
         }
 
         private void OnDestroy()
         {
             host?.Dispose();
             channel?.Dispose();
+        }
+
+        private void OnApplicationQuit()
+        {
+            if (!quitRequested || !enabled) return;
+            quitRequested = false;
+            try
+            {
+                // A quit request can be vetoed. Only actual teardown of the same live fixture authorizes the terminal record.
+                VerifyActiveFixture();
+                var terminal = Envelope("quitting-fixture");
+                terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
+                terminal["world"] = ClusterManager.Instance.activeWorldId;
+                // The already-waiting host reads this small frame. A lost reader must not hang the game during teardown.
+                channel.SendAsync(terminal).Wait(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception ex) { UnityEngine.Debug.LogWarning("[ONI Player Tests] shutdown acknowledgement unavailable: " + ex.GetType().Name); }
+            finally { channel.Dispose(); }
         }
 
     }

@@ -22,11 +22,11 @@ namespace OniPlayerTests
         internal static RunPermit? Read(string accountLocalData, int sessionId)
         {
             if (string.IsNullOrWhiteSpace(accountLocalData) || !Path.IsPathRooted(accountLocalData)) return null;
-            string path = Path.Combine(accountLocalData, "MaksymShostak", "OniPlayerTests", "profile.lock");
+            string path = Path.Combine(accountLocalData, "MaksymShostak", "OniPlayerTests", "active-attempt.json");
             if (!File.Exists(path)) return null;
             for (string? entry = path; entry != null; entry = Path.GetDirectoryName(entry))
                 if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) return null;
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (file.Length <= 0 || file.Length > 4096) return null;
             using var reader = new StreamReader(file);
             var auth = JObject.Parse(reader.ReadToEnd());
