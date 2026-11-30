@@ -285,11 +285,16 @@ namespace OniPlayerTests
                 if (__exception != null || !__state.SawBefore || !__state.SawAfter) { t.lost = true; return; }
                 var e = __state;
                 string key = e.Root + "/" + e.Before + "/" + e.After + "/" + __result + "/" + __runOriginal + "/" + (e.Kelvin >= t.high);
-                if (t.seenDecisions.Add(key))
+                if (t.seenDecisions.Contains(key)) return;
+                var material = t.TileMaterial();
+                bool settled = SettledMaterial(material);
+                // A decision made during a switch is diagnostic only. Preserve the first equivalent
+                // evaluation after Ceramic settles, even if the raw native/product booleans are identical.
+                if (t.seenDecisions.Add(settled ? key : key + "/unsettled"))
                     t.decisions.Add(new JObject { ["source"] = e.Root, ["kelvin"] = e.Kelvin, ["binId"] = e.Bin, ["world"] = e.World,
                         ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After, ["allowed"] = __result,
-                        ["tileMaterial"] = t.TileMaterial(), ["originalRan"] = __runOriginal, ["time"] = Now });
-                if (e.Root == t.hotId && __runOriginal && e.Before && !e.After && !__result && (int)e.Kelvin >= t.high)
+                        ["tileMaterial"] = material, ["originalRan"] = __runOriginal, ["time"] = Now });
+                if (settled && e.Root == t.hotId && __runOriginal && e.Before && !e.After && !__result && (int)e.Kelvin >= t.high)
                     t.hotRefused = true;
             }
             catch (Exception) { t.lost = true; }
@@ -477,7 +482,7 @@ namespace OniPlayerTests
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
                 if (__instance != t.storage) return;
                 if (t.phase == "bounded" && ((int)__state.Kelvin < t.low || (int)__state.Kelvin >= t.high)) t.forbidden = true;
-                if (job != null && job.Phase == t.phase)
+                if (job != null && job.Phase == t.phase && SettledMaterial(__state.TileMaterial))
                 {
                     if (__state.Source == t.coldId) t.coldDelivered = true;
                     if (__state.Source == t.hotId) t.hotDelivered = true;
@@ -487,6 +492,10 @@ namespace OniPlayerTests
         }
 
         private JObject? TileMaterial() => tileFixture == null ? null : StorageTileFixture.Material(tileFixture.Building, ceramic);
+
+        private static bool SettledMaterial(JObject? material) => material == null ||
+            ((string?)material["targetTag"] == "Ceramic" && (bool?)material["pending"] == false && (bool?)material["acceptsCeramic"] == true &&
+                material["acceptedTags"] is JArray tags && tags.Count == 1 && (string?)tags[0] == "Ceramic");
 
         internal bool CanReport => lost || (phase == "bounded" && sweeps?.Lost == true) || forbidden || Now - start >= seconds ||
             (phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(alternateStorage == null ? transfers : fallbackTransfers)) : hotDelivered);

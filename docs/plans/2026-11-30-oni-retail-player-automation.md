@@ -293,6 +293,15 @@ A full tile cannot establish a reversal.
 The routine trial can run on the colony floor.
 An eventual rocket-specific result also requires observed craft/interior ownership and the transfer's actual world.
 The fixed candidate's human rocket and save/load rows retain their listed prerequisites.
+
+In the first Blueprints trial on build 764961, the measured world contained no Storage Tile.
+ONI placed one at cell 137496, applied the normal Ceramic selection, and rejected a native-eligible pickup from the 336.63 K pile.
+The tile stored 200 kg and 800 kg from the cold pile.
+The second deposit was traced to its Duplicant and errand.
+The first errand had already started when the observers attached.
+The native 1,000 kg capacity was full when the limit was cleared.
+Attempt `2bdada0183944960b9540803d4cd737d` therefore records an inconclusive reversal.
+Subsequent trials hold both sources out during material selection until the errand observers are attached and record the effective material at each qualifying refusal and deposit.
 [Prefab eligibility](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/TemperatureLimitedDeliveryTargetPrefabConfigurator.cs) · [Release acceptance profile](../../mods/delivery-temperature-limit-supercooled/oni-mod-pipeline.toml)
 
 ### SLICE-004. Compare construction delivery across two real starts
