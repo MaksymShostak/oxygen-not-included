@@ -63,13 +63,14 @@ internal static class SmokeResultReader
             SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
             if (baseline != null)
             {
+                if (!BatchQualification.HasSwitchObservations(record)) throw new InvalidDataException("A batch result must contain both native switch observations.");
                 JsonElement? plan = trial ? record.GetProperty("binPlan") : null;
                 baseline.MatchInputs(runtime ?? "", SmokeEvidence.Text(record, "expectedProductSha256") ?? "", SmokeEvidence.Text(record, "expectedCompanionSha256") ?? "", plan);
                 baseline.MatchPlayer(record);
                 if (!baseline.IsDifferentProcess(record.GetProperty("processId").GetInt32(), record.GetProperty("processStartedUtc").GetDateTimeOffset()))
                     throw new InvalidDataException("The batch and windowed evidence identify the same game process.");
                 if (status == "passed" && (!BatchQualification.CompleteLog(record.GetProperty("sessionLog"), scenario) ||
-                    SmokeEvidence.Text(record.GetProperty("sessionLog"), "sha256") == baseline.LogSha256 ||
+                    string.Equals(SmokeEvidence.Text(record.GetProperty("sessionLog"), "sha256"), baseline.LogSha256, StringComparison.OrdinalIgnoreCase) ||
                     record.GetProperty("gameExitCode").GetInt32() != 0 || !record.GetProperty("workingCopyVerified").GetBoolean() || !record.GetProperty("observersDetached").GetBoolean()))
                     throw new InvalidDataException("A batch pass requires its own complete log, unchanged input and clean shutdown.");
             }

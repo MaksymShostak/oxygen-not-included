@@ -18,7 +18,8 @@ internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, st
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "persistentData"), PersistentData) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "logPath"), LogPath))
             throw new InvalidDataException("The observed player, game build, profile roots or log destination differ from the request.");
-        if (!BatchQualification.MatchesGraphics(PlayerMode, frame.GetProperty("batch").GetBoolean(), SmokeEvidence.Text(frame, "graphicsDevice"), SmokeEvidence.Text(frame, "displayMode"),
+        if ((PlayerMode != "windowed" && !BatchQualification.HasSwitchObservations(frame)) ||
+            !BatchQualification.MatchesGraphics(PlayerMode, frame.GetProperty("batch").GetBoolean(), SmokeEvidence.Text(frame, "graphicsDevice"), SmokeEvidence.Text(frame, "displayMode"),
             frame.TryGetProperty("batchSwitch", out var batchFlag) && batchFlag.ValueKind == JsonValueKind.True,
             frame.TryGetProperty("noGraphicsSwitch", out var graphicsFlag) && graphicsFlag.ValueKind == JsonValueKind.True))
             throw new InvalidDataException(PlayerMode == "windowed" ? "ONI did not report Windowed display mode. Open Options > Graphics, clear Fullscreen and select Apply before retrying."

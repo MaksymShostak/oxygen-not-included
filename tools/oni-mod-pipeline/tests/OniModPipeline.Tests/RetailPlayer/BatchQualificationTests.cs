@@ -19,6 +19,8 @@ public sealed class BatchQualificationTests
     [Test]
     public async Task SwitchesAndLog_CannotBeInferredFromAClaimedPass()
     {
+        await Assert.That(BatchQualification.HasSwitchObservations(JsonSerializer.SerializeToElement(new { batchSwitch = true }))).IsFalse();
+        await Assert.That(BatchQualification.HasSwitchObservations(JsonSerializer.SerializeToElement(new { batchSwitch = true, noGraphicsSwitch = "false" }))).IsFalse();
         await Assert.That(BatchQualification.MatchesGraphics("batch", true, "Null", "Windowed", true, true)).IsFalse();
         await Assert.That(BatchQualification.MatchesGraphics("batch-nographics", true, "Null", "Windowed", true, false)).IsFalse();
         await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(new { status = "passed" }), "smoke")).IsFalse();

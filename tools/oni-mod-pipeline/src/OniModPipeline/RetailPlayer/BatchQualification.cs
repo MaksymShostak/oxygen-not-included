@@ -52,6 +52,10 @@ internal sealed record BatchQualification(string AttemptId, string ResultSha256,
 
     internal bool IsDifferentProcess(int pid, DateTimeOffset start) => pid > 0 && (pid != ProcessId || start != StartedUtc);
 
+    internal static bool HasSwitchObservations(JsonElement facts) =>
+        facts.TryGetProperty("batchSwitch", out var batch) && batch.ValueKind is JsonValueKind.True or JsonValueKind.False &&
+        facts.TryGetProperty("noGraphicsSwitch", out var noGraphics) && noGraphics.ValueKind is JsonValueKind.True or JsonValueKind.False;
+
     internal static bool CompleteLog(JsonElement log, string scenario)
     {
         if (log.ValueKind != JsonValueKind.Object || SmokeEvidence.Text(log, "status") != "passed" ||
