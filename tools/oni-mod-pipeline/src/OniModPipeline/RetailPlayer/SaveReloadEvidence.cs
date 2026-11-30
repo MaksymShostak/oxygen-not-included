@@ -1,0 +1,152 @@
+using System.Text.Json;
+
+namespace MaksymShostak.OniModPipeline.RetailPlayer;
+
+/// <summary>Producer-marked roles and the two different colonies explicitly selected for a native round trip.</summary>
+internal sealed record SavedRole(int Id, float X, float Y, bool Stored, int? LowK, int? HighK)
+{
+    internal static SavedRole From(SaveFixtureInspector.StoredTarget t) => new(t.SavedId!.Value, t.X, t.Y, t.HasStoredLimit, t.LowK, t.HighK);
+}
+internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string SourceHash, string Colony, string SentinelColony, string SentinelHash,
+    SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false)
+{
+    internal void Validate()
+    {
+        bool Hash(string s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
+        if (Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
+            !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
+            Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
+            throw new InvalidDataException("A verified named bin, tile and different intervening colony are required for save qualification.");
+        var roles = Tiles.Append(Bin).Concat(DisabledBin == null ? [] : new[] { DisabledBin }).ToArray();
+        if (roles.Any(t => t == null || t.Id < 0 || !float.IsFinite(t.X) || !float.IsFinite(t.Y) ||
+                (t.Stored ? t.LowK is not (>= 0 and <= 10000) || t.HighK is not (>= 0 and <= 10000) : t.LowK != null || t.HighK != null)) ||
+            roles.Select(t => t.Id).Distinct().Count() != roles.Length || (DisabledBin != null && DisabledBin.HighK != 0))
+            throw new InvalidDataException("Invalid or ambiguous producer-recorded storage roles.");
+    }
+}
+
+internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, string SentinelPath, string SentinelHash, int Seconds, bool AllowSavedModNotice = false)
+{
+    internal SaveReloadPlan Read(RetailPlayerInputs inputs, CancellationToken token)
+    {
+        SmokeWorkspace.CheckPath(SentinelPath);
+        var source = SaveFixtureInspector.Read(inputs.Fixture.Path, inputs.Fixture.Sha256, token);
+        var sentinel = SaveFixtureInspector.Read(SentinelPath, SentinelHash, token);
+        var bin = source.Targets.SingleOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId == BinId && r.HasStoredLimit && r.LowK != null && r.HighK != null)
+            ?? throw new InvalidDataException("The selected bin lacks producer-recorded bounds.");
+        if (sentinel.Targets.Any(r => r.Prefab == "StorageLocker" && r.SavedId == BinId)) throw new InvalidDataException("The intervening colony also contains the marked bin identity.");
+        var tiles = source.Targets.Where(r => r.Prefab == "StorageTile" && r.SavedId >= 0 && (TileId == null || r.SavedId == TileId) &&
+            (!r.HasStoredLimit || (r.LowK != null && r.HighK != null))).Select(SavedRole.From).ToArray();
+        var disabled = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != BinId && r.LowK != null && r.HighK == 0);
+        var plan = new SaveReloadPlan(Kind, source.Build, source.Sha256, source.ColonyIdentitySha256, sentinel.ColonyIdentitySha256, sentinel.Sha256,
+            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice);
+        plan.Validate();
+        return plan;
+    }
+}
+
+internal sealed record PersistenceResults(SmokeVerdict FirstLoad, SmokeVerdict RoundTrip, SmokeVerdict Deliveries)
+{
+    internal SmokeVerdict Combined => new[] { FirstLoad, RoundTrip, Deliveries }.FirstOrDefault(v => v.Status == "failed") ??
+        new[] { FirstLoad, RoundTrip, Deliveries }.FirstOrDefault(v => v.Status != "passed") ??
+        new("passed", "Producer values, a distinct intervening colony, restored building limits and subsequent deliveries were observed.");
+}
+
+internal static class SaveReloadEvidence
+{
+    internal const string Scenario = "save-load-temperature-limits";
+
+    internal static JsonElement Checkpoint(SaveReloadPlan p, string file, JsonElement facts, CancellationToken token)
+    {
+        var inv = SaveFixtureInspector.Read(file, facts.GetProperty("checkpointSha256").GetString()!, token);
+        int tile = facts.GetProperty("before").GetProperty("tile").GetProperty("id").GetInt32();
+        var retained = inv.Targets.Where(r => r.SavedId == p.Bin.Id || r.SavedId == tile || (p.DisabledBin != null && r.SavedId == p.DisabledBin.Id)).ToArray();
+        return JsonSerializer.SerializeToElement(new { inv.Build, inv.Sha256, inv.Bytes, inv.ColonyIdentitySha256, targets = retained }, StorageBinDelivery.Wire);
+    }
+
+    private static bool Target(JsonElement row, SavedRole role, string prefab, int? low, int? high)
+    {
+        return row.GetProperty("id").GetInt32() == role.Id && SmokeEvidence.Text(row, "prefab") == prefab &&
+            Math.Abs(row.GetProperty("x").GetDouble() - role.X) <= 0.02 && Math.Abs(row.GetProperty("y").GetDouble() - role.Y) <= 0.02 &&
+            row.GetProperty("world").GetInt32() >= 0 && row.GetProperty("cell").GetInt32() >= 0 && row.GetProperty("component").GetBoolean() &&
+            row.GetProperty("lowK").GetInt32() == (low ?? 0) && row.GetProperty("highK").GetInt32() == (high ?? 0);
+    }
+
+    internal static PersistenceResults Evaluate(SaveReloadPlan p, JsonElement f, JsonElement? checkpoint, int gameBuild)
+    {
+        p.Validate();
+        SmokeVerdict Missing(string step) => new("inconclusive", "Missing " + step + ". " + SmokeEvidence.Text(f, "issue"));
+        var first = Missing("producer comparison"); var trip = Missing("native round trip"); var delivery = Missing("ordinary post-reload delivery controls");
+        if (!f.TryGetProperty("before", out var before)) return new(first, trip, delivery);
+        var b = before.GetProperty("bin"); var t = before.GetProperty("tile");
+        var tile = p.Tiles.SingleOrDefault(r => r.Id == t.GetProperty("id").GetInt32());
+        if (tile == null || !Target(b, p.Bin, "StorageLocker", p.Bin.LowK, p.Bin.HighK) || !Target(t, tile, "StorageTile", tile.LowK, tile.HighK) ||
+            !t.GetProperty("moduleInterior").GetBoolean() || t.GetProperty("craftId").GetInt32() < 0 || Generation(before) <= 0 ||
+            (p.DisabledBin != null && !Target(before.GetProperty("disabled"), p.DisabledBin, "StorageLocker", p.DisabledBin.LowK, 0)) ||
+            SmokeEvidence.Text(before, "colony") != p.Colony || SmokeEvidence.Text(before, "loadedHash") != p.SourceHash)
+            return new(new("failed", "First-load component identities or bounds differ from the producer's save."), trip, delivery);
+        first = new("passed", tile.Stored ? "The first load restored the bin and tile producer bounds." :
+            "The original bin limits survived first load and the previously unconfigured tile initialized disabled.");
+        int bl = p.Bin.LowK == 245 && p.Bin.HighK == 315 ? 247 : 245, bh = bl == 245 ? 315 : 317;
+        int tl = tile.LowK == 283 && tile.HighK == 323 ? 281 : 283, th = tl == 283 ? 323 : 325;
+        if (!f.TryGetProperty("written", out var written) || checkpoint == null || checkpoint.Value.ValueKind != JsonValueKind.Object)
+            return new(first, trip, delivery);
+        if (!Snapshot(written) || SmokeEvidence.Text(checkpoint.Value, "sha256") != SmokeEvidence.Text(f, "checkpointSha256") ||
+            SmokeEvidence.Text(checkpoint.Value, "colonyIdentitySha256") != p.Colony || checkpoint.Value.GetProperty("build").GetInt32() != gameBuild ||
+            !DiskRole(p.Bin, "StorageLocker", bl, bh) || !DiskRole(tile, "StorageTile", tl, th) ||
+            (p.DisabledBin != null && !DiskRole(p.DisabledBin, "StorageLocker", p.DisabledBin.LowK!.Value, 0)))
+            return new(first, new("failed", "The native checkpoint bytes or saved target limits differ from the intended settings."), delivery);
+        if (!f.TryGetProperty("sentinel", out var sentinel) || !f.TryGetProperty("reloaded", out var reload)) return new(first, trip, delivery);
+        if (SmokeEvidence.Text(sentinel, "colony") != p.SentinelColony || SmokeEvidence.Text(reload, "colony") != p.Colony ||
+            SmokeEvidence.Text(sentinel, "loadedHash") != p.SentinelHash || SmokeEvidence.Text(reload, "loadedHash") != SmokeEvidence.Text(f, "checkpointSha256") ||
+            !(Generation(before) < Generation(sentinel) && Generation(sentinel) < Generation(reload)) ||
+            sentinel.GetProperty("markedBinPresent").GetBoolean() ||
+            !(before.GetProperty("frame").GetInt32() < sentinel.GetProperty("frame").GetInt32() && sentinel.GetProperty("frame").GetInt32() < reload.GetProperty("frame").GetInt32()) ||
+            sentinel.GetProperty("lastTime").GetDouble() <= sentinel.GetProperty("firstTime").GetDouble() ||
+            reload.GetProperty("lastTime").GetDouble() <= reload.GetProperty("firstTime").GetDouble() ||
+            new[] { before, sentinel, reload }.Select(s => s.GetProperty("nativeGame").GetInt32()).Distinct().Count() != 3 ||
+            !sentinel.GetProperty("fromMenu").GetBoolean() || !reload.GetProperty("fromMenu").GetBoolean() || !Snapshot(reload))
+            return new(first, new("failed", "The native transition, distinct colony or reloaded object identities failed reconciliation."), delivery);
+        trip = new("passed", "The marked bin and rocket-interior tile retained their distinct bounds across a native save, another colony and a fresh load.");
+        if (f.TryGetProperty("supply", out var supplied)) delivery = CheckSupply(supplied, reload.GetProperty("bin"), reload.GetProperty("tile"),
+            p.ObservationSeconds, reload.GetProperty("lastTime").GetDouble());
+        return new(first, trip, delivery);
+
+        static long Generation(JsonElement s) => s.GetProperty("generation").GetInt64();
+        bool DiskRole(SavedRole r, string type, int minimum, int maximum) => checkpoint.Value.GetProperty("targets").EnumerateArray().Any(x =>
+            x.GetProperty("savedId").GetInt32() == r.Id && SmokeEvidence.Text(x, "prefab") == type && x.GetProperty("hasStoredLimit").GetBoolean() &&
+            Math.Abs(x.GetProperty("x").GetDouble() - r.X) <= 0.02 && Math.Abs(x.GetProperty("y").GetDouble() - r.Y) <= 0.02 &&
+            x.GetProperty("lowK").GetInt32() == minimum && x.GetProperty("highK").GetInt32() == maximum);
+        bool Snapshot(JsonElement s)
+        {
+            var bin = s.GetProperty("bin"); var rt = s.GetProperty("tile");
+            return Target(bin, p.Bin, "StorageLocker", bl, bh) && Target(rt, tile, "StorageTile", tl, th) &&
+                bin.GetProperty("cell").GetInt32() == b.GetProperty("cell").GetInt32() && bin.GetProperty("world").GetInt32() == b.GetProperty("world").GetInt32() &&
+                rt.GetProperty("cell").GetInt32() == t.GetProperty("cell").GetInt32() && rt.GetProperty("world").GetInt32() == t.GetProperty("world").GetInt32() &&
+                t.GetProperty("craftId").GetInt32() >= 0 && rt.GetProperty("craftId").GetInt32() == t.GetProperty("craftId").GetInt32() &&
+                rt.GetProperty("moduleInterior").GetBoolean() && (p.DisabledBin == null || Target(s.GetProperty("disabled"), p.DisabledBin, "StorageLocker", p.DisabledBin.LowK, 0));
+        }
+    }
+
+    private static SmokeVerdict CheckSupply(JsonElement row, JsonElement bin, JsonElement tile, int seconds, double reloadedTick)
+    {
+        double start = row.GetProperty("startTime").GetDouble(), end = row.GetProperty("endTime").GetDouble();
+        bool lost = row.GetProperty("lost").GetBoolean(), atBin = false, atTile = false;
+        if (!double.IsFinite(start) || !double.IsFinite(end) || start < reloadedTick || end < start || end > start + seconds) throw new InvalidDataException("Invalid post-reload interval.");
+        foreach (var t in row.GetProperty("transfers").EnumerateArray())
+        {
+            bool isBin = t.GetProperty("binId").GetInt32() == bin.GetProperty("id").GetInt32();
+            var target = isBin ? bin : tile;
+            int lo = target.GetProperty("lowK").GetInt32(), hi = target.GetProperty("highK").GetInt32();
+            var role = new StorageBinPlan(target.GetProperty("world").GetInt32(), target.GetProperty("id").GetInt32(), target.GetProperty("cell").GetInt32(),
+                0, 0, 1, 1, lo, hi, seconds, false);
+            if (!StorageBinDelivery.IsPhysicalDeposit(role, t, "bounded", start, end, start) || SmokeEvidence.Text(t, "assignmentPhase") != "bounded" ||
+                t.GetProperty("persistedLowK").GetInt32() != lo || t.GetProperty("effectiveHighK").GetInt32() != hi ||
+                string.IsNullOrEmpty(SmokeEvidence.Text(t, "element"))) { lost = true; continue; }
+            if (!StorageBinDelivery.Allows(role, t.GetProperty("kelvin").GetDouble())) return new("failed", "A Duplicant delivered outside a restored building's range.");
+            if (isBin) atBin = true; else atTile = true;
+        }
+        return !lost && atBin && atTile ? new("passed", "Duplicants supplied both restored targets within their reloaded bounds.") :
+            new("inconclusive", $"Post-reload supply observed at bin={atBin}, tile={atTile}, lost={lost}.");
+    }
+}

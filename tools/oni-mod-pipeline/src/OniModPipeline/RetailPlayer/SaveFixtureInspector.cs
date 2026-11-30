@@ -9,7 +9,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Producer-side storage facts for admission. This reader skips simulation data and never instantiates a game object.</summary>
 internal static class SaveFixtureInspector
 {
-    internal sealed record StoredTarget(string Prefab, float X, float Y, int? SavedId, int? LowK, int? HighK);
+    internal sealed record StoredTarget(string Prefab, float X, float Y, int? SavedId, int? LowK, int? HighK, bool HasStoredLimit);
     internal sealed record Inventory(int Build, int Major, int Minor, long Bytes, string Sha256, string ColonyIdentitySha256, string[] Dlc,
         int PrefabGroups, List<StoredTarget> Targets, string PersistenceFixture);
     private sealed record Member(string Name, byte Type);
@@ -21,6 +21,7 @@ internal static class SaveFixtureInspector
     {
         if (!string.Equals(Path.GetExtension(path), ".sav", StringComparison.OrdinalIgnoreCase) || expectedHash.Length != 64 || !expectedHash.All(Uri.IsHexDigit))
             throw new InvalidDataException("Select an explicit .sav file and its 64-digit SHA-256.");
+        SmokeWorkspace.CheckPath(path);
         using var stream = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length is < 16 or > MaxBytes) throw new InvalidDataException("Fixture is outside the 256 MiB input budget.");
         string sha = Convert.ToHexStringLower(SHA256.HashData(stream));
@@ -33,8 +34,8 @@ internal static class SaveFixtureInspector
         using var header = JsonDocument.Parse(Exactly(reader, headerBytes, stream.Length));
         var h = header.RootElement;
         int major = h.GetProperty("saveMajorVersion").GetInt32(), minor = h.GetProperty("saveMinorVersion").GetInt32();
-        if (major != 7 || minor is not (38 or 39)) throw new InvalidDataException("The read-only prefab inventory supports save formats 7.38 and 7.39.");
-        if (!Guid.TryParse(h.GetProperty("colonyGuid").GetString(), out var colony)) throw new InvalidDataException("Missing colony identity.");
+        if (major != 7 || minor is not (36 or 38 or 39)) throw new InvalidDataException("The read-only prefab inventory supports save formats 7.36, 7.38 and 7.39.");
+        if (!Guid.TryParse(h.GetProperty("colonyGuid").GetString(), out var colony) || colony == Guid.Empty) throw new InvalidDataException("Missing colony identity.");
         var dlc = h.GetProperty("dlcIds").EnumerateArray().Select(i => i.GetString() ?? throw new InvalidDataException("Invalid DLC ID.")).ToArray();
         var schemas = ReadSchemas(reader, token);
 
@@ -78,7 +79,9 @@ internal static class SaveFixtureInspector
         bool usable = known.Any(bin => bin.Prefab == "StorageLocker" && known.Any(tile => tile.Prefab == "StorageTile" &&
             (tile.HighK != bin.HighK || (tile.HighK != 0 && tile.LowK != bin.LowK))));
         return new(build, major, minor, stream.Length, sha, Convert.ToHexStringLower(SHA256.HashData(colony.ToByteArray())), dlc,
-            groups, targets, usable ? "distinct-producer-bounds-present" : "unavailable");
+            groups, targets, usable ? "distinct-producer-bounds-present" :
+                known.Any(t => t.Prefab == "StorageLocker" && t.HighK > 0) && targets.Any(t => t.Prefab == "StorageTile" && t.SavedId >= 0 && !t.HasStoredLimit)
+                    ? "saved-bin-and-unconfigured-tile" : "unavailable");
     }
 
     private static Dictionary<string, List<Member>> ReadSchemas(BinaryReader r, CancellationToken token)
@@ -141,7 +144,7 @@ internal static class SaveFixtureInspector
             }
             r.BaseStream.Position = next;
         }
-        return new(prefab, x, y, id, low, high);
+        return new(prefab, x, y, id, low, high, seen.Contains(Limit));
     }
 
     private static int Count(BinaryReader r, int max)

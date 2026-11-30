@@ -15,14 +15,16 @@ internal static class RetailSmokeRunner
 {
     internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string? runtimeSha, string companion,
         string companionSha, string results, bool shared, string? provision, string launch, int seconds, string? confirmedAttempt, TextWriter output,
-        TextWriter error, CancellationToken cancellation, string scenario = "smoke", StorageBinSelection? selection = null, ConstructionSelection? construction = null)
+        TextWriter error, CancellationToken cancellation, string scenario = "smoke", StorageBinSelection? selection = null, ConstructionSelection? construction = null,
+        SaveReloadSelection? persistence = null)
     {
         if (launch is not ("unattended" or "operator-started") || seconds <= 0 || seconds > uint.MaxValue / 1000)
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         bool ui = scenario == SideScreenEvidence.Scenario;
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario) ||
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario or SaveReloadEvidence.Scenario) ||
+            (scenario == SaveReloadEvidence.Scenario) != (persistence != null) ||
             (scenario == ConstructionDelivery.Scenario) != (construction != null) ||
             (scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or SideScreenEvidence.Scenario) != (selection != null) ||
             (scenario == StorageTileDelivery.Scenario) != (selection?.IsStorageTile == true) ||
@@ -34,6 +36,8 @@ internal static class RetailSmokeRunner
         JsonElement? planJson = plan == null ? null : JsonSerializer.SerializeToElement(plan, StorageBinDelivery.Wire);
         var build = construction?.Read(inputs, workspace);
         JsonElement? constructionPlan = build == null ? null : JsonSerializer.SerializeToElement(build.Value.Plan, StorageBinDelivery.Wire);
+        var saved = persistence?.Read(inputs, cancellation);
+        JsonElement? savePlan = saved == null ? null : JsonSerializer.SerializeToElement(saved, StorageBinDelivery.Wire);
         RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
         string logPath = launch == "operator-started"
@@ -52,6 +56,7 @@ internal static class RetailSmokeRunner
         lease.Reconcile(confirmedAttempt);
 
         await workspace.PrepareAsync(companionSha, cancellation).ConfigureAwait(false);
+        if (persistence != null) await workspace.StageSentinelAsync(persistence.SentinelPath, persistence.SentinelHash, cancellation);
         using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         watchdog.CancelAfter(TimeSpan.FromSeconds(seconds));
         var token = watchdog.Token;
@@ -63,6 +68,8 @@ internal static class RetailSmokeRunner
         JsonElement? constructionRow = null;
         JsonElement? uiRow = null, uiResults = null;
         JsonElement? logReview = null;
+        JsonElement? saveRow = null, disk = null, saveResults = null;
+        string expectedTerminal = workspace.FixtureCopy;
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
@@ -80,7 +87,7 @@ internal static class RetailSmokeRunner
             WindowsPlayerInventory.RequireClosed(self);
             var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources);
             launchPlan.CheckRunningClient(self.SessionId);
-            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario, planJson, constructionPlan);
+            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario, planJson, constructionPlan, savePlan);
             if (launch == "unattended")
             {
                 provider = "steam";
@@ -164,11 +171,27 @@ internal static class RetailSmokeRunner
                 deliveryControls = verdict = ConstructionDelivery.Evaluate(build.Value.Plan, identity.Value.GetProperty("constructionStartup"), constructionRow.Value,
                     ticks.Value.GetProperty("lastWorld").GetInt32(), ticks.Value.GetProperty("lastTime").GetDouble());
             }
+            if (verdict.Status == "passed" && saved != null)
+            {
+                phase = "native-save-and-reload";
+                await pipe.SendAsync(new { schemaVersion = 1, kind = "start-save-reload", attemptId = attempt, nonce, plan = savePlan }, token);
+                var response = await pipe.ReceiveAsync(attempt, nonce, "save-observed", token);
+                saveRow = response.GetProperty("observations").Clone();
+                await WritePrivateRecordAsync(workspace.PrivateDirectory, "save-reload.json", saveRow.Value, token);
+                expectedTerminal = SmokeEvidence.Text(saveRow.Value, "lastStage") switch {
+                    "source" => workspace.FixtureCopy, "sentinel" => Path.Combine(workspace.PrivateDirectory, "sentinel.sav"),
+                    "checkpoint" => Path.Combine(workspace.PrivateDirectory, "checkpoint.sav"), _ => throw new InvalidDataException("Unknown terminal save stage.") };
+                if (saveRow.Value.TryGetProperty("checkpointSha256", out _))
+                    disk = SaveReloadEvidence.Checkpoint(saved, Path.Combine(workspace.PrivateDirectory, "checkpoint.sav"), saveRow.Value, token);
+                var examined = SaveReloadEvidence.Evaluate(saved, saveRow.Value, disk, identity.Value.GetProperty("gameBuild").GetInt32());
+                saveResults = JsonSerializer.SerializeToElement(examined, StorageBinDelivery.Wire);
+                verdict = examined.Combined;
+            }
             phase = "shutdown";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "quit", attemptId = attempt, nonce }, token);
             var terminal = await pipe.ReceiveAsync(attempt, nonce, "quitting-fixture", token);
-            if (!SmokeEvidence.SamePath(SmokeEvidence.Text(terminal, "loadedPath"), workspace.FixtureCopy) ||
-                terminal.GetProperty("world").GetInt32() != ticks.Value.GetProperty("lastWorld").GetInt32())
+            if (!SmokeEvidence.SamePath(SmokeEvidence.Text(terminal, "loadedPath"), expectedTerminal) ||
+                terminal.GetProperty("world").GetInt32() != (saveRow?.GetProperty("terminalWorld").GetInt32() ?? ticks.Value.GetProperty("lastWorld").GetInt32()))
                 throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
             acknowledged = true;
             observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) ? cleanup.GetBoolean() : plan == null && !build.HasValue;
@@ -184,6 +207,14 @@ internal static class RetailSmokeRunner
                 throw new InvalidDataException("The indexed build provenance changed during this attempt.");
             var working = await new ContentHasher().HashFileAsync(workspace.FixtureCopy, token);
             workingCopyVerified = working.Sha256 == rechecked.Fixture.Sha256;
+            if (persistence != null && saved != null)
+            {
+                var hasher = new ContentHasher();
+                string originalOther = (await hasher.HashFileAsync(Path.GetFullPath(persistence.SentinelPath), token)).Sha256;
+                string stagedOther = (await hasher.HashFileAsync(Path.Combine(workspace.PrivateDirectory, "sentinel.sav"), token)).Sha256;
+                workingCopyVerified &= originalOther == saved.SentinelHash && stagedOther == saved.SentinelHash;
+                if (disk.HasValue) workingCopyVerified &= (await hasher.HashFileAsync(Path.Combine(workspace.PrivateDirectory, "checkpoint.sav"), token)).Sha256 == SmokeEvidence.Text(disk.Value, "sha256");
+            }
             var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, token);
             observedLogMarkers = log.HasTickPair;
             logReview = JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire);
@@ -244,6 +275,7 @@ internal static class RetailSmokeRunner
                 constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
                 sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
                 sessionLog = logReview,
+                savePlan, saveReload = saveRow, checkpoint = disk, saveResults,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");

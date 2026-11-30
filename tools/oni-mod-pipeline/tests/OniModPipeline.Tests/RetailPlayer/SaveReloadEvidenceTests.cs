@@ -1,0 +1,48 @@
+using System.Text.Json;
+using MaksymShostak.OniModPipeline.RetailPlayer;
+
+namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
+
+public sealed class SaveReloadEvidenceTests
+{
+    [Test]
+    [Arguments("complete", "passed", "passed", "passed")]
+    [Arguments("legacy-absent-tile", "passed", "passed", "passed")]
+    [Arguments("incorrect-first-load", "failed", "inconclusive", "inconclusive")]
+    [Arguments("wrong-checkpoint", "passed", "failed", "inconclusive")]
+    [Arguments("same-generation", "passed", "failed", "inconclusive")]
+    [Arguments("wrong-colony", "passed", "failed", "inconclusive")]
+    [Arguments("stale-bin", "passed", "failed", "inconclusive")]
+    [Arguments("parent-world", "passed", "failed", "inconclusive")]
+    [Arguments("no-tile-opportunity", "passed", "passed", "inconclusive")]
+    [Arguments("out-of-range", "passed", "passed", "failed")]
+    public async Task Evaluate_SeparatesProducerDataSerializedBytesAndSupplies(string test, string first, string roundTrip, string supplies)
+    {
+        string sha = new('a',64), colony = new('b',64), other = new('c',64), otherSha = new('d',64), outputSha = new('e',64);
+        var b = new SavedRole(10, 5, 6, true, 0, 303);
+        var t = test == "legacy-absent-tile" ? new SavedRole(20, 7, 8, false, null, null) : new SavedRole(20, 7, 8, true, 265, 300);
+        var p = new SaveReloadPlan("legacy", 679336, sha, colony, other, otherSha, b, [t], null, 30);
+        object Target(SavedRole role, bool tile, int lo, int hi, bool reload = false) => new { id = role.Id, prefab = tile ? "StorageTile" : "StorageLocker",
+            x = role.X, y = role.Y, world = tile ? 3 : 0, cell = tile ? 505 : 111, component = true,
+            moduleInterior = tile && !(reload && test == "parent-world"), craftId = tile ? 75 : -1,
+            lowK = reload && !tile && test == "stale-bin" ? 0 : lo, highK = hi };
+        var before = new { bin = Target(b,false, 0, test == "incorrect-first-load" ? 20 : 303), tile = Target(t,true,t.LowK ?? 0,t.HighK ?? 0),
+            colony, loadedHash = sha, generation = 1, frame = 10, nativeGame = 101 };
+        var written = new { bin = Target(b,false,245,315), tile = Target(t,true,283,323) };
+        var sentinel = new { colony = test == "wrong-colony" ? colony : other, loadedHash = otherSha, generation = 2, nativeGame = 102,
+            frame = 50, markedBinPresent = false, firstTime = 13, lastTime = 15, fromMenu = true };
+        var reloaded = new { bin = Target(b,false,245,315,true), tile = Target(t,true,283,323,true), colony, loadedHash = outputSha,
+            generation = test == "same-generation" ? 2 : 3, frame = 80, nativeGame = 103, firstTime = 19, lastTime = 21, fromMenu = true };
+        object Deposit(bool tile) => new { binId = tile ? 20 : 10, world = tile ? 3 : 0, cell = tile ? 505 : 111, element = "Ceramic",
+            persistedLowK = tile ? 283 : 245, effectiveHighK = tile ? 323 : 315, phase = "bounded", assignmentPhase = "bounded",
+            nativeTakeStore = true, worker = 14, chore = 85, item = 50, kg = 20, beforeKg = 100, afterKg = 120, kelvin = test == "out-of-range" ? 339 : 300,
+            choreStart = 25, time = 30 };
+        var facts = JsonSerializer.SerializeToElement(new { before, written, sentinel, reloaded, checkpointSha256 = outputSha,
+            supply = new { startTime = 23, endTime = 35, lost = false, transfers = test == "no-tile-opportunity" ? new[] { Deposit(false) } : [Deposit(false), Deposit(true)] } });
+        var disk = JsonSerializer.SerializeToElement(new { build = 764961, sha256 = test == "wrong-checkpoint" ? sha : outputSha, colonyIdentitySha256 = colony,
+            targets = new[] { new { savedId = 10, x = 5, y = 6, prefab = "StorageLocker", hasStoredLimit = true, lowK = 245, highK = 315 },
+                new { savedId = 20, x = 7, y = 8, prefab = "StorageTile", hasStoredLimit = true, lowK = 283, highK = 323 } } });
+        var observed = SaveReloadEvidence.Evaluate(p, facts, disk, 764961);
+        await Assert.That((observed.FirstLoad.Status, observed.RoundTrip.Status, observed.Deliveries.Status)).IsEqualTo((first, roundTrip, supplies));
+    }
+}

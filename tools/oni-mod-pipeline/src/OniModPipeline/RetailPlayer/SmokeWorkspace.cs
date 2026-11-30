@@ -51,6 +51,7 @@ internal sealed class SmokeWorkspace
             "smoke" => "shared-profile-smoke",
             ConstructionDelivery.Scenario => "shared-profile-construction",
             SideScreenEvidence.Scenario => "shared-profile-ui",
+            SaveReloadEvidence.Scenario => "shared-profile-save-reload",
             StorageTileDelivery.Scenario => "shared-profile-storage-tile",
             StorageBinFallback.Scenario => "shared-profile-storage-bin-fallback",
             _ => "shared-profile-storage-bin"
@@ -196,6 +197,14 @@ internal sealed class SmokeWorkspace
         CheckPath(destination);
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         Directory.Move(stage, destination);
+    }
+
+    internal async Task StageSentinelAsync(string source, string sha, CancellationToken token)
+    {
+        string dest = Path.Combine(PrivateDirectory, "sentinel.sav"); CheckPath(source); CheckPath(dest);
+        await CopyNewAsync(source, dest, token);
+        if (!string.Equals((await hasher.HashFileAsync(dest, token)).Sha256, sha, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Intervening colony changed during staging.");
     }
 
     private static async Task CopyNewAsync(string source, string destination, CancellationToken token)

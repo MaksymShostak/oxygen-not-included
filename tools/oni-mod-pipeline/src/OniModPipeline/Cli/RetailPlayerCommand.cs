@@ -48,6 +48,7 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFallback.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(ConstructionDelivery.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(SideScreenEvidence.Scenario));
+        command.Subcommands.Add(CreatePlayerCommand(SaveReloadEvidence.Scenario));
         command.Subcommands.Add(CreateConstructionComparison());
         command.Subcommands.Add(CreateInspectResultCommand());
         command.Subcommands.Add(CreateLogReview());
@@ -194,8 +195,10 @@ internal static class RetailPlayerCommand
         bool tile = scenario == StorageTileDelivery.Scenario;
         bool construction = scenario == ConstructionDelivery.Scenario;
         bool ui = scenario == SideScreenEvidence.Scenario;
+        bool save = scenario == SaveReloadEvidence.Scenario;
         bool trial = scenario == StorageBinDelivery.Scenario || fallback || tile;
-        var smoke = ui ? new Command("side-screen", "Exercise the live bin temperature editor, camera routing and post-clear delivery in one private colony.")
+        var smoke = save ? new Command("save-reload", "Compare producer-stored limits, write a private native checkpoint and reacquire both targets after visiting another colony.")
+            : ui ? new Command("side-screen", "Exercise the live bin temperature editor, camera routing and post-clear delivery in one private colony.")
             : construction ? new Command("construction", "Observe a Duplicant supplying a Ceramic Insulated Tile blueprint under one effective startup option.")
             : fallback ? new Command("storage-bin-fallback", "Place one temporary receiver and observe native sweep fallback and Copy Settings.")
             : tile ? new Command("storage-tile", "Observe cold delivery, hot refusal and reversal on one ordinary Storage Tile.")
@@ -208,7 +211,7 @@ internal static class RetailPlayerCommand
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
-        var shared = new Option<bool>(ui ? "--shared-profile-ui" : construction ? "--shared-profile-construction" : tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
+        var shared = new Option<bool>(save ? "--shared-profile-save-reload" : ui ? "--shared-profile-ui" : construction ? "--shared-profile-construction" : tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
             { Description = "Opt in to this specific case on the current player's profile." };
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
@@ -238,6 +241,13 @@ internal static class RetailPlayerCommand
         var arm = new Option<string>("--arm") { Required = true, Description = "Expected process startup option: enabled or disabled." };
         if (construction)
             foreach (Option option in new Option[] { basis, cell, seconds, comparison, arm }) smoke.Options.Add(option);
+        var fixtureKind = new Option<string>("--fixture-kind") { Required = true, Description = "legacy or current, checked against the producer build." };
+        var binId = new Option<int>("--bin-id") { Required = true, Description = "Serialized ID of the bin with known bounds." };
+        var tileId = new Option<int?>("--tile-id") { Description = "Optional producer-marked rocket tile; otherwise choose a verified interior tile from this save." };
+        var sentinel = new Option<string>("--intervening-save") { Required = true };
+        var sentinelHash = new Option<string>("--intervening-sha256") { Required = true };
+        var savedNotice = new Option<bool>("--acknowledge-saved-mod-notice") { Description = "Allow only the verified original informational OK for saved mod differences during this round trip." };
+        if (save) foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice }) smoke.Options.Add(option);
         smoke.SetAction(async (result, token) =>
         {
             if (!OperatingSystem.IsWindows())
@@ -254,10 +264,12 @@ internal static class RetailPlayerCommand
                 var build = construction ? new ConstructionSelection(result.GetValue(comparison)!, result.GetValue(arm) switch {
                     "enabled" => true, "disabled" => false, _ => throw new InvalidDataException("Choose the enabled or disabled startup arm.") },
                     result.GetValue(basis)!, result.GetValue(cell), result.GetValue(seconds)) : null;
+                var persistence = save ? new SaveReloadSelection(result.GetValue(fixtureKind)!, result.GetValue(binId), result.GetValue(tileId),
+                    result.GetValue(sentinel)!, result.GetValue(sentinelHash)!, result.GetValue(seconds), result.GetValue(savedNotice)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,
-                    result.InvocationConfiguration.Error, token, scenario, selection, build).ConfigureAwait(false);
+                    result.InvocationConfiguration.Error, token, scenario, selection, build, persistence).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsInputError(ex) || ex is InvalidOperationException or KeyNotFoundException)
             {

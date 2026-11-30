@@ -14,7 +14,7 @@ namespace OniPlayerTests
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
-        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, SideScreen, Quit }
+        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, SideScreen, SaveMenu, SaveNext, SaveSupply, Quit }
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
@@ -27,7 +27,7 @@ namespace OniPlayerTests
         private Process? host;
         private System.DateTime expiresUtc;
         private float nextHostCheck;
-        private readonly SmokeSamplingStart samplingStart = new SmokeSamplingStart();
+        private SmokeSamplingStart samplingStart = new SmokeSamplingStart();
         private FixtureLoadControls? loadControls;
         private Game? sampledGame;
         private JObject? binFixture;
@@ -39,6 +39,10 @@ namespace OniPlayerTests
         private double placementStart;
         private ConstructionFixture? construction;
         private SideScreenTrial? sideScreen;
+        private SaveReloadFixture? saveTrial;
+        private string saveStage = "source", nextSaveStage = "";
+        private JObject? transitionTicks;
+        private Game? departingGame;
         private JObject? constructionStartup;
         private JObject? finalBounded;
         private GameClock? sampledClock;
@@ -86,6 +90,44 @@ namespace OniPlayerTests
                 {
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
                     PrepareBinTrial();
+                }
+                else if (phase == Phase.SaveMenu)
+                {
+                    if (Game.Instance != null)
+                    {
+                        if (!ReferenceEquals(Game.Instance, departingGame) || (!string.IsNullOrEmpty(SaveLoader.GetActiveSaveFilePath()) && !IsActiveFixture()))
+                            throw new InvalidOperationException("The selected colony changed outside the authorized return to menu.");
+                    }
+                    else if (MainMenu.Instance != null && MainMenu.Instance.gameObject.activeInHierarchy)
+                    {
+                        saveTrial!.SawMenu(); saveStage = nextSaveStage;
+                        fixturePath = saveStage == "sentinel" ? saveTrial.Sentinel : saveTrial.Checkpoint;
+                        fixtureHash = saveStage == "sentinel" ? (string)permit.SavePlan!["sentinelHash"]! : saveTrial.CheckpointHash;
+                        samplingStart = new SmokeSamplingStart(); sampledGame = null; sampledClock = null; sampledScheduler = null;
+                        lastDecision = null; nextSamplingCheck = 0; firstTime = 0; readinessMessages = 0;
+                        phase = Phase.Menu; LoadFixture();
+                    }
+                }
+                else if (phase == Phase.SaveNext)
+                {
+                    VerifySampleSource();
+                    try
+                    {
+                        if (saveStage == "sentinel") { saveTrial!.ObserveSentinel(transitionTicks!); ReturnForSave("checkpoint"); }
+                        else
+                        {
+                            saveTrial!.ObserveReload(transitionTicks!);
+                            StorageDeliveryTrial.StartAfterReload(attempt, ProductAssembly(), saveTrial, (int)permit.SavePlan!["observationSeconds"]!,
+                                () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
+                            phase = Phase.SaveSupply;
+                        }
+                    }
+                    catch (Exception ex) { FinishSave(ex); }
+                }
+                else if (phase == Phase.SaveSupply && Time.realtimeSinceStartup >= nextSamplingCheck)
+                {
+                    nextSamplingCheck = Time.realtimeSinceStartup + 0.25f; VerifySampleSource();
+                    if (binTrial!.CanReport) { saveTrial!.Facts["supply"] = binTrial.Report(); FinishSave(null); }
                 }
                 else if (phase == Phase.SideScreen)
                 {
@@ -176,6 +218,20 @@ namespace OniPlayerTests
                 sentBinFixture = true;
                 pending = channel.ExchangeAsync(reply);
             }
+            else if (kind == "start-save-reload" && phase == Phase.Quit && permit.SavePlan != null && saveTrial == null &&
+                JToken.DeepEquals(message["plan"], permit.SavePlan))
+            {
+                VerifySampleSource(); saveTrial = new SaveReloadFixture(ProductAssembly(), permit.SavePlan, fixturePath);
+                try
+                {
+                    SaveReloadFixture.RequireOrdinaryPath(saveTrial.Sentinel);
+                    if (Hash(saveTrial.Sentinel) != (string?)permit.SavePlan["sentinelHash"]) throw new InvalidOperationException("The private intervening save changed.");
+                    saveTrial.Save();
+                    UnityEngine.Debug.Log("[ONI Player Tests] wrote native checkpoint " + attempt);
+                    ReturnForSave("sentinel");
+                }
+                catch (Exception ex) { FinishSave(ex); }
+            }
             else if (kind == "start-side-screen" && phase == Phase.Quit && permit.Scenario == "temperature-side-screen" && permit.StorageBinPlan != null &&
                 sideScreen == null && !binStarted && JToken.DeepEquals(message["plan"], permit.StorageBinPlan))
             {
@@ -239,6 +295,27 @@ namespace OniPlayerTests
                 Application.Quit();
             }
             else throw new InvalidDataException("Unexpected smoke protocol phase.");
+        }
+
+        private void ReturnForSave(string stage)
+        {
+            VerifySampleSource(); nextSaveStage = stage; departingGame = Game.Instance;
+            saveTrial!.EnterMenu(); phase = Phase.SaveMenu;
+        }
+
+        private void FinishSave(Exception? error)
+        {
+            VerifyActiveFixture(); binTrial?.Dispose();
+            var facts = saveTrial!.Facts;
+            facts["lastStage"] = saveStage; facts["terminalWorld"] = ClusterManager.Instance.activeWorldId;
+            if (error != null)
+            {
+                facts["issue"] = error is InvalidOperationException ? error.Message : "Native save stage unavailable: " + error.GetType().Name;
+                UnityEngine.Debug.LogWarning("[ONI Player Tests] save test " + error);
+            }
+            var reply = Envelope("save-observed"); reply["observations"] = facts;
+            UnityEngine.Debug.Log("[ONI Player Tests] observed save round trip " + attempt);
+            phase = Phase.Quit; pending = channel.ExchangeAsync(reply);
         }
 
         private void FinishSideScreen(Exception? error)
@@ -352,8 +429,12 @@ namespace OniPlayerTests
             var companion = mods.Single(m => m.staticID == "MaksymShostak.OniPlayerTests" && m.IsLocal && m.IsEnabledForActiveDlc());
             loadControls = FixtureLoadControls.Install(attempt, companion.label, () =>
                 enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
-                (phase == Phase.Scene || phase == Phase.Sampling) && Game.Instance != null && IsActiveFixture());
-            UnityEngine.Debug.Log("[ONI Player Tests] loading " + attempt);
+                (phase == Phase.Scene || phase == Phase.Sampling) && Game.Instance != null && IsActiveFixture(),
+                (bool?)permit.SavePlan?["allowSavedModNotice"] == true &&
+                ((saveStage == "source" && fixtureHash == (string?)permit.SavePlan?["sourceHash"]) ||
+                 (saveStage == "sentinel" && fixtureHash == (string?)permit.SavePlan?["sentinelHash"]) ||
+                 (saveStage == "checkpoint" && saveTrial != null && fixtureHash == saveTrial.CheckpointHash)));
+            UnityEngine.Debug.Log("[ONI Player Tests] " + (saveStage == "source" ? "loading " : "entering " + saveStage + " ") + attempt);
             // This retail overload accepts the named copy directly, without enumerating the player's colonies.
             LoadScreen.DoLoad(fixturePath);
         }
@@ -450,8 +531,16 @@ namespace OniPlayerTests
                 phase = Phase.Quit;
                 loadControls?.Dispose();
                 if (loadControls?.Detached != true) throw new InvalidOperationException("The QA load observers did not detach.");
-                UnityEngine.Debug.Log("[ONI Player Tests] observed ticks " + attempt);
-                pending = channel.ExchangeAsync(observed);
+                if (saveStage == "source")
+                {
+                    UnityEngine.Debug.Log("[ONI Player Tests] observed ticks " + attempt);
+                    pending = channel.ExchangeAsync(observed);
+                }
+                else
+                {
+                    UnityEngine.Debug.Log("[ONI Player Tests] observed " + saveStage + " ticks " + attempt);
+                    transitionTicks = observed; phase = Phase.SaveNext;
+                }
             }
             catch (Exception ex) { Fail(ex); }
         }

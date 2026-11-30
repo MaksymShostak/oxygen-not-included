@@ -24,10 +24,11 @@ internal static class SmokeResultReader
         string? status = SmokeEvidence.Text(record, "status");
         bool construction = scenario == ConstructionDelivery.Scenario;
         bool ui = scenario == SideScreenEvidence.Scenario;
-        string sharedScope = ui ? "shared-profile-ui" : construction ? "shared-profile-construction" : scenario == "smoke" ? "shared-profile-smoke" : scenario == StorageTileDelivery.Scenario ? "shared-profile-storage-tile" : scenario == StorageBinFallback.Scenario ?
+        bool save = scenario == SaveReloadEvidence.Scenario;
+        string sharedScope = save ? "shared-profile-save-reload" : ui ? "shared-profile-ui" : construction ? "shared-profile-construction" : scenario == "smoke" ? "shared-profile-smoke" : scenario == StorageTileDelivery.Scenario ? "shared-profile-storage-tile" : scenario == StorageBinFallback.Scenario ?
             "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
         bool trial = scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario;
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario) ||
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario or SaveReloadEvidence.Scenario) ||
             record.GetProperty("schemaVersion").GetInt32() != 1 || SmokeEvidence.Text(record, "scenario") != scenario ||
             SmokeEvidence.Text(record, "attemptId") != attemptDirectory.Name ||
             !Guid.TryParseExact(SmokeEvidence.Text(record, "runId"), "N", out _) ||
@@ -44,12 +45,25 @@ internal static class SmokeResultReader
             record.TryGetProperty("construction", out var buildRow) && buildRow.ValueKind == JsonValueKind.Object;
         bool completeUi = ui && SmokeEvidence.Text(record, "phase") == "complete" &&
             record.TryGetProperty("sideScreen", out var uiRow) && uiRow.ValueKind == JsonValueKind.Object;
-        if (status == "passed" || (scenario == StorageBinFixtureEvidence.Scenario && status == "unavailable") || completeTrial || completeConstruction || completeUi)
+        bool completeSave = save && SmokeEvidence.Text(record, "phase") == "complete" && record.TryGetProperty("saveReload", out var saveRow) && saveRow.ValueKind == JsonValueKind.Object;
+        if (status == "passed" || (scenario == StorageBinFixtureEvidence.Scenario && status == "unavailable") || completeTrial || completeConstruction || completeUi || completeSave)
         {
             string? runtime = SmokeEvidence.Text(record, "expectedGameSha256");
             string? reference = SmokeEvidence.Text(record, "candidateBuildReferenceSha256");
             string? selection = SmokeEvidence.Text(record, "runtimeSelection"), provider = SmokeEvidence.Text(record, "launchProvider");
             SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
+            if (save)
+            {
+                if (!completeSave) throw new InvalidDataException("The save qualification lacks a reconciled native observation.");
+                var plan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing producer save roles.");
+                if (!string.Equals(plan.SourceHash, fixture, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The planned save differs from the selected input.");
+                var observed = SaveReloadEvidence.Evaluate(plan, record.GetProperty("saveReload"), record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32());
+                var terminal = StorageBinDelivery.Reconcile(observed.Combined, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
+                    record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
+                if (!JsonElement.DeepEquals(record.GetProperty("saveResults"), JsonSerializer.SerializeToElement(observed, StorageBinDelivery.Wire)) ||
+                    terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
+                    throw new InvalidDataException("The save/reload verdict disagrees with producer, checkpoint or live native evidence.");
+            }
             if (ui)
             {
                 if (!completeUi || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
@@ -115,7 +129,7 @@ internal static class SmokeResultReader
                 record.GetProperty("processStartedUtc").GetDateTimeOffset() < record.GetProperty("armedUtc").GetDateTimeOffset() ||
                 record.GetProperty("watchdogSeconds").GetInt32() <= 0 || record.GetProperty("elapsedSeconds").GetDouble() < 0)
                 throw new InvalidDataException("The recorded pass does not identify a consistent candidate, runtime, process and launch mode.");
-            if (SmokeEvidence.Text(record, "phase") != "complete" || (!completeTrial && !completeConstruction && !completeUi && !record.GetProperty("observedLogMarkers").GetBoolean()) ||
+            if (SmokeEvidence.Text(record, "phase") != "complete" || (!completeTrial && !completeConstruction && !completeUi && !completeSave && !record.GetProperty("observedLogMarkers").GetBoolean()) ||
                 !record.GetProperty("terminalAcknowledged").GetBoolean() || record.GetProperty("operatorRecoveryRequired").GetBoolean() ||
                 record.GetProperty("processId").GetInt32() <= 0 || record.GetProperty("gameBuild").GetInt32() < 764025 ||
                 !IsHash(runtime) || SmokeEvidence.Text(record, "observedGameSha256") != runtime ||

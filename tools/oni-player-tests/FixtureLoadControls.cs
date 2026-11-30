@@ -30,6 +30,7 @@ namespace OniPlayerTests
         private readonly Func<bool> ownsFixture;
         private readonly KMod.Label companion;
         private readonly string attempt;
+        private readonly bool allowSavedModNotice;
         private readonly LoadPauseOwnership pauses = new LoadPauseOwnership();
         private SpeedControlScreen? speedOwner;
         private Notice? opening;
@@ -39,18 +40,19 @@ namespace OniPlayerTests
         private int pauseMessages;
         internal bool Detached { get; private set; }
 
-        private FixtureLoadControls(string id, KMod.Label label, Func<bool> owns)
+        private FixtureLoadControls(string id, KMod.Label label, Func<bool> owns, bool allowSavedModNotice)
         {
             attempt = id;
             companion = label;
             ownsFixture = owns;
+            this.allowSavedModNotice = allowSavedModNotice;
             harmony = new Harmony("MaksymShostak.OniPlayerTests.load." + id);
         }
 
-        internal static FixtureLoadControls Install(string attempt, KMod.Label companion, Func<bool> ownsFixture)
+        internal static FixtureLoadControls Install(string attempt, KMod.Label companion, Func<bool> ownsFixture, bool allowSavedModNotice = false)
         {
             if (active != null) throw new InvalidOperationException("A fixture observer is already active.");
-            var controls = new FixtureLoadControls(attempt, companion, ownsFixture);
+            var controls = new FixtureLoadControls(attempt, companion, ownsFixture, allowSavedModNotice);
             active = controls;
             try
             {
@@ -91,6 +93,7 @@ namespace OniPlayerTests
             internal readonly ConfirmDialogScreen[] Previous;
             internal ConfirmDialogScreen? Dialog;
             internal bool Ambiguous;
+            internal bool SavedDifferences;
             internal Notice(Game game, string title, string body, ConfirmDialogScreen[] previous)
             { Game = game; Title = title; Body = body; Previous = previous; }
         }
@@ -105,14 +108,17 @@ namespace OniPlayerTests
                 if (self.opening != null) { self.StopObserving(new InvalidOperationException("Nested mod notification.")); return; }
                 if (!self.ownsFixture() || __instance != Global.Instance.modManager ||
                     title != (string)STRINGS.UI.FRONTEND.MOD_DIALOGS.SAVE_GAME_MODS_DIFFER.TITLE ||
-                    message_format != (string)STRINGS.UI.FRONTEND.MOD_DIALOGS.SAVE_GAME_MODS_DIFFER.MESSAGE ||
-                    !FixtureNoticePolicy.IsOnlyNewCompanion(__instance.events, self.companion)) return;
+                    message_format != (string)STRINGS.UI.FRONTEND.MOD_DIALOGS.SAVE_GAME_MODS_DIFFER.MESSAGE) return;
+                bool own = FixtureNoticePolicy.IsOnlyNewCompanion(__instance.events, self.companion);
+                bool saved = !own && self.allowSavedModNotice && NativePatchCallers.DirectCaller(Notify) == GameSpawn &&
+                    FixtureNoticePolicy.IsSavedModAdvisory(__instance.events);
+                if (!own && !saved) return;
                 var stack = Stack;
                 if (stack == null) return;
                 var rendered = (string)FormatEvents.Invoke(null, new object[] { new List<KMod.Event>(__instance.events) });
-                __state = new Notice(Game.Instance, title, string.Format(message_format, rendered), stack.OfType<ConfirmDialogScreen>().ToArray());
+                __state = new Notice(Game.Instance, title, string.Format(message_format, rendered), stack.OfType<ConfirmDialogScreen>().ToArray()) { SavedDifferences = saved };
                 self.opening = __state;
-                UnityEngine.Debug.Log("[ONI Player Tests] observed companion-only mod difference " + self.attempt);
+                UnityEngine.Debug.Log("[ONI Player Tests] observed " + (saved ? "saved-mod notice " : "companion-only mod difference ") + self.attempt);
             }
             catch (Exception ex) { self.StopObserving(ex); }
         }
@@ -161,6 +167,13 @@ namespace OniPlayerTests
         {
             var d = n.Dialog;
             if (d == null || d.GetType() != typeof(ConfirmDialogScreen) || !d.deactivateOnConfirmAction || d.onDeactivateCB != null) return false;
+            if (n.SavedDifferences)
+            {
+                var ok = typeof(ConfirmDialogScreen).GetField("confirmButton", Fields)?.GetValue(d) as GameObject;
+                var cancel = typeof(ConfirmDialogScreen).GetField("cancelButton", Fields)?.GetValue(d) as GameObject;
+                var extra = typeof(ConfirmDialogScreen).GetField("configurableButton", Fields)?.GetValue(d) as GameObject;
+                if (ok == null || !ok.activeInHierarchy || (cancel != null && cancel.activeInHierarchy) || (extra != null && extra.activeInHierarchy)) return false;
+            }
             // A mod can replace callbacks or text even on the original instance. Recheck immediately before OK.
             foreach (string name in new[] { "confirmAction", "cancelAction", "configurableAction" })
             {
@@ -179,7 +192,7 @@ namespace OniPlayerTests
             pending = null;
             acknowledged = true;
             n.Dialog.OnSelect_OK();
-            UnityEngine.Debug.Log("[ONI Player Tests] acknowledged companion-only mod difference " + attempt);
+            UnityEngine.Debug.Log("[ONI Player Tests] acknowledged " + (n.SavedDifferences ? "saved-mod notice " : "companion-only mod difference ") + attempt);
         }
 
         // Track only the pause actually added or released by this same native modal instance.
@@ -278,6 +291,9 @@ namespace OniPlayerTests
 
     internal static class FixtureNoticePolicy
     {
+        internal static bool IsSavedModAdvisory(List<KMod.Event> events) => events.Count > 0 && events.Count <= 128 &&
+            events.All(e => !string.IsNullOrWhiteSpace(e.mod.id) && (e.event_type == KMod.EventType.ExpectedActive || e.event_type == KMod.EventType.ExpectedInactive));
+
         internal static bool IsOnlyNewCompanion(List<KMod.Event> events, KMod.Label expected)
         {
             if (events.Count != 1 || expected.distribution_platform != KMod.Label.DistributionPlatform.Local ||

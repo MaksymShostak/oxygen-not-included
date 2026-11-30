@@ -43,6 +43,7 @@ internal static partial class SessionLogReview
                 StorageBinFixtureEvidence.Scenario => ("observed ticks ", "observed storage inventory "),
                 ConstructionDelivery.Scenario => ("observing construction ", "observed construction "),
                 SideScreenEvidence.Scenario => ("observed ticks ", "observed side screen "),
+                SaveReloadEvidence.Scenario => ("wrote native checkpoint ", "observed save round trip "),
                 StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario => ("bounded storage-bin trial ", "observed BinRelaxed "),
                 _ => throw new InvalidDataException("Unknown gameplay log scenario.")
             };
@@ -50,6 +51,7 @@ internal static partial class SessionLogReview
             {
                 lines++;
                 if (line.Length > 65536) return Missing("A log line exceeded the bounded diagnostic reader.");
+                if (line.StartsWith(Prefix, StringComparison.Ordinal) && AttemptToken().Matches(line).Any(m => m.Value != attempt)) mixed = true;
                 if (line.StartsWith("Initialize engine version:", StringComparison.Ordinal)) engines++;
                 if (line.Contains("Delivery Temperature Limit [DTL-SUPPORT-REPORTER-INITIALIZED]", StringComparison.Ordinal)) Mark(ref init);
                 if (line.Contains("Delivery Temperature Limit [DTL-PREFAB-CONFIGURATION-COMPLETE]", StringComparison.Ordinal)) Mark(ref prefab);
@@ -65,6 +67,10 @@ internal static partial class SessionLogReview
                 { fatal = true; Note(lines, "product-disabled"); }
                 else if (line.Contains("[FATAL]", StringComparison.OrdinalIgnoreCase) || line.Contains("Crash!!!", StringComparison.Ordinal))
                 { fatal = true; Note(lines, "fatal-player-diagnostic"); }
+                else if (line.StartsWith(Prefix, StringComparison.Ordinal) &&
+                    (CompanionFailure().IsMatch(line) || line.Contains("ownership was not confirmed", StringComparison.Ordinal) ||
+                     line.Contains("presentation did not match", StringComparison.Ordinal)))
+                { fatal = true; Note(lines, "companion-diagnostic"); }
                 else if (ExceptionText().IsMatch(line) || line.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase) ||
                     ((line.Contains("Harmony", StringComparison.OrdinalIgnoreCase) || line.Contains("Delivery Temperature Limit [DTL-", StringComparison.Ordinal)) &&
                      line.Contains("[WARNING]", StringComparison.OrdinalIgnoreCase)))
@@ -77,7 +83,10 @@ internal static partial class SessionLogReview
                 { fatal = true; Note(lines, "product-or-companion-stack"); }
             }
             mixed |= engines != 1;
-            bool sequence = !mixed && init > 0 && prefab > init && load > prefab && ticks > load && activity >= load && complete >= ticks && complete >= activity && quit > complete;
+            bool scenarioOrder = scenario == "smoke" ? activity > load && complete == ticks && complete > activity :
+                scenario is StorageBinFixtureEvidence.Scenario or SideScreenEvidence.Scenario ? activity == ticks && complete > activity :
+                activity > ticks && complete > activity;
+            bool sequence = !mixed && init > 0 && prefab > init && load > prefab && ticks > load && scenarioOrder && quit > complete;
             bool attributableFault = fatal && !mixed && init > 0 && load > init && ticks > load;
             string state = attributableFault ? "failed" : sequence && diagnosticCount == 0 ? "passed" : "inconclusive";
             string reason = attributableFault ? "The log contains a product, companion or fatal player diagnostic." : !sequence ?
@@ -107,4 +116,8 @@ internal static partial class SessionLogReview
 
     [GeneratedRegex(@"\b(?:[A-Za-z_][\w.]{0,100}Exception|Exception)(?::|\s+in\b)", RegexOptions.CultureInvariant)]
     private static partial Regex ExceptionText();
+    [GeneratedRegex(@"(?<![A-Fa-f0-9])[a-f0-9]{32}(?![A-Fa-f0-9])", RegexOptions.CultureInvariant)]
+    private static partial Regex AttemptToken();
+    [GeneratedRegex(@"\b(?:[A-Za-z_][\w.]{0,100}Exception|unavailable|cleanup:)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex CompanionFailure();
 }
