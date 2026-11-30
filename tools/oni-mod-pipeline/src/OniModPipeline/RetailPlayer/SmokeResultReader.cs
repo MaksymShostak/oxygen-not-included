@@ -1,0 +1,48 @@
+using System.Text.Json;
+using MaksymShostak.OniModPipeline.ModInstallation;
+
+namespace MaksymShostak.OniModPipeline.RetailPlayer;
+
+/// <summary>Read back one external smoke record under its candidate and attempt identities.</summary>
+internal static class SmokeResultReader
+{
+    internal static JsonElement Read(string path, string candidate, string fixture, string launch, string scope)
+    {
+        path = Path.GetFullPath(path);
+        SmokeWorkspace.CheckPath(path);
+        var attemptDirectory = Directory.GetParent(path);
+        if (Path.GetFileName(path) != "result.json" || attemptDirectory?.Parent == null ||
+            !Guid.TryParseExact(attemptDirectory.Name, "N", out _) ||
+            !IsHash(candidate) || !IsHash(fixture) ||
+            !string.Equals(attemptDirectory.Parent.Name, candidate, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Select result.json under the expected candidate digest and attempt directory.");
+        var record = ModInstaller.ReadJsonFile<JsonElement>(path);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (record.ValueKind != JsonValueKind.Object || record.EnumerateObject().Any(p => !names.Add(p.Name)))
+            throw new InvalidDataException("The smoke record must be an object with unique fields.");
+        string? status = SmokeEvidence.Text(record, "status");
+        if (record.GetProperty("schemaVersion").GetInt32() != 1 || SmokeEvidence.Text(record, "scenario") != "smoke" ||
+            SmokeEvidence.Text(record, "attemptId") != attemptDirectory.Name ||
+            !Guid.TryParseExact(SmokeEvidence.Text(record, "runId"), "N", out _) ||
+            !string.Equals(SmokeEvidence.Text(record, "candidateDigest"), candidate, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(SmokeEvidence.Text(record, "fixtureSha256"), fixture, StringComparison.OrdinalIgnoreCase) ||
+            launch is not ("unattended" or "operator-started") || scope is not ("shared-profile-smoke" or "isolated") ||
+            SmokeEvidence.Text(record, "launchMode") != launch || SmokeEvidence.Text(record, "profileScope") != scope ||
+            SmokeEvidence.Text(record, "playerMode") != "windowed" || string.IsNullOrWhiteSpace(SmokeEvidence.Text(record, "reason")) ||
+            status is not ("passed" or "failed" or "inconclusive" or "cancelled" or "unavailable"))
+            throw new InvalidDataException("The external smoke record has an unsupported schema, scope, identity or outcome.");
+        if (status == "passed")
+        {
+            string? runtime = SmokeEvidence.Text(record, "expectedGameSha256");
+            if (SmokeEvidence.Text(record, "phase") != "complete" || !record.GetProperty("observedLogMarkers").GetBoolean() ||
+                record.GetProperty("processId").GetInt32() <= 0 || record.GetProperty("gameBuild").GetInt32() < 764025 ||
+                !IsHash(runtime) || SmokeEvidence.Text(record, "observedGameSha256") != runtime ||
+                !IsHash(SmokeEvidence.Text(record, "expectedCompanionSha256")) ||
+                !IsHash(SmokeEvidence.Text(record, "expectedProductSha256")) || !SmokeEvidence.AdvancedInSameWorld(record))
+                throw new InvalidDataException("The recorded pass lacks reconciled runtime identity, simulation progress or log evidence.");
+        }
+        return record;
+    }
+
+    private static bool IsHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+}

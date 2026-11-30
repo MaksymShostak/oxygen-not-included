@@ -39,7 +39,35 @@ internal static class RetailPlayerCommand
         });
         command.Subcommands.Add(inspect);
         command.Subcommands.Add(CreateSmokeCommand());
+        command.Subcommands.Add(CreateInspectResultCommand());
         return command;
+    }
+
+    private static Command CreateInspectResultCommand()
+    {
+        var inspect = new Command("inspect-result", "Read back a specific external smoke record and its recorded outcome.");
+        var file = new Option<string>("--result") { Required = true, Description = "Exact external result.json path." };
+        var candidate = new Option<string>("--candidate-digest") { Required = true };
+        var fixture = new Option<string>("--fixture-sha256") { Required = true };
+        var launch = new Option<string>("--launch-mode") { Required = true };
+        var scope = new Option<string>("--profile-scope") { Required = true, Description = "isolated or shared-profile-smoke." };
+        foreach (Option option in new Option[] { file, candidate, fixture, launch, scope }) inspect.Options.Add(option);
+        inspect.SetAction(result =>
+        {
+            try
+            {
+                var record = SmokeResultReader.Read(result.GetValue(file)!, result.GetValue(candidate)!,
+                    result.GetValue(fixture)!, result.GetValue(launch)!, result.GetValue(scope)!);
+                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(record));
+                return SmokeEvidence.Text(record, "status") == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                result.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
+        return inspect;
     }
 
     private static Command CreateSmokeCommand()

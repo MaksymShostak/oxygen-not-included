@@ -88,6 +88,15 @@ The report records the launch mode separately from the profile used.
 
 The runner prints the path to `<results>/<candidate-digest>/<attempt-id>/result.json`.
 Check the source candidate, fixture and companion identities, the observed process and build, the launch and profile modes, both simulation times and the two log markers.
+Use the expected fixture and scope to read back the recorded outcome on a machine without the game.
+
+```powershell
+oni-mod-pipeline test-in-game inspect-result --result $resultFile --candidate-digest $releaseDigest --fixture-sha256 $saveDigest --launch-mode unattended --profile-scope shared-profile-smoke
+```
+
+An invalid record produces an input error.
+A valid nonpassing attempt prints its recorded status and returns exit code 4.
+This check verifies the record's consistency and cannot attest observations on another person's behalf.
 Each retry creates a fresh attempt and working copy.
 An interrupted attempt can retain partial evidence.
 A success requires the selected loader graph, increasing simulation time in the same world, normal player exit, a verified original save and a reconciled candidate.

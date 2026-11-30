@@ -55,7 +55,7 @@ internal sealed class SmokePipe : IDisposable
         if (length <= 0 || length > MaximumFrameBytes) throw new InvalidDataException("Invalid QA frame length.");
         var bytes = new byte[length];
         await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-        using var json = JsonDocument.Parse(bytes);
+        using var json = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var frame = json.RootElement;
         if (!SmokeEvidence.IsExpectedFrame(frame, attempt, nonce, kind))
             throw new InvalidDataException("Wrong version, attempt, nonce or phase in QA reply.");

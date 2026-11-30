@@ -17,13 +17,19 @@ internal static class SmokeEvidence
     {
         if (!SamePath(Text(frame, "loadedPath"), fixture) || Text(frame, "fixtureSha256") != sha256)
             return new("failed", "The loaded colony did not match the verified working copy.");
-        double first = frame.GetProperty("firstTime").GetDouble(), last = frame.GetProperty("lastTime").GetDouble();
-        int world = frame.GetProperty("firstWorld").GetInt32(), firstFrame = frame.GetProperty("firstFrame").GetInt32();
-        if (!double.IsFinite(first) || !double.IsFinite(last) || first < 0 || last <= first ||
-            world < 0 || world != frame.GetProperty("lastWorld").GetInt32() ||
+        int firstFrame = frame.GetProperty("firstFrame").GetInt32();
+        if (!AdvancedInSameWorld(frame) ||
             firstFrame < 0 || frame.GetProperty("lastFrame").GetInt32() < firstFrame)
             return new("inconclusive", "The samples do not establish advancing simulation in the same world.");
         return new("passed", "Two native simulation ticks advanced in the selected colony.");
+    }
+
+    internal static bool AdvancedInSameWorld(JsonElement record)
+    {
+        double first = record.GetProperty("firstTime").GetDouble(), last = record.GetProperty("lastTime").GetDouble();
+        int world = record.GetProperty("firstWorld").GetInt32();
+        return double.IsFinite(first) && double.IsFinite(last) && first >= 0 && last > first &&
+            world >= 0 && record.GetProperty("lastWorld").GetInt32() == world;
     }
 
     internal static string? Text(JsonElement item, string key) =>
