@@ -7,6 +7,7 @@ using MaksymShostak.OniModPipeline.ReleaseCandidates;
 using MaksymShostak.OniModPipeline.WorkshopContent;
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 using YamlDotNet.Serialization;
 
 namespace MaksymShostak.OniModPipeline.ModInstallation;
@@ -709,14 +710,26 @@ internal sealed class ModInstaller : IModInstaller
     internal static async Task<CandidateInstallSource> ReadCandidateSourceAsync(
         string candidateDirectory,
         ContentHasher contentHasher,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool requireIndexedProvenance = false)
     {
         var layout = CandidateLayout.FromCandidateDirectory(candidateDirectory);
         EnsureRegularDirectory(layout.CandidateDirectory, "release candidate");
         EnsureRegularDirectory(layout.ReleaseEvidenceDirectory, "release evidence");
         var manifest = ReadJsonFile<ReleaseContentManifest>(
             layout.ReleaseContentManifestPath);
-        var provenance = ReadJsonFile<BuildProvenance>(layout.BuildProvenancePath);
+        EvidenceIndexEntry? indexed = null;
+        if (requireIndexedProvenance)
+        {
+            var report = ReadJsonFile<ReleaseReadinessReport>(layout.ReleaseReadinessReportPath);
+            string relative = Path.GetRelativePath(layout.CandidateDirectory, layout.BuildProvenancePath).Replace('\\', '/');
+            var entries = report.EvidenceIndex?.Where(e => e.Path == relative).ToArray();
+            if (report.SchemaVersion != 1 || report.StaticId != layout.StaticId || report.Version != layout.Version ||
+                report.ContentDigest != manifest.ContentDigest || entries is not { Length: 1 })
+                throw new InvalidDataException("The prepared evidence index does not identify this candidate's provenance.");
+            indexed = entries[0];
+        }
+        var provenance = ReadJsonFile<BuildProvenance>(layout.BuildProvenancePath, indexed);
         if (manifest.SchemaVersion != 1 || provenance.SchemaVersion != 1)
         {
             throw new InvalidDataException(
@@ -765,7 +778,7 @@ internal sealed class ModInstaller : IModInstaller
             layout,
             provenance,
             actualManifest.ContentDigest,
-            runtimeFiles);
+            runtimeFiles, indexed?.Sha256);
     }
 
     private static IReadOnlyList<(
@@ -1228,7 +1241,7 @@ internal sealed class ModInstaller : IModInstaller
             : [DiagnosticCatalog.DuplicateInstalledMod(staticId, duplicates)];
     }
 
-    internal static T ReadJsonFile<T>(string path)
+    internal static T ReadJsonFile<T>(string path, EvidenceIndexEntry? expected = null)
     {
         var resolved = Path.GetFullPath(path);
         EnsureRegularFile(resolved, "JSON evidence");
@@ -1241,9 +1254,11 @@ internal sealed class ModInstaller : IModInstaller
 
         try
         {
-            return JsonSerializer.Deserialize<T>(
-                File.ReadAllBytes(resolved),
-                JsonOptions) ??
+            byte[] bytes = File.ReadAllBytes(resolved);
+            if (expected != null && (bytes.LongLength != expected.ByteLength ||
+                Convert.ToHexStringLower(SHA256.HashData(bytes)) != expected.Sha256))
+                throw new InvalidDataException("Build provenance bytes differ from the prepared evidence index.");
+            return JsonSerializer.Deserialize<T>(bytes, JsonOptions) ??
                 throw new InvalidDataException(
                     $"JSON evidence '{resolved}' deserialized to null.");
         }
@@ -1487,7 +1502,8 @@ internal sealed class ModInstaller : IModInstaller
         CandidateLayout Layout,
         BuildProvenance Provenance,
         string ContentDigest,
-        IReadOnlyList<RuntimeFileIdentity> RuntimeFiles);
+        IReadOnlyList<RuntimeFileIdentity> RuntimeFiles,
+        string? PreparedProvenanceSha256 = null);
 
     private sealed record CandidateReceiptRequest(string Path, string Version);
 

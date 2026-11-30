@@ -14,6 +14,24 @@ public sealed class RetailPlayerInputTests
     private const string FixtureHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
     [Test]
+    public async Task InspectInputs_RefusesLinkedFixtureAncestorsBeforeOpeningTheCandidate()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(directory.GetPath("private"));
+        var link = await TestDirectoryLink.CreateAsync(directory.Path, "linked", "private");
+        try
+        {
+            var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(),
+                ["test-in-game", "inspect-inputs", "--candidate", directory.GetPath("absent-candidate"),
+                 "--candidate-digest", FixtureHash, "--fixture", Path.Combine(link, "never-opened.sav"), "--fixture-sha256", FixtureHash]);
+            await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.InvalidInput);
+            await Assert.That(result.StandardError).Contains("Linked paths");
+            await Assert.That(Directory.GetFileSystemEntries(directory.GetPath("private"))).IsEmpty();
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    [Test]
     public async Task InspectInputs_RejectsLinkedEvidenceEvenWhenItContainsTheOriginalBytes()
     {
         await using var candidate = await CandidateFixture.CreateAwaitingAsync();
@@ -41,6 +59,7 @@ public sealed class RetailPlayerInputTests
     [Arguments("wrong-fixture")]
     [Arguments("wrong-candidate")]
     [Arguments("changed-listing")]
+    [Arguments("changed-provenance")]
     public async Task InspectInputs_BindsBothInputsWithoutInstallingOrRunning(string trial)
     {
         await using var candidate = await CandidateFixture.CreateAwaitingAsync();
@@ -51,6 +70,8 @@ public sealed class RetailPlayerInputTests
         var digest = provenance.ReleaseContentDigest;
         if (trial == "changed-listing")
             await File.AppendAllTextAsync(candidate.Layout.DescriptionPath, "changed");
+        if (trial == "changed-provenance")
+            await candidate.WriteJsonAsync(candidate.Layout.BuildProvenancePath, provenance with { GameReferences = [] });
         var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(),
             ["test-in-game", "inspect-inputs", "--candidate", candidate.Root,
              "--candidate-digest", trial == "wrong-candidate" ? new string('0', 64) : digest,
@@ -74,6 +95,7 @@ public sealed class RetailPlayerInputTests
             {
                 "wrong-fixture" => "Fixture SHA-256",
                 "wrong-candidate" => "Candidate digest",
+                "changed-provenance" => "provenance",
                 _ => "release-content-manifest.json"
             };
             await Assert.That(result.StandardError).Contains(reason);

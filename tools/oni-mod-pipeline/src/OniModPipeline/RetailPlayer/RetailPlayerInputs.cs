@@ -16,8 +16,10 @@ internal sealed record RetailPlayerInputs(ModInstaller.CandidateInstallSource Ca
             throw new InvalidDataException("The QA fixture must be an explicitly selected .sav file.");
 
         var hasher = new ContentHasher();
+        SmokeWorkspace.CheckPath(candidatePath);
+        SmokeWorkspace.CheckPath(fixturePath);
         var candidate = await ModInstaller.ReadCandidateSourceAsync(
-            candidatePath, hasher, cancellationToken).ConfigureAwait(false);
+            candidatePath, hasher, cancellationToken, requireIndexedProvenance: true).ConfigureAwait(false);
         if (!string.Equals(candidate.ContentDigest, expectedCandidateDigest, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Candidate digest differs from the expected release-content digest.");
 
