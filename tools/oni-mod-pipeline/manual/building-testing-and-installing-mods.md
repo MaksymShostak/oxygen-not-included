@@ -97,6 +97,8 @@ The probe fails the second registration in a batch of fixture methods and inspec
 Keep the emitted runtime, assembly digests and ownership observations with the build evidence.
 An in-game FastTrack compatibility claim additionally requires the paired U60 runs described in the [compatibility plan](../../../docs/plans/2026-11-25-oni-u60-mod-compatibility.md#accepted-fasttrack-release-policy).
 
+To observe a named colony loading and advancing in the licensed game, use the separate [retail player smoke test](testing-in-the-retail-player.md).
+
 ## Install the exact development build
 
 Pass both the mod profile and the exact build result printed by `build`:

@@ -999,10 +999,11 @@ internal sealed class ModInstaller : IModInstaller
         EnsureRegularDirectory(layout.TargetRoot, "ONI mod target root");
     }
 
-    private async Task<Diagnostic?> VerifyInstalledTreeAsync(
+    /// <summary>Reconcile all runtime bytes and, for managed installations, their ownership marker.</summary>
+    internal async Task<Diagnostic?> VerifyInstalledTreeAsync(
         string root,
         IReadOnlyList<RuntimeFileIdentity> runtimeFiles,
-        OwnershipMarker expectedMarker,
+        OwnershipMarker? expectedMarker,
         CancellationToken cancellationToken)
     {
         try
@@ -1012,16 +1013,15 @@ internal sealed class ModInstaller : IModInstaller
             var markerPath = Path.Combine(root, OwnershipMarkerFileName);
             var expectedPaths = runtimeFiles
                 .Select(file => ResolveRuntimePath(root, file.RelativePath))
-                .Append(markerPath)
                 .ToHashSet(HostPathComparer);
+            if (expectedMarker is not null) expectedPaths.Add(markerPath);
             if (!expectedPaths.SetEquals(actualFiles))
             {
                 throw new InvalidDataException(
                     "Installed inventory contains missing or undeclared files.");
             }
 
-            var marker = ReadJsonFile<OwnershipMarker>(markerPath);
-            if (marker != expectedMarker)
+            if (expectedMarker is not null && ReadJsonFile<OwnershipMarker>(markerPath) != expectedMarker)
             {
                 throw new InvalidDataException(
                     "Installed ownership marker does not match the intended pipeline identity.");
@@ -1228,7 +1228,7 @@ internal sealed class ModInstaller : IModInstaller
             : [DiagnosticCatalog.DuplicateInstalledMod(staticId, duplicates)];
     }
 
-    private static T ReadJsonFile<T>(string path)
+    internal static T ReadJsonFile<T>(string path)
     {
         var resolved = Path.GetFullPath(path);
         EnsureRegularFile(resolved, "JSON evidence");

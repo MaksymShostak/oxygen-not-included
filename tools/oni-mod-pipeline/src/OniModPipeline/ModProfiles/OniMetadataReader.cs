@@ -11,11 +11,17 @@ internal sealed class OniMetadataReader
     internal OperationResult<OniMetadata> Read(ModProfile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        return Read(profile.ModRoot, profile.ModYamlPath, profile.ModInfoYamlPath);
+    }
 
+    /// <summary>Read the same contained ONI metadata pair for a packaged mod without a source profile.</summary>
+    internal OperationResult<OniMetadata> Read(string root, string modYaml, string modInfoYaml)
+    {
         try
         {
-            string path = ResolveMetadataPath(profile.ModRoot, profile.ModInfoYamlPath);
-            return new(ReadMetadata(profile, path, ReadMapping(path)), [], PipelineExitCode.Success);
+            string path = ResolveMetadataPath(root, modInfoYaml);
+            var info = ReadMapping(path);
+            return new(ReadMetadata(ResolveMetadataPath(root, modYaml), path, info), [], PipelineExitCode.Success);
         }
         catch (MetadataReadException exception)
         {
@@ -26,9 +32,8 @@ internal sealed class OniMetadataReader
         }
     }
 
-    private static OniMetadata ReadMetadata(ModProfile profile, string path, YamlMappingNode info)
+    private static OniMetadata ReadMetadata(string modPath, string path, YamlMappingNode info)
     {
-        string modPath = ResolveMetadataPath(profile.ModRoot, profile.ModYamlPath);
         var mod = ReadMapping(modPath);
         return new OniMetadata(
             ReadRequiredScalar(mod, "staticID", modPath),
@@ -53,7 +58,7 @@ internal sealed class OniMetadataReader
             var utf8 = new UTF8Encoding(bom, true);
             string text = utf8.GetString(original.AsSpan(bom ? Encoding.UTF8.Preamble.Length : 0));
             var mapping = ReadMapping(path, text);
-            var metadata = ReadMetadata(profile, path, mapping);
+            var metadata = ReadMetadata(ResolveMetadataPath(profile.ModRoot, profile.ModYamlPath), path, mapping);
             var diagnostics = new List<Diagnostic>();
             ModProfileValidator.ValidateMetadata(metadata, diagnostics);
             if (diagnostics.Count > 0) return new(null, diagnostics, PipelineExitCode.InvalidInput);

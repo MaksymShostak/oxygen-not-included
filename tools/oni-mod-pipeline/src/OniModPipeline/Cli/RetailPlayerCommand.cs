@@ -38,7 +38,45 @@ internal static class RetailPlayerCommand
             }
         });
         command.Subcommands.Add(inspect);
+        command.Subcommands.Add(CreateSmokeCommand());
         return command;
+    }
+
+    private static Command CreateSmokeCommand()
+    {
+        var smoke = new Command("smoke", "Load one QA copy in the windowed retail player and observe advancing simulation.");
+        var inputs = new InputOptions(smoke);
+        var game = new Option<string>("--game-directory") { Required = true, Description = "Licensed Windows ONI installation." };
+        var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
+        var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
+        var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
+        var shared = new Option<bool>("--shared-profile-smoke") { Description = "Use the current player's profile for the windowed smoke only." };
+        var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
+        var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
+        var timeout = new Option<int>("--timeout-seconds") { Required = true, Description = "Wall-clock watchdog for this trial." };
+        foreach (Option option in new Option[] { game, companion, companionSha, results, shared, isolated, mode, timeout }) smoke.Options.Add(option);
+        smoke.SetAction(async (result, token) =>
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                result.InvocationConfiguration.Error.WriteLine("The retail smoke requires Windows.");
+                return (int)PipelineExitCode.EnvironmentUnavailable;
+            }
+            try
+            {
+                var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
+                return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(companion)!,
+                    result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
+                    result.GetValue(mode)!, result.GetValue(timeout), result.InvocationConfiguration.Output,
+                    result.InvocationConfiguration.Error, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is InvalidOperationException or KeyNotFoundException)
+            {
+                result.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
+        return smoke;
     }
 
     private static bool IsInputError(Exception error) => error is IOException or InvalidDataException

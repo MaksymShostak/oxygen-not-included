@@ -1,0 +1,94 @@
+# Test the mod in the retail player
+
+The windowed smoke test loads a working copy of one named colony and observes two native simulation ticks.
+It is suitable for a newly started disposable QA colony.
+A midgame economy, a rocket and a prepared delivery errand are unnecessary for this check.
+The separate Storage Bin scenario in the implementation plan needs a reachable Duplicant, a bin and two stacks of the same material at different temperatures.
+A smoke result establishes loading and simulation progress only.
+[Gameplay qualification plan](../../../docs/plans/2026-11-30-oni-retail-player-automation.md) · [Release acceptance procedure](preparing-releases.md#perform-every-human-acceptance-check)
+
+## Select inputs and build the QA companion
+
+Obtain the candidate directory and release-content digest from the release preparation you intend to test.
+Obtain the disposable save's SHA-256 from its producer and retain that original separately.
+The following read-only command checks both hashes and the complete candidate inventory, including its listing files.
+
+```powershell
+oni-mod-pipeline test-in-game inspect-inputs --candidate $candidate --candidate-digest $releaseDigest --fixture $qaSave --fixture-sha256 $saveDigest
+```
+
+From the repository root, set `$game` to the licensed Windows game directory and `$bundle` to a fresh external directory for this build.
+Build the companion against the same installed assemblies as the candidate.
+The bundle's three deployment files belong to the separate Local mod `MaksymShostak.OniPlayerTests`.
+
+```powershell
+$project = 'tools/oni-player-tests/OniPlayerTests.csproj'
+$managed = Join-Path $game 'OxygenNotIncluded_Data/Managed'
+dotnet restore $project --locked-mode
+dotnet build $project --configuration Release --no-restore "-p:OniManagedAssemblyDirectory=$managed" --output $bundle
+Copy-Item -LiteralPath 'tools/oni-player-tests/mod.yaml','tools/oni-player-tests/mod_info.yaml' -Destination $bundle
+$qaDigest = (Get-FileHash -LiteralPath (Join-Path $bundle 'OniPlayerTests.dll') -Algorithm SHA256).Hash
+```
+
+Retain the digest from this trusted build when transporting the bundle.
+Provision both product and companion as Local mods enabled for the fixture's active DLC.
+The runner can stage missing mod directories in a disposable profile.
+In a shared profile it verifies the existing managed product installation.
+For first-time discovery, place the three companion files under a new `mods/Local/OniPlayerTests` directory, then enable the companion and exact Local product through ONI's Mods screen.
+Disable any competing Delivery Temperature Limit implementation and leave Fast Track disabled for the standalone test.
+Close ONI before arming the runner.
+The QA companion stays idle when there is no local runner waiting at startup.
+
+## Run the smoke
+
+Supply the two independently recorded input digests, the QA build digest and an external directory for results.
+Choose a wall-clock deadline appropriate to the host.
+The example allows five minutes for startup, loading and shutdown.
+
+```powershell
+$smoke = @(
+    'test-in-game', 'smoke',
+    '--candidate', $candidate, '--candidate-digest', $releaseDigest,
+    '--fixture', $qaSave, '--fixture-sha256', $saveDigest,
+    '--game-directory', $game, '--companion-directory', $bundle,
+    '--companion-sha256', $qaDigest, '--results-directory', $results,
+    '--timeout-seconds', '300'
+)
+oni-mod-pipeline @smoke --isolated-profile $provisioningRecord
+```
+
+For an isolated attempt, the operator supplies a private UTF-8 JSON provisioning record for a licensed disposable Windows account or VM.
+Set `schemaVersion` to `1`, `qaAccountSid` to the disposable account's SID, and `normalPlayerSid` to the ordinary player's distinct SID.
+Set `userProfile` and `documents` to the absolute Windows known-folder paths for that QA account.
+Set `steamCloudDisabledForOni` to `true` after disabling Steam Cloud for ONI in that environment.
+The host checks the active identity and folders before launching.
+The companion also reports the effective roots and Steam Cloud state before the host authorizes loading.
+
+The maintainer separately approved a shared-profile smoke for the current account.
+This run can change ONI's normal preferences, mod status and player log.
+It reads the managed Local product, loads a run-owned copy of the named QA save and records `shared-profile-smoke` in its result.
+Run it with explicit consent for the account being used.
+
+```powershell
+oni-mod-pipeline @smoke --shared-profile-smoke
+```
+
+If Steam needs a person to open the game, finish the first attempt and close the player before retrying.
+Add `--launch-mode operator-started` to the applicable command and open the windowed retail player when the runner announces readiness.
+Fixture selection and observation remain automatic.
+The report records the launch mode separately from the profile used.
+
+## Read the result
+
+The runner prints the path to `<results>/<candidate-digest>/<attempt-id>/result.json`.
+Check the source candidate, fixture and companion identities, the observed process and build, the launch and profile modes, both simulation times and the two log markers.
+Each retry creates a fresh attempt and working copy.
+An interrupted attempt can retain partial evidence.
+A success requires the selected loader graph, increasing simulation time in the same world, normal player exit, a verified original save and a reconciled candidate.
+
+The per-attempt save, private observations and any redirected Unity log are under `%LOCALAPPDATA%/MaksymShostak/OniPlayerTests/attempts/<attempt-id>`.
+The operator owns those files and may remove the specific attempt after verification and diagnosis.
+A failure before staging can return an input or environment error before an attempt result exists.
+If the runner reports a surviving game process, end that QA session before retrying.
+Review the external result before sharing it.
+The candidate's formal installation receipt and human acceptance record belong to the release pipeline.
