@@ -58,7 +58,8 @@ The maintainer subsequently approved one ordinary Storage Tile delivery trial in
 The trial may place one tile if needed, select Ceramic through the tile's normal material control, adjust its temperature limits and mark the fixture piles for sweep.
 Record the actual tile and world.
 The separate human release check explicitly covers a rocket-interior tile.
-Construction, save/reload, UI, support reporting and headless qualification retain their original requirements.
+The maintainer subsequently approved two shared-profile construction arms in separate fresh Blueprints copies, as specified under SLICE-004.
+Save/reload, UI, support reporting and headless qualification retain their original requirements.
 [Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
 
 ### Storage Bin results on retail build 764961
@@ -323,6 +324,13 @@ All 647 pipeline tests passed on that reader revision.
 ### SLICE-004. Compare construction delivery across two real starts
 
 **REQ-004 · DEC-002, DEC-004, DEC-005.**
+For the approved Blueprints comparison, place one 400 kg Ceramic Insulated Tile blueprint at the measured empty cell 137496 in each private copy.
+Prepare 100 kg each from the unreserved cold and middle ceramic piles.
+The unreserved 1,000 kg hot pile retains its original mass.
+Use the existing default bounds of 223 K inclusive and 318 K exclusive in both processes.
+The disabled arm uses the original absent options file.
+For the enabled start the maintainer approved a temporary version 1 Kelvin options file with only `UnderConstructionLimit` set to true.
+Restore the original absence after ONI exits, removing only the authorized file with its expected bytes and the newly created directory if empty.
 Start two separate player processes from equivalent copies of the same fixture with construction temperature limits on and off.
 Capture effective startup settings from the loaded mod.
 Place the blueprint through the ordinary build flow, allow a Duplicant to supply it and observe the material and mass reaching the site.
@@ -333,6 +341,17 @@ With it off, prove the previously rejected material reaches the equivalent site.
 Control for filters, construction priority, reachability, available duplicant and material tag.
 A settings edit still pending restart leaves the comparison inconclusive.
 Keep both process results under one comparison identity with distinct run IDs.
+
+Comparison `b55eadab0d224242a3f343f229904c2b` passed on retail build 764961 with candidate `2026.11.30`.
+Both windowed processes loaded the same QA companion from `bc3bb23` and the same three Duplicants in separate private Blueprints copies.
+The enabled arm, `64977f1cef994877a21ba241b0804772`, observed 45 simulation seconds.
+Duplicants delivered 100 kg at 300.12 K and 100 kg at 253.44 K. The product changed the native decision for the 336.64 K pile from eligible to ineligible at that same blueprint.
+The disabled arm, `b2cc686fd7144e0aa67b1e613a4d37d8`, recorded a 200 kg delivery from the designated hot pile at 336.60 K and a second 200 kg deposit whose original pile could not be identified.
+The first evaluator marked that arm inconclusive.
+Version 2 verified the hot delivery independently and counted the second deposit only toward the 400 kg site demand.
+It reproduced the original arm verdicts before evaluating the pair.
+Both processes exited normally, gameplay observers detached, the original save digest matched, and the temporary options path returned to its original absent state.
+All 669 pipeline tests passed at `b6d6421`.
 [Construction settings](../../mods/delivery-temperature-limit-supercooled/Source/DeliveryTemperatureLimitOptions.cs) · [Blueprint and material owner](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/ConstructionMaterialTemperatureLimit.cs) · [Restart contract](../../mods/delivery-temperature-limit-supercooled/Source/Options/OptionsEditSession.cs)
 
 ### SLICE-005. Round-trip saved settings and reject stale colony state

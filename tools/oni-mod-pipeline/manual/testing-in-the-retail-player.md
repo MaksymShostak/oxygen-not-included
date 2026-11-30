@@ -161,6 +161,34 @@ The result records the tile's identity, cell, world and effective material in bo
 Use `--scenario storage-tile-temperature-filter` and the trial's profile scope for readback.
 The release profile separately calls for a human check aboard a rocket.
 
+### Compare construction with the option on and off
+
+Use an inventory with exactly three loose 1,000 kg ceramic sources and a measured empty one-cell site on a reachable floor.
+Two sources must be in the default construction interval of 223 K inclusive and 318 K exclusive, and the third must be hotter.
+Each arm prepares 100 kg from each in-range pile in its own working copy and places one 400 kg Ceramic Insulated Tile blueprint.
+This leaves real demand for the hot control.
+ONI chooses the errands.
+The observer correlates the Duplicant, source stack or split, and store mass increase at that construction site.
+
+```powershell
+$comparison = [Guid]::NewGuid().ToString('N')
+$common = @('--candidate', $candidate, '--candidate-digest', $releaseDigest, '--fixture', $qaSave, '--fixture-sha256', $saveDigest,
+    '--game-directory', $game, '--companion-directory', $bundle, '--companion-sha256', $qaDigest, '--results-directory', $results,
+    '--inventory-result', $inventoryResult, '--site-cell', $siteCell, '--comparison-id', $comparison, '--phase-seconds', '45', '--timeout-seconds', '300')
+oni-mod-pipeline test-in-game construction @common --isolated-profile $provisioningRecord --arm disabled
+# With ONI closed, provision the enabled option in the QA profile before the second start.
+oni-mod-pipeline test-in-game construction @common --isolated-profile $provisioningRecord --arm enabled
+oni-mod-pipeline test-in-game compare-construction --enabled-result $enabledResult --disabled-result $disabledResult --candidate-digest $releaseDigest --fixture-sha256 $saveDigest --launch-mode unattended --profile-scope isolated
+```
+
+The runner reads the loaded startup snapshot and the saved settings and leaves option changes to the operator.
+For explicitly authorized private copies on a shared account, use `--shared-profile-construction` and read back with `--profile-scope shared-profile-construction`.
+Use the same runtime selection and bundle for both arms.
+The comparison replays both external records, including process reconciliation, before checking their shared fixture and loadout.
+Changes to result reporting can be checked against those records without starting another player.
+The comparison output shows the original arm verdict and the current assessment for each process.
+A physical deposit with unknown pile origin can count toward the native recipe mass, while a positive control requires a deposit from the designated source.
+
 ### Inspect the smoke record
 
 The runner prints the path to `<results>/<candidate-digest>/<attempt-id>/result.json`.
