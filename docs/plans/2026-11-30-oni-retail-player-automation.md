@@ -61,7 +61,9 @@ The separate human release check explicitly covers a rocket-interior tile.
 The maintainer subsequently approved two shared-profile construction arms in separate fresh Blueprints copies, as specified under SLICE-004.
 The maintainer also authorized combined live editing, keyboard routing and subsequent Ceramic supply on the original standard bin in a fresh private Blueprints copy.
 The maintainer authorized native saving on this account using private copies of `Proto 321.sav` and Blueprints and the verified one-button saved-mod advisory.
-Support reporting and headless qualification retain their original profile requirements unless separately approved.
+The maintainer also approved an in-game support dialog using synthetic log streams and a captured browser handoff on this account.
+For post-reload delivery in a fresh private Proto copy, the maintainer approved assigning one reachable Duplicant to a grounded capsule, ordinary boarding, selecting existing material on the bin and rocket tile, and freeing capacity or marking loose material as needed.
+Batch qualification retains the disposable-profile prerequisite.
 [Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
 
 ### Storage Bin results on retail build 764961
@@ -388,6 +390,28 @@ The selected bin had no accepted material tags, and the full rocket tile had no 
 The successful legacy retry confirmed private history protection through process quit and its captured log passed independent review.
 The normal Proto summary retained the hash measured after the initial native write.
 
+Attempt `6945653a6fed4269a1ee36cfff5e9d6f` selected a second, empty Storage Tile in the same grounded rocket.
+The native save recorded and restored its 283–323 K range before the trial prepared either target.
+The private copy had no Duplicant in interior world 9 and the capsule crew list was empty.
+Duplicant 6971698 boarded from world 0 and delivered 1,000 kg of Glass at 309.16 K to tile 8214294.
+The ground bin received two 1,000 kg Regolith deposits with no recorded worker or chore.
+Its Duplicant control remained inconclusive.
+The original save contains two Auto-Sweepers near the bin.
+Attempt `f154507947284190a73eab067aa69eff` detected one with native reach to the destination and excluded five accessible material tags.
+Two Duplicants then supplied 100, 400 and 1,500 kg of Sandstone at 296.41, 307.13 and 256.00 K to the bin within the restored 245–315 K range.
+The assigned worker entered the rocket using an individual movement order.
+The tile received 1,000 kg of Glass in range, but this attempt did not identify its worker.
+Each target had an independently attributed delivery across the two runs.
+
+Attempt `2de6f18d96f74e9387b6e1af32104338` traced both targets in the same post-reload session on 1 December 2026.
+Duplicant 6971698 entered the grounded rocket before the tile requested Glass.
+ONI assigned chore 30362 to Duplicant 7135399 in world 0 and the same worker deposited 1,000 kg of Glass at 309.15 K into tile 8214294 in world 9.
+Two Duplicants delivered 2,000 kg of Sandstone to bin 8641761 at temperatures between 255.97 and 307.13 K.
+The bin's restored range was `[245, 315) K` and the tile's was `[283, 323) K`.
+The original evaluator recorded an inconclusive result because the assigned boarder and scheduled tile hauler differed.
+Version 2 replayed that record, passed both game-scheduled delivery controls and kept the two worker identities visible in the separate assessment.
+The original save, private checkpoint, terminal session identity and private history protection all reconciled.
+
 Maintain the project's current-build fixture recipe and a description of the maintainer-supplied historical colony.
 Record each fixture's producer game and mod versions, input digest, DLCs, world-local cells, building roles, starting limits and expected reachable material.
 For the current fixture, record the colony seed, generation settings and the steps from a new game to the first native checkpoint.
@@ -449,9 +473,31 @@ From the first boot, correlate the actual player's log interval with the run ID,
 Detect log rotation, missing intervals, exceptions, disabled gameplay and missing heartbeats.
 A previously healthy session, a silent startup or a truncated excerpt cannot prove a clean session.
 Tie every interval to its own process.
-Preserve the relationship between the main windowed session and the separate construction restart.
-Run the bin, Storage Tile, enabled-construction, editing and save/load scenarios in one windowed player process for the declared log-review sequence, then collect the matching disabled-construction process separately.
+Link the two separate construction processes through their shared comparison identity.
+On 1 December 2026 the maintainer chose a measured report over the separate windowed processes for the bin, tile, both construction starts, editing and save/reload.
+Bind each result to its own attempt, PID and start time, and require matching fixture, QA companion and comparison identity for the construction pair.
+Retain each log's hash, ordered marker lines and runtime diagnostics.
+Identify whether the host captured its digest at shutdown or first inspected it later.
+The report leaves stability across all five cases in a single process unverified.
+The save case separately checks three successive colony sessions within one process.
+The 1 December report reviewed 12 distinct windowed processes for the release candidate and included every required role.
+Six process logs had a matching digest captured at exit and all their markers.
+The earlier bin, fallback, tile, two construction and side-screen logs contained their gameplay markers but lacked the terminal marker and an exit-time digest.
+No relevant diagnostic was detected in the 12 files.
+The overall log verdict is inconclusive.
+The local report SHA-256 is `43e1f3395e2ba2dee897a2e82a1fe16a8dceda25ccbcfd628e3718cccc03c8b2`.
 When enforcement or its UI disables itself, retain the actual `DTL-GAMEPLAY-DISABLED` or `DTL-UI-DISABLED` event and observe the warning count and restart behavior.
+
+The maintainer approved the synthetic support test in a fresh private Blueprints copy on the shared Windows account.
+Attempt `e79b2a7ccc274cd3a0815a28ce669807` stopped before the first click because the control had no visible pointer target yet.
+After waiting for a native raycast to reach the actual widget, attempt `44b0546ee4724dadb5cb47518cab6413` passed all five cases on build 764961.
+Default creation produced a 13,604-byte private report with zero product log opens and zero browser callbacks.
+The opted-in case redacted the synthetic path and captured exactly one 1,160-character issue URL inside the game.
+The missing stream supplied zero bytes.
+The shortened stream supplied 6,291,456 of 6,422,528 synthetic bytes.
+The blocked writer showed the failure status with zero issue requests or callbacks.
+The normal support-report directory and product options file were absent before and after the run.
+The complete process log passed independent review.
 
 Open the real Options dialog in the isolated player.
 With the default log choice, activate local report creation and observe zero product log-opener calls and zero browser callbacks.
@@ -479,6 +525,9 @@ The game host and controller must agree on the terminal identity before a pass i
 Verify repeated or interrupted invocations cannot overwrite a completed result, an installation receipt, or files owned by the player.
 Reuse the existing listing renderer, exact-candidate row and verifier to check encoding, canonical CRLF, blank lines, BBCode structure, preview and link to the candidate digest.
 The authenticated Notepad-to-Uploader paste, displayed line structure, cancellation and recorded app versions remain with the operator.
+The offline listing check for candidate `26e619e0f002f5d248c3b0a2e80c6de6568ec2ab61ef02334d4a59c59ca374c9` measured 7,199 description bytes with 41 blank lines, 1,068 change-note bytes with four blank lines, and a 427,586-byte PNG preview.
+Both text files used BOM-free UTF-8 and canonical CRLF.
+The named passing `ExactReleaseCandidate` row was verified in the separately retained TRX with SHA-256 `e5ed007b53b241d87dd1d6369f7ddeb6ccd38a89af64edbfab8bbadb88237504`.
 Rehearse with all updates disabled under the existing manual contract.
 An external gameplay report never populates `acceptance-test-results.json`, grants `ready-for-upload` or records a publication.
 [Listing renderer tests](../../tools/oni-mod-pipeline/tests/OniModPipeline.Tests/WorkshopListing/ListingTextRendererTests.cs) · [Interactive recorder](../../tools/oni-mod-pipeline/src/OniModPipeline/ReleaseCandidates/AcceptanceRecorder.cs) · [Uploader rehearsal](../../tools/oni-mod-pipeline/manual/preparing-releases.md#verify-the-windows-uploader-text-representation)
@@ -486,6 +535,11 @@ An external gameplay report never populates `acceptance-test-results.json`, gran
 ### SLICE-009. Determine the headless and compatibility coverage actually available
 
 **REQ-011 · DEC-002, DEC-006.**
+The runner now accepts an isolated batch experiment for smoke or ordinary Storage Bin delivery with `--windowed-baseline`.
+It verifies the independent process, actual game switches, graphics backend, full log, two measured mod packages, DLC and scenario controls.
+The available shared-profile runs establish windowed behavior.
+A live batch or no-graphics result still requires the disposable licensed account.
+
 After a passing windowed fixture, try the same approved simulation case on the same build, mod and DLC set in a separate isolated batch-mode run.
 Check bootstrap, scene readiness, advancing ticks, positive deliveries, logs and graceful shutdown.
 If testing `-nographics`, qualify log capture in that mode explicitly.
@@ -532,6 +586,12 @@ The source fixtures, real Local install and immutable candidate remain independe
 Use the established development commands for their original purposes, including `npm run test:pipeline`, `python -m unittest discover -s tests -p "test_*.py"` and `oni-mod-pipeline test --mod mods/delivery-temperature-limit-supercooled`.
 Add controller tests around process/clock/OS handoffs, companion behavior tests around native boundary events and a separate licensed-host smoke run.
 A passing host unit suite or a fabricated JSON fixture cannot replace the real-player result.
+At implementation revision `4de120a`, all 777 pipeline tests passed.
+The Python suite ran 112 tests with three skips.
+That revision reproduced both the 12-process log report and the version 2 post-reload assessment from the retained native observations.
+The compiled companion passed its startup, saved-mod notice, permit, pipe, support-handoff and save-history probes on Windows.
+An independent static reviewer verified the private ownership checks and the worker-world readback.
+
 At final handoff independently inspect the frozen implementation and evidence, including a known wrong transfer, wrong candidate, bad fixture and a positive control.
 Assess filesystem containment, launching authority, log privacy and accidental distribution with the applicable native security reviewer once authorized.
 Retain actual scope, results and platform gaps.
@@ -547,6 +607,7 @@ Rollback consists of ending owned runs and disabling/removing the companion in t
 Preserve prior reports with their schema/version and scope.
 This design requires no game save migration or backfill.
 
-The new companion project and its ONI metadata, any project/lock/CI wiring and any profile or policy amendments are future configuration proposals.
+The maintainer approved the QA companion project, its empty dependency lock and its two ONI metadata files.
+Further project, lockfile, CI, profile or policy changes require their own configuration proposal.
 Obtain the repository's required approval for the exact file and setting, effect and smallest edit before changing them.
 No persistent User or Machine environment change or global player setting is part of this plan.

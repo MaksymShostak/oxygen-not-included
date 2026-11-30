@@ -96,6 +96,21 @@ The report records the launch mode separately from the profile used.
 
 ## Read the result
 
+### Recreate the current-build ceramic fixture
+
+1. On the disposable profile, start a sandbox colony on retail build 764961 with Spaced Out and the DLC2 through DLC5 content enabled.
+   Choose the sandstone cluster `expansion1::clusters/VanillaSandstoneCluster`, seed `1462017780`, and three starting Duplicants.
+2. In the starting world, make a reachable floor with room for a standard Storage Bin and an adjacent tile or blueprint.
+   The supplied checkpoint uses cell 137495 for the bin and 137496 for the empty building cell.
+   Use disabled temperature limits, leave the bin empty and keep unrelated storage outside the route.
+3. In the sandbox place three separate 1,000 kg piles of Ceramic, roughly 253 K, 300 K and 337 K, with walkable access from the bin.
+   The supplied cold, middle and hot cells are 137487, 137491 and 137489 respectively.
+   Pause and write a new disposable save before a Duplicant removes any material.
+4. Calculate the new save's SHA-256, keep that original outside the attempt tree and run the fixture inventory on a private copy.
+   Take the target and pile IDs, actual temperatures, available mass and proposed placement cell from that inventory.
+   Use the new digest and roles for the recreated colony.
+   The published observations in the plan belong to the supplied checkpoint.
+
 ### Inspect a Storage Bin fixture
 
 Use `test-in-game inspect-bin-fixture` with the same explicit candidate, save, game, companion and results arguments.
@@ -247,6 +262,9 @@ For a prepared post-reload delivery control, add `--prepare-rocket-supply --tile
 Choose an existing grounded capsule and a tile with loose in-range material in its world.
 After the actual reload, the companion assigns a single reachable Duplicant, requests ordinary boarding and enables an existing material on each target.
 The result records the connected worlds, crew member, entry time and selected materials alongside the native delivery evidence.
+ONI chooses the worker for each delivery.
+Save evaluation version 2 checks the scheduled worker at the destination and reports whether the crew member who boarded also supplied the tile.
+Use `inspect-result --scenario save-load-temperature-limits --reassess` to reproduce the original verdict and apply this assessment to a retained result.
 The optional `--acknowledge-saved-mod-notice` applies only to original non-actionable saved-mod differences captured from the verified private load.
 
 ### Recheck listing and log evidence offline
@@ -256,7 +274,8 @@ This verifies the actual UTF-8/CRLF listing and BBCode, blank lines, preview and
 An authenticated Uploader paste-and-cancel remains an operator check.
 
 Use `test-in-game review-log-set --candidate-digest $releaseDigest --result @resultFiles --log @logFiles` for the maintained multi-process review.
-Supply the private logs in the same order as their result files. Include the bin, tile, both construction starts, side screen and save/reload.
+Supply the private logs in the same order as their result files.
+Include the bin, tile, both construction starts, side screen and save/reload.
 The output identifies distinct processes and reports marker lines, digest, diagnostics, missing roles and whether the log was captured at exit.
 A historical process without its terminal log evidence can still contribute its measured file facts.
 The result describes each process independently.
