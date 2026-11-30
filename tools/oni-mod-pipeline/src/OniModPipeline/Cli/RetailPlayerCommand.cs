@@ -103,6 +103,8 @@ internal static class RetailPlayerCommand
         var high = new Option<int>("--below-kelvin") { Required = true };
         var seconds = new Option<int>("--phase-seconds") { Required = true, Description = "Maximum simulation seconds per trial phase." };
         var ceramic = new Option<bool>("--enable-ceramic-in-copy") { Description = "Allow adding only Ceramic to the selected bin's ordinary material filter in the working copy." };
+        var intermediate = new Option<bool>("--sweep-intermediate-pile") { Description = "Mark a measured third ceramic pile for the original bin, with the copied bin as the incompatible first destination." };
+        if (fallback) smoke.Options.Add(intermediate);
         if (trial)
             foreach (Option option in new Option[] { basis, cell, low, high, seconds, ceramic }) smoke.Options.Add(option);
         smoke.SetAction(async (result, token) =>
@@ -116,7 +118,7 @@ internal static class RetailPlayerCommand
             {
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
                 var selection = trial ? new StorageBinSelection(result.GetValue(basis)!, result.GetValue(cell), result.GetValue(low),
-                    result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback) : null;
+                    result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback, fallback && result.GetValue(intermediate)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

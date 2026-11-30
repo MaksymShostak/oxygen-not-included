@@ -33,29 +33,44 @@ internal static class StorageBinFallback
         int receiver = copy.GetProperty("receiverId").GetInt32(), sourceLow = copy.GetProperty("sourceAfterLow").GetInt32();
         int sourceHigh = copy.GetProperty("sourceAfterHigh").GetInt32();
         double start = bounded.GetProperty("startTime").GetDouble(), end = Math.Min(start + p.PhaseSeconds, bounded.GetProperty("endTime").GetDouble());
+        var copied = p with { BinId = receiver, Cell = copy.GetProperty("receiverCell").GetInt32() };
+        var original = p with { LowK = sourceLow, HighK = sourceHigh };
+        var first = p.UsesIntermediate ? copied : original;
+        var target = p.UsesIntermediate ? original : copied;
+        int pile = p.UsesIntermediate ? p.FallbackSourceId : p.ColdId;
+        var deposits = bounded.GetProperty(p.UsesIntermediate ? "fallbackTransfers" : "transfers");
+        bool missingTransfer = false;
+        foreach (var deposit in deposits.EnumerateArray())
+        {
+            if (!StorageBinDelivery.IsPhysicalDeposit(target, deposit, "bounded", start, end, start) ||
+                SmokeEvidence.Text(deposit, "assignmentPhase") != "bounded") missingTransfer = true;
+            else if (!StorageBinDelivery.Allows(target, deposit.GetProperty("kelvin").GetDouble()))
+                return new("failed", "A Duplicant supplied ceramic outside the fallback bin's active range.");
+        }
+        if (missingTransfer) return new("inconclusive", "A fallback-bin transfer could not be reconciled to its bin, errand, time or measured mass.");
         foreach (var sweep in bounded.GetProperty("sweeps").EnumerateArray())
         {
             double k = sweep.GetProperty("kelvin").GetDouble(), chosen = sweep.GetProperty("time").GetDouble();
             int worker = sweep.GetProperty("worker").GetInt32(), chore = sweep.GetProperty("chore").GetInt32();
-            if (!double.IsFinite(chosen) || chosen < start || chosen > end || !StorageBinDelivery.Allows(p, k) ||
-                (sourceLow <= Math.Truncate(k) && Math.Truncate(k) < sourceHigh) ||
+            if (!double.IsFinite(chosen) || chosen < start || chosen > end || StorageBinDelivery.Allows(first, k) || !StorageBinDelivery.Allows(target, k) ||
                 !sweep.GetProperty("sameRange").GetBoolean() || !sweep.GetProperty("contextAdded").GetBoolean() ||
                 !sweep.GetProperty("selectedAndAssigned").GetBoolean() || sweep.GetProperty("generation").GetInt32() <= 0 ||
-                sweep.GetProperty("pickedItem").GetInt32() < 0 ||
-                sweep.GetProperty("source").GetInt32() != p.ColdId || sweep.GetProperty("fromBin").GetInt32() != p.BinId ||
-                sweep.GetProperty("toBin").GetInt32() != receiver || sweep.GetProperty("fromOrder").GetInt32() < 0 ||
+                !sweep.TryGetProperty("poolMatches", out var matches) || matches.GetInt32() != 1 ||
+                !sweep.TryGetProperty("nativePrepare", out var prepare) || !prepare.GetBoolean() ||
+                !sweep.TryGetProperty("wrapperId", out var wrapper) || wrapper.GetInt32() < 0 || sweep.GetProperty("pickedItem").GetInt32() < 0 ||
+                sweep.GetProperty("source").GetInt32() != pile || sweep.GetProperty("fromBin").GetInt32() != first.BinId ||
+                sweep.GetProperty("toBin").GetInt32() != target.BinId || sweep.GetProperty("fromOrder").GetInt32() < 0 ||
                 sweep.GetProperty("toOrder").GetInt32() <= sweep.GetProperty("fromOrder").GetInt32() || worker < 0 || chore < 0) continue;
-            foreach (var deposit in bounded.GetProperty("transfers").EnumerateArray())
+            foreach (var deposit in deposits.EnumerateArray())
             {
                 double time = deposit.GetProperty("time").GetDouble(), begun = deposit.GetProperty("choreStart").GetDouble();
-                if (deposit.GetProperty("source").GetInt32() == p.ColdId && deposit.GetProperty("nativeTakeStore").GetBoolean() &&
+                if (deposit.GetProperty("source").GetInt32() == pile &&
                     deposit.GetProperty("worker").GetInt32() == worker && deposit.GetProperty("chore").GetInt32() == chore &&
                     deposit.GetProperty("selectedLineage").GetBoolean() &&
                     deposit.GetProperty("generation").GetInt32() == sweep.GetProperty("generation").GetInt32() &&
                     deposit.GetProperty("pickedItem").GetInt32() == sweep.GetProperty("pickedItem").GetInt32() &&
-                    deposit.GetProperty("binId").GetInt32() == receiver && chosen <= begun && begun <= time && time <= end &&
-                    deposit.GetProperty("afterKg").GetDouble() > deposit.GetProperty("beforeKg").GetDouble())
-                    return new("passed", "The native sweep rejected the first bin and supplied the copied receiver. Clearing via Copy Settings restored hot delivery there.");
+                    chosen <= begun && begun <= time && time <= end)
+                    return new("passed", "A Duplicant supplied the compatible bin after the native sweep rejected the first destination. Copy Settings also restored hot delivery at the cleared receiver.");
             }
         }
         return new("inconclusive", "The native sweep did not establish a rejected-first, accepted-second path tied to the completed Duplicant errand.");

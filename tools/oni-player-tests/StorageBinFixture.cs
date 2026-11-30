@@ -63,6 +63,7 @@ namespace OniPlayerTests
 
             int sources = 0;
             double totalKg = 0;
+            var sourceExamples = new JArray();
             Pickupable? cold = null, hot = null;
             float coldK = float.PositiveInfinity, hotK = float.NegativeInfinity;
             foreach (var item in Components.Pickupables.Items)
@@ -75,6 +76,7 @@ namespace OniPlayerTests
                 if (float.IsInfinity(kelvin) || float.IsNaN(kelvin)) throw new InvalidOperationException("Non-finite ceramic temperature.");
                 sources++;
                 totalKg += element.Mass;
+                if (sourceExamples.Count < 8) sourceExamples.Add(Source(item));
                 if (kelvin < coldK || (kelvin == coldK && cold != null && item.KPrefabID.InstanceID < cold.KPrefabID.InstanceID))
                 { cold = item; coldK = kelvin; }
                 if (kelvin > hotK || (kelvin == hotK && hot != null && item.KPrefabID.InstanceID < hot.KPrefabID.InstanceID))
@@ -86,7 +88,7 @@ namespace OniPlayerTests
                 ["bins"] = bins, ["eligibleBins"] = eligible, ["binExamples"] = examples,
                 ["eligibleBin"] = eligible == 1 ? (JToken?)selected : JValue.CreateNull(),
                 ["looseCeramicStacks"] = sources, ["looseCeramicKg"] = totalKg,
-                ["coldest"] = Source(cold), ["hottest"] = Source(hot) };
+                ["coldest"] = Source(cold), ["hottest"] = Source(hot), ["ceramicExamples"] = sourceExamples };
         }
 
         private static JToken Source(Pickupable? item)

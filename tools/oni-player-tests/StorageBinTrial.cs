@@ -16,6 +16,7 @@ namespace OniPlayerTests
         private readonly Harmony harmony;
         private readonly Func<bool> ownsFixture;
         private readonly Storage storage;
+        private readonly Storage? alternateStorage;
         private readonly TreeFilterable filter;
         private readonly Component limits;
         private readonly Type limitType;
@@ -29,7 +30,7 @@ namespace OniPlayerTests
         private readonly Dictionary<FetchChore, Job> jobs = new Dictionary<FetchChore, Job>();
         private readonly HashSet<string> seenDecisions = new HashSet<string>();
         private readonly List<MethodBase> hooks = new List<MethodBase>();
-        private JArray transfers = new JArray(), decisions = new JArray();
+        private JArray transfers = new JArray(), decisions = new JArray(), fallbackTransfers = new JArray();
         private static readonly MethodInfo CompleteMethod = AccessTools.DeclaredMethod(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete");
         private static readonly MethodInfo TakeMethod = AccessTools.DeclaredMethod(typeof(Pickupable), "Take", new[] { typeof(float) });
         private static readonly MethodInfo StoreMethod = AccessTools.DeclaredMethod(typeof(Storage), "Store",
@@ -60,6 +61,7 @@ namespace OniPlayerTests
         {
             harmony = new Harmony("MaksymShostak.OniPlayerTests.bin." + attempt);
             storage = target; filter = ordinaryFilter; limits = component; limitType = type; ownsFixture = owns; this.copyFixture = copyFixture;
+            if ((int?)plan["fallbackSourceId"] >= 0) alternateStorage = copyFixture?.Source.GetComponent<Storage>();
             ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
             world = Read(plan, "world"); binId = target.GetComponent<KPrefabID>().InstanceID; cell = Grid.PosToCell(target.gameObject);
             low = Read(plan, "lowK"); high = Read(plan, "highK"); seconds = Read(plan, "phaseSeconds");
@@ -73,6 +75,8 @@ namespace OniPlayerTests
         private int Root(Pickupable item) => lineage.TryGetValue(Id(item), out var root) ? root : -1;
         private static bool Live => active != null && active.ownsFixture();
         private int Bound(string name) => (int)limitType.GetProperty(name)!.GetValue(limits);
+        private bool Tracks(Storage destination) => destination != null &&
+            (destination == storage || (phase == "bounded" && destination == alternateStorage));
 
         internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, Func<bool> owns, out StorageBinTrial? installed)
         {
@@ -110,6 +114,16 @@ namespace OniPlayerTests
             if (coldK < low || coldK >= high || hotK < high) throw new InvalidOperationException("Source temperatures no longer straddle the selected range.");
             if (((bool?)plan["addFallback"] == true) != (copy != null) || (copy != null && copy.Source != bin))
                 throw new InvalidOperationException("The fixture effect is outside this trial.");
+            Pickupable? intermediate = null;
+            int intermediateId = (int?)plan["fallbackSourceId"] ?? -1;
+            if (intermediateId >= 0)
+            {
+                if (copy == null || intermediateId == coldId || intermediateId == hotId)
+                    throw new InvalidOperationException("The third sweep source requires two bins and three distinct piles.");
+                intermediate = FindSource(intermediateId, Read(plan, "fallbackSourceCell"));
+                int kelvin = (int)intermediate.GetComponent<PrimaryElement>().Temperature;
+                if (kelvin < high || kelvin >= hotK) throw new InvalidOperationException("The third ceramic pile no longer separates the two bin ranges.");
+            }
             var receiver = copy?.Receiver ?? bin;
             var receiverStore = receiver.GetComponent<Storage>(); var receiverFilter = receiver.GetComponent<TreeFilterable>();
             var receiverLimit = receiver.gameObject.GetComponent(type);
@@ -118,6 +132,7 @@ namespace OniPlayerTests
             bool wasAccepted = filter.ContainsTag(trial.ceramic);
             if (!wasAccepted && (bool?)plan["enableCeramic"] != true) throw new InvalidOperationException("The bin excludes ceramic.");
             trial.lineage.Add(coldId, coldId); trial.lineage.Add(hotId, hotId);
+            if (intermediate != null) trial.lineage.Add(intermediateId, intermediateId);
             active = trial;
             installed = trial;
             try
@@ -125,7 +140,8 @@ namespace OniPlayerTests
                 trial.Install();
                 if (copy != null)
                 {
-                    trial.sweeps = new BinSweepTrace(store, receiverStore, trial.Root, coldId, product);
+                    trial.sweeps = intermediate == null ? new BinSweepTrace(store, receiverStore, trial.Root, coldId, product)
+                        : new BinSweepTrace(receiverStore, store, trial.Root, intermediateId, product);
                     trial.sweeps.Install(trial.harmony, trial.hooks);
                 }
                 trial.start = Now;
@@ -148,12 +164,13 @@ namespace OniPlayerTests
                 }
                 if (copy != null)
                 {
-                    copy.CopyBounded(type, coldK, hotK);
+                    copy.CopyBounded(type, coldK, hotK, intermediate != null);
                     if (!receiverFilter.ContainsTag(trial.ceramic))
                         throw new InvalidOperationException("Native copy did not enable ceramic in the new receiver.");
                 }
                 cold.GetComponent<Clearable>().MarkForClear(false, false);
                 hot.GetComponent<Clearable>().MarkForClear(false, false);
+                if (intermediate != null) intermediate.GetComponent<Clearable>().MarkForClear(false, false);
             }
             catch { trial.Dispose(); throw; }
         }
@@ -272,7 +289,7 @@ namespace OniPlayerTests
         private static void AfterBegin(FetchChore __instance, Chore.Precondition.Context context, bool __runOriginal)
         {
             var t = active;
-            if (t == null || !__runOriginal || __instance.destination != t.storage || !Live) return;
+            if (t == null || !__runOriginal || !t.Tracks(__instance.destination) || !Live) return;
             try
             {
                 var worker = context.consumerState?.gameObject;
@@ -302,7 +319,7 @@ namespace OniPlayerTests
             var t = active; __state = t?.delivering;
             if (t == null) return;
             t.delivering = null;
-            if (__instance.destination == t.storage && __instance.chore != null)
+            if (t.Tracks(__instance.destination) && __instance.chore != null)
             {
                 t.jobs.TryGetValue(__instance.chore, out var worker);
                 t.delivering = new DeliveryScope(__instance.chore, worker, deliverables);
@@ -392,7 +409,7 @@ namespace OniPlayerTests
                     var stored = item == null ? null : item.GetComponent<Pickupable>();
                     if (stored != null && t.Root(stored) >= 0) ids.Add(Id(stored));
                 }
-                if (ids.Count != 0 || dest_storage == t.storage) __state = ids;
+                if (ids.Count != 0 || t.Tracks(dest_storage)) __state = ids;
             }
             catch (Exception) { t.lost = true; }
         }
@@ -410,14 +427,14 @@ namespace OniPlayerTests
         {
             __state = null;
             var t = active;
-            if (t == null || __instance != t.storage || go == null || is_deserializing || !Live) return;
+            if (t == null || !t.Tracks(__instance) || go == null || is_deserializing || !Live) return;
             try
             {
                 var e = go.GetComponent<PrimaryElement>(); var pickup = go.GetComponent<Pickupable>();
                 if (e == null || e.ElementID != SimHashes.Ceramic || pickup == null) return;
                 if (t.storing) { t.lost = true; return; }
                 t.storing = true;
-                bool paired = t.delivering != null && ReferenceEquals(t.delivering.Taken, pickup) &&
+                bool paired = t.delivering != null && t.delivering.Chore.destination == __instance && ReferenceEquals(t.delivering.Taken, pickup) &&
                     NativePatchCallers.DirectCaller(StoreMethod) == CompleteMethod;
                 var assignment = paired ? t.delivering?.Worker : null;
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
@@ -438,15 +455,17 @@ namespace OniPlayerTests
                 float after = __instance.GetMassAvailable(SimHashes.Ceramic);
                 if (!__runOriginal || after <= __state.Before) { t.lost = true; return; }
                 var job = __state.Assignment;
-                if (t.transfers.Count >= 48) { t.lost = true; return; }
+                var rows = __instance == t.storage ? t.transfers : t.fallbackTransfers;
+                if (rows.Count >= 48) { t.lost = true; return; }
                 int actualCell = Grid.PosToCell(__instance.gameObject);
-                t.transfers.Add(new JObject { ["phase"] = t.phase, ["assignmentPhase"] = job?.Phase,
+                rows.Add(new JObject { ["phase"] = t.phase, ["assignmentPhase"] = job?.Phase,
                     ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
                     ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,
                     ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass,
                     ["generation"] = job?.Generation ?? 0, ["pickedItem"] = job?.PickedItem ?? -1, ["selectedLineage"] = __state.SelectedLineage,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
+                if (__instance != t.storage) return;
                 if (t.phase == "bounded" && ((int)__state.Kelvin < t.low || (int)__state.Kelvin >= t.high)) t.forbidden = true;
                 if (job != null && job.Phase == t.phase)
                 {
@@ -458,7 +477,7 @@ namespace OniPlayerTests
         }
 
         internal bool CanReport => lost || (phase == "bounded" && sweeps?.Lost == true) || forbidden || Now - start >= seconds ||
-            (phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(transfers)) : hotDelivered);
+            (phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(alternateStorage == null ? transfers : fallbackTransfers)) : hotDelivered);
 
         internal JObject Report()
         {
@@ -478,7 +497,9 @@ namespace OniPlayerTests
                 ["sweepRanges"] = sweeps?.Ranges ?? 0, ["firstBinRejections"] = sweeps?.RejectedFirst ?? 0,
                 ["receiverAcceptances"] = sweeps?.AcceptedReceiver ?? 0,
                 ["decisions"] = Segment(decisions, false), ["transfers"] = Segment(transfers, false), ["outstandingJobs"] = jobs.Count,
+                ["fallbackTransfers"] = Segment(fallbackTransfers, false),
                 ["afterDeadline"] = new JObject { ["transfers"] = Segment(transfers, true), ["decisions"] = Segment(decisions, true),
+                    ["fallbackTransfers"] = Segment(fallbackTransfers, true),
                     ["lost"] = firstLoss.HasValue && firstLoss.Value > deadline } };
         }
 
@@ -488,7 +509,7 @@ namespace OniPlayerTests
             phase = "relaxed"; start = Now;
             firstLoss = null;
             hotDelivered = coldDelivered = hotRefused = forbidden = false;
-            transfers = new JArray(); decisions = new JArray(); seenDecisions.Clear();
+            transfers = new JArray(); decisions = new JArray(); fallbackTransfers = new JArray(); seenDecisions.Clear();
             if (copyFixture == null) limitType.GetMethod("Disable", Type.EmptyTypes)!.Invoke(limits, null);
             else { sweeps!.Stop(); copyFixture.CopyDisabled(limitType); }
         }

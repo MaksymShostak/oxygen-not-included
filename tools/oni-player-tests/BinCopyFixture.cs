@@ -74,10 +74,10 @@ namespace OniPlayerTests
             Components.BuildingCompletes.Items.Contains(Receiver) && Receiver.GetComponent<KPrefabID>().InstanceID >= 0 &&
             Receiver.gameObject.GetComponent(component) != null;
 
-        internal void CopyBounded(Type type, int coldK, int hotK)
+        internal void CopyBounded(Type type, int coldK, int hotK, bool sweepIntermediate)
         {
             var source = Source.gameObject.GetComponent(type); var receiver = Receiver.gameObject.GetComponent(type);
-            rejectLow = coldK + 1; rejectHigh = hotK;
+            rejectLow = sweepIntermediate ? high : coldK + 1; rejectHigh = hotK;
             if (rejectLow >= rejectHigh) throw new InvalidOperationException("There is no separate temperature interval for the first destination.");
             Facts["receiverId"] = Receiver.GetComponent<KPrefabID>().InstanceID;
             Facts["receiverBeforeHigh"] = Value(type, receiver, "HighLimit");

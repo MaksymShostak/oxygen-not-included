@@ -4,17 +4,22 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
 /// <summary>Independent roles and whole-Kelvin thresholds fixed before starting a delivery trial.</summary>
 internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
-    int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false)
+    int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false, int FallbackSourceId = -1, int FallbackSourceCell = -1)
 {
+    internal bool UsesIntermediate => FallbackSourceId >= 0;
+
     internal void Validate()
     {
         if (World < 0 || BinId < 0 || Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
-            LowK < 0 || HighK > 10000 || HighK <= LowK || PhaseSeconds <= 0)
+            LowK < 0 || HighK > 10000 || HighK <= LowK || PhaseSeconds <= 0 ||
+            (UsesIntermediate ? !AddFallback || FallbackSourceCell < 0 || FallbackSourceId == ColdId || FallbackSourceId == HotId
+                : FallbackSourceId != -1 || FallbackSourceCell != -1))
             throw new InvalidDataException("Invalid Storage Bin fixture roles, limits or simulation deadline.");
     }
 }
 
-internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false)
+internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic,
+    bool AddFallback = false, bool UseIntermediate = false)
 {
     internal (StorageBinPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
     {
@@ -45,9 +50,22 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         if (!bin.GetProperty("acceptsCeramic").GetBoolean() && !EnableCeramic)
             throw new InvalidDataException("Ceramic is excluded by the bin's ordinary filter. Enabling it in the copy requires explicit opt-in.");
         var cold = facts.GetProperty("coldest"); var hot = facts.GetProperty("hottest");
+        int intermediateId = -1, intermediateCell = -1;
+        if (UseIntermediate)
+        {
+            if (!AddFallback || !facts.TryGetProperty("ceramicExamples", out var examples))
+                throw new InvalidDataException("An intermediate sweep needs a two-bin trial and a measured inventory of ceramic piles.");
+            int hotK = (int)hot.GetProperty("kelvin").GetDouble();
+            var candidates = examples.EnumerateArray().Where(p => p.GetProperty("kg").GetDouble() > 0 &&
+                p.GetProperty("kelvin").GetDouble() >= HighK && p.GetProperty("kelvin").GetDouble() < hotK)
+                .OrderBy(p => p.GetProperty("id").GetInt32()).ToArray();
+            if (candidates.Length == 0) throw new InvalidDataException("No measured third ceramic pile falls between the copied cutoff and the hot control.");
+            intermediateId = candidates[0].GetProperty("id").GetInt32();
+            intermediateCell = candidates[0].GetProperty("cell").GetInt32();
+        }
         var plan = new StorageBinPlan(world, bin.GetProperty("id").GetInt32(), Cell, cold.GetProperty("id").GetInt32(),
             cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
-            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback);
+            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell);
         plan.Validate();
         if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
             StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
@@ -133,19 +151,10 @@ internal static class StorageBinDelivery
             double completed = transfer.GetProperty("time").GetDouble();
             // Reporting latency is outside the proof window for adverse and favorable observations alike.
             if (double.IsFinite(completed) && completed > start + plan.PhaseSeconds && completed <= end) continue;
-            double before = transfer.GetProperty("beforeKg").GetDouble(), after = transfer.GetProperty("afterKg").GetDouble();
-            double kg = transfer.GetProperty("kg").GetDouble(), k = transfer.GetProperty("kelvin").GetDouble();
+            double k = transfer.GetProperty("kelvin").GetDouble();
             double choreStart = transfer.GetProperty("choreStart").GetDouble();
             int source = transfer.GetProperty("source").GetInt32();
-            bool supplied = Flag(transfer, "nativeTakeStore") && transfer.GetProperty("worker").GetInt32() >= 0 &&
-                transfer.GetProperty("chore").GetInt32() >= 0 && transfer.GetProperty("cell").GetInt32() == plan.Cell &&
-                transfer.GetProperty("item").GetInt32() >= 0 && SmokeEvidence.Text(transfer, "phase") == phase &&
-                transfer.GetProperty("world").GetInt32() == plan.World && transfer.GetProperty("binId").GetInt32() == plan.BinId &&
-                double.IsFinite(k) && k >= 0 && double.IsFinite(choreStart) && double.IsFinite(completed) &&
-                choreStart >= earliestAssignment && completed >= start && completed >= choreStart && completed <= end &&
-                double.IsFinite(kg) && kg > 0 && double.IsFinite(before) && before >= 0 && double.IsFinite(after) &&
-                after > before && Math.Abs((after - before) - kg) <= Math.Max(0.001, kg * 0.0001);
-            if (!supplied) { lost = true; continue; }
+            if (!IsPhysicalDeposit(plan, transfer, phase, start, end, earliestAssignment)) { lost = true; continue; }
             string? assignedPhase = SmokeEvidence.Text(transfer, "assignmentPhase") ?? SmokeEvidence.Text(transfer, "phase");
             if (assignedPhase != phase || choreStart < start)
             {
@@ -164,6 +173,21 @@ internal static class StorageBinDelivery
             : "No completed Duplicant delivery of the cold control was observed.");
         if (!relaxed && !refused) return new("inconclusive", "The bounded run did not observe the product narrow a true native decision to false for the hot source.");
         return new("passed", "Measured phase controls completed.");
+    }
+
+    internal static bool IsPhysicalDeposit(StorageBinPlan plan, JsonElement transfer, string phase, double start, double end, double earliestAssignment)
+    {
+        double before = transfer.GetProperty("beforeKg").GetDouble(), after = transfer.GetProperty("afterKg").GetDouble();
+        double kg = transfer.GetProperty("kg").GetDouble(), k = transfer.GetProperty("kelvin").GetDouble();
+        double choreStart = transfer.GetProperty("choreStart").GetDouble(), completed = transfer.GetProperty("time").GetDouble();
+        return Flag(transfer, "nativeTakeStore") && transfer.GetProperty("worker").GetInt32() >= 0 &&
+            transfer.GetProperty("chore").GetInt32() >= 0 && transfer.GetProperty("cell").GetInt32() == plan.Cell &&
+            transfer.GetProperty("item").GetInt32() >= 0 && SmokeEvidence.Text(transfer, "phase") == phase &&
+            transfer.GetProperty("world").GetInt32() == plan.World && transfer.GetProperty("binId").GetInt32() == plan.BinId &&
+            double.IsFinite(k) && k >= 0 && double.IsFinite(choreStart) && double.IsFinite(completed) &&
+            choreStart >= earliestAssignment && completed >= start && completed >= choreStart && completed <= end &&
+            double.IsFinite(kg) && kg > 0 && double.IsFinite(before) && before >= 0 && double.IsFinite(after) &&
+            after > before && Math.Abs((after - before) - kg) <= Math.Max(0.001, kg * 0.0001);
     }
 
     private static bool Flag(JsonElement record, string key) => record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;

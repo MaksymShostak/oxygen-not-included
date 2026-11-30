@@ -16,6 +16,8 @@ namespace OniPlayerTests
         private readonly Func<Pickupable, int> root;
         private readonly int source;
         private readonly MethodInfo evaluate, gate;
+        private static readonly MethodInfo SetChore = AccessTools.DeclaredMethod(typeof(ChoreDriver), "SetChore");
+        private static readonly MethodInfo PrepareChore = AccessTools.DeclaredMethod(typeof(FetchChore), "PrepareChore");
         private readonly Dictionary<int, Offer> chosen = new Dictionary<int, Offer>(), assigned = new Dictionary<int, Offer>();
         internal readonly JArray Choices = new JArray(), Examples = new JArray();
         private double? lossTime;
@@ -25,6 +27,7 @@ namespace OniPlayerTests
         private int generation;
         private Range? current;
         private Search? search;
+        private Offer? assigning;
 
         private sealed class Search
         {
@@ -53,6 +56,7 @@ namespace OniPlayerTests
             internal readonly Pickupable Pickup;
             internal Offer(Chore.Precondition.Context context, List<Chore.Precondition.Context> pool, JObject facts, Pickupable item)
             { Context = context; Pool = pool; Facts = facts; Pickup = item; }
+            internal FetchAreaChore? Wrapper;
         }
 
         internal BinSweepTrace(Storage first, Storage second, Func<Pickupable, int> root, int source, Assembly product)
@@ -81,7 +85,8 @@ namespace OniPlayerTests
             Add(evaluate, nameof(BeforeRange), null, nameof(AfterRange));
             Add(AccessTools.DeclaredMethod(typeof(ChoreConsumer), "FindNextChore"), nameof(BeforeSearch), null, nameof(AfterSearch));
             Add(AccessTools.DeclaredMethod(typeof(ChoreConsumer), "ChooseChore"), null, nameof(AfterChoice), null);
-            Add(AccessTools.DeclaredMethod(typeof(ChoreDriver), "SetChore"), nameof(BeforeAssignment), null, null);
+            Add(SetChore, nameof(BeforeAssignment), null, nameof(EndAssignment));
+            Add(PrepareChore, null, nameof(AfterPrepareChore), null);
         }
 
         internal void Stop() { if (active == this) active = null; }
@@ -96,6 +101,7 @@ namespace OniPlayerTests
                 if (__instance.GetComponent<MinionIdentity>() == null) return;
                 int id = __instance.GetComponent<KPrefabID>().InstanceID;
                 t.chosen.Remove(id);
+                t.assigned.Remove(id);
                 t.search = new Search(id, ++t.generation);
             }
             catch (Exception) { t.Lost = true; }
@@ -195,16 +201,21 @@ namespace OniPlayerTests
             try
             {
                 var selected = search.Offers.Where(o => ReferenceEquals(o.Pool, __1) && o.Context.Equals(__0) && ReferenceEquals(o.Pickup, __0.data)).ToArray();
-                search.Selected = selected.Length == 1 ? selected[0] : null;
+                int matches = __1.Count(item => item.Equals(__0) && ReferenceEquals(item.data, __0.data) &&
+                    ReferenceEquals(item.chore, __0.chore) && ReferenceEquals(item.consumerState, __0.consumerState));
+                search.Selected = selected.Length == 1 && matches == 1 ? selected[0] : null;
+                if (search.Selected != null) search.Selected.Facts["poolMatches"] = matches;
                 if (search.Selected != null) t.Selections++;
             }
             catch (Exception) { t.Lost = true; }
         }
 
-        private static void BeforeAssignment(ChoreDriver __instance, Chore.Precondition.Context context)
+        private static void BeforeAssignment(ChoreDriver __instance, Chore.Precondition.Context context, out Offer? __state)
         {
             var t = active;
+            __state = t?.assigning;
             if (t == null) return;
+            t.assigning = null;
             try
             {
                 int id = __instance.GetComponent<KPrefabID>().InstanceID;
@@ -212,15 +223,45 @@ namespace OniPlayerTests
                 if (!t.chosen.TryGetValue(id, out var offer)) return;
                 t.chosen.Remove(id);
                 if (offer.Context.Equals(context) && ReferenceEquals(offer.Pickup, context.data))
-                { t.assigned[id] = offer; t.Assignments++; }
+                    t.assigning = offer;
             }
             catch (Exception) { t.Lost = true; }
+        }
+
+        private static void AfterPrepareChore(FetchChore __instance, Chore.Precondition.Context __0, bool __runOriginal)
+        {
+            var t = active; var offer = t?.assigning;
+            if (t == null || offer == null || !__runOriginal) return;
+            try
+            {
+                // The real driver's accepted path calls PrepareChore by ref. Its native implementation
+                // wraps the selected fetch in a FetchAreaChore; a merely attempted SetChore cannot qualify.
+                if (NativePatchCallers.DirectCaller(PrepareChore) != SetChore || !ReferenceEquals(__instance, offer.Context.chore) ||
+                    !(__0.chore is FetchAreaChore wrapper) || !ReferenceEquals(__0.data, offer.Pickup) ||
+                    !ReferenceEquals(__0.consumerState, offer.Context.consumerState)) return;
+                int id = (int)offer.Facts["worker"]!;
+                t.assigned[id] = offer; t.Assignments++;
+                offer.Facts["nativePrepare"] = true;
+                offer.Wrapper = wrapper;
+                offer.Facts["wrapperId"] = wrapper.id;
+            }
+            catch (Exception) { t.Lost = true; }
+        }
+
+        private static void EndAssignment(Offer? __state, Exception? __exception, bool __runOriginal)
+        {
+            var t = active;
+            if (t == null) return;
+            var offer = t.assigning; t.assigning = __state;
+            if (offer != null && (!__runOriginal || __exception != null))
+            { t.assigned.Remove((int)offer.Facts["worker"]!); t.Lost = true; }
         }
 
         internal (int Generation, int Item) BeginJob(FetchChore chore, Chore.Precondition.Context context, int worker)
         {
             if (!assigned.TryGetValue(worker, out var offer) || offer.Context.chore != chore ||
-                !ReferenceEquals(context.data, offer.Pickup) || !ReferenceEquals(context.consumerState, offer.Context.consumerState)) return (0, -1);
+                !ReferenceEquals(context.data, offer.Pickup) || !ReferenceEquals(context.consumerState, offer.Context.consumerState) ||
+                offer.Wrapper == null || !ReferenceEquals(context.consumerState.gameObject.GetComponent<ChoreDriver>()?.GetCurrentChore(), offer.Wrapper)) return (0, -1);
             assigned.Remove(worker);
             if (Choices.Count >= 32) { Lost = true; return (0, -1); }
             offer.Facts["selectedAndAssigned"] = true;

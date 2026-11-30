@@ -130,8 +130,13 @@ ONI places one new standard bin on a validated empty site and uses its normal Co
 Both native placement and build checks must accept the non-replacing site.
 The runner records the ordinary material tags before and after each copy and refuses a prospective change beyond Ceramic.
 The original bin changes range after each copy so the receiver's stored limits can be checked independently.
+If ONI tries the new bin first and the fixture has a third ceramic pile, add `--sweep-intermediate-pile`.
+Select an inventory that measured that pile between the copied upper bound and the hot control.
+The new bin then rejects the intermediate pile, while the original bin admits it.
+The cold and hot delivery controls still run at the new bin.
 A fallback pass requires the same native sweep to reject the first destination, append a successful context for the second, and lead to that Duplicant's attributed deposit there.
 The selected search generation, concrete pickup, worker and chore must agree with the stored item and its tracked splits.
+The native selection must be unique in the candidate list, and the driver's preparation of the selected fetch must be observed.
 Read back the result with `--scenario storage-bin-fallback-copy`.
 
 ### Inspect the smoke record
