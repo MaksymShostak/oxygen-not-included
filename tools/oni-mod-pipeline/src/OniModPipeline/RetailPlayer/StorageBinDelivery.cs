@@ -69,10 +69,10 @@ internal static class StorageBinDelivery
         if (plan.World != observedWorld || !double.IsFinite(lastTick) ||
             (bounded.GetProperty("ready").GetBoolean() && bounded.GetProperty("startTime").GetDouble() < lastTick))
             return new("failed", "The bounded observation is not in the confirmed world after the smoke ticks.");
-        var first = CheckPhase(plan, bounded, false);
+        var first = CheckPhase(plan, bounded, false, lastTick);
         if (first.Status is "failed" or "unavailable") return first;
         if (relaxed == null) return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
-        var second = CheckPhase(plan, relaxed.Value, true);
+        var second = CheckPhase(plan, relaxed.Value, true, bounded.GetProperty("startTime").GetDouble());
         if (second.Status != "passed") return second;
         if (relaxed.Value.GetProperty("startTime").GetDouble() < bounded.GetProperty("endTime").GetDouble())
             return new("failed", "The relaxed trial overlaps the bounded evidence.");
@@ -81,7 +81,7 @@ internal static class StorageBinDelivery
             : first;
     }
 
-    private static SmokeVerdict CheckPhase(StorageBinPlan plan, JsonElement row, bool relaxed)
+    private static SmokeVerdict CheckPhase(StorageBinPlan plan, JsonElement row, bool relaxed, double earliestAssignment)
     {
         if (Flag(row, "cleanupFailed")) return new("failed", "The QA delivery observers did not detach.");
         if (!row.GetProperty("ready").GetBoolean())
@@ -121,10 +121,19 @@ internal static class StorageBinDelivery
                 transfer.GetProperty("item").GetInt32() >= 0 && SmokeEvidence.Text(transfer, "phase") == phase &&
                 transfer.GetProperty("world").GetInt32() == plan.World && transfer.GetProperty("binId").GetInt32() == plan.BinId &&
                 double.IsFinite(k) && k >= 0 && double.IsFinite(choreStart) && double.IsFinite(completed) &&
-                choreStart >= start && completed >= choreStart && completed <= end &&
+                choreStart >= earliestAssignment && completed >= start && completed >= choreStart && completed <= end &&
                 double.IsFinite(kg) && kg > 0 && double.IsFinite(before) && before >= 0 && double.IsFinite(after) &&
                 after > before && Math.Abs((after - before) - kg) <= Math.Max(0.001, kg * 0.0001);
             if (!supplied) { lost = true; continue; }
+            string? assignedPhase = SmokeEvidence.Text(transfer, "assignmentPhase") ?? SmokeEvidence.Text(transfer, "phase");
+            if (assignedPhase != phase || choreStart < start)
+            {
+                // A real job selected under the old bounds may finish after relaxation. It supplies
+                // neither the reversal nor evidence of a gap when the material was valid in both phases.
+                if (relaxed && assignedPhase == "bounded" && choreStart <= start && Allows(plan, k)) continue;
+                lost = true;
+                continue;
+            }
             if (!relaxed && !Allows(plan, k)) return new("failed", "A Duplicant delivered out-of-range ceramic to the bounded bin.");
             if (completed <= start + plan.PhaseSeconds && source == (relaxed ? plan.HotId : plan.ColdId) &&
                 (relaxed ? !Allows(plan, k) : Allows(plan, k))) moved = true;

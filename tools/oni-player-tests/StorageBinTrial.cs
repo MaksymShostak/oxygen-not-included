@@ -391,7 +391,8 @@ namespace OniPlayerTests
                 var job = __state.Assignment;
                 if (t.transfers.Count >= 48) { t.lost = true; return; }
                 int actualCell = Grid.PosToCell(__instance.gameObject);
-                t.transfers.Add(new JObject { ["phase"] = job?.Phase ?? t.phase, ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
+                t.transfers.Add(new JObject { ["phase"] = t.phase, ["assignmentPhase"] = job?.Phase,
+                    ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
                     ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,
                     ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,

@@ -18,6 +18,8 @@ public sealed class StorageBinDeliveryTests
     [Arguments("late-transfer", "inconclusive")]
     [Arguments("different-simulation", "failed")]
     [Arguments("before-ticks", "failed")]
+    [Arguments("allowed-carryover", "passed")]
+    [Arguments("hot-carryover", "inconclusive")]
     public async Task Evaluate_RequiresActualWorkerMassTransferRefusalAndReversal(string trial, string expected)
     {
         var plan = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 250, 295, 90, true);
@@ -26,6 +28,9 @@ public sealed class StorageBinDeliveryTests
             time = relaxed && trial == "late-transfer" ? 205 : relaxed ? 114 : 104,
             nativeTakeStore = trial != "another-store", beforeKg = 0, afterKg = mass, binId = 40, cell = 301,
             world = 0, phase = relaxed ? "relaxed" : "bounded" };
+        object Carry() => new { source = 44, item = 544, worker = 71, chore = 91, choreStart = 105, time = 112, phase = "relaxed",
+            assignmentPhase = "bounded", nativeTakeStore = true, binId = 40, cell = 301, world = 0, kg = 10,
+            kelvin = trial == "hot-carryover" ? 330 : 270, beforeKg = 0, afterKg = 10 };
         JsonElement Row(bool relaxed) => JsonSerializer.SerializeToElement(new { ready = true, lost = trial == "lost",
             phase = relaxed ? "relaxed" : "bounded", binId = 40, world = 0, cell = 301,
             lowK = 250, highK = relaxed ? 0 : 295, startTime = relaxed ? 110 : 100,
@@ -33,7 +38,8 @@ public sealed class StorageBinDeliveryTests
             decisions = !relaxed && trial != "no-refusal" ? new[] { new { source = 12, kelvin = 335.0,
                 beforeProduct = trial != "native-reservation", afterProduct = false, allowed = false, originalRan = true,
                 binId = 40, cell = 301, world = 0, time = 102 } } : [],
-            transfers = relaxed ? new[] { Move(trial == "unrelated-reversal" ? 99 : 12, 335, 10, true) } :
+            transfers = relaxed ? (trial is "allowed-carryover" or "hot-carryover" ? new[] { Carry(), Move(12, 335, 10, true) }
+                : [Move(trial == "unrelated-reversal" ? 99 : 12, 335, 10, true)]) :
                 (trial == "hot-delivered" ? new[] { Move(11, 277, 10), Move(12, 335, 10) } : [Move(11, 277, trial == "no-mass" ? 0 : 10)]) });
         await Assert.That(StorageBinDelivery.Evaluate(plan, Row(false), Row(true),
             trial == "different-simulation" ? 1 : 0, trial == "before-ticks" ? 105 : 99).Status).IsEqualTo(expected);
