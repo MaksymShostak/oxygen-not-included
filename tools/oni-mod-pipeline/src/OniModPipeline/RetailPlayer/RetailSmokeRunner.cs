@@ -56,6 +56,9 @@ internal static class RetailSmokeRunner
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
+        SmokeVerdict? deliveryControls = null;
+        int? exitCode = null;
+        bool? workingCopyVerified = null, observersDetached = null;
         bool observedLogMarkers = false;
         bool fixtureAuthorized = false;
         bool conflictingColony = false;
@@ -116,7 +119,7 @@ internal static class RetailSmokeRunner
                 var first = await pipe.ReceiveAsync(attempt, nonce, "bin-bounded", token);
                 bounded = first.GetProperty("observations").Clone();
                 await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-bounded.json", bounded.Value, token);
-                verdict = StorageBinDelivery.Evaluate(plan, bounded.Value, null);
+                verdict = StorageBinDelivery.Evaluate(plan, bounded.Value, null, ticks.Value.GetProperty("lastWorld").GetInt32(), ticks.Value.GetProperty("lastTime").GetDouble());
                 if (bounded.Value.GetProperty("ready").GetBoolean() && verdict.Status != "failed")
                 {
                     phase = "relaxed-storage-bin";
@@ -126,8 +129,9 @@ internal static class RetailSmokeRunner
                     await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-final-bounded.json", bounded.Value, token);
                     relaxed = second.GetProperty("observations").Clone();
                     await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-relaxed.json", relaxed.Value, token);
-                    verdict = StorageBinDelivery.Evaluate(plan, bounded.Value, relaxed);
+                    verdict = StorageBinDelivery.Evaluate(plan, bounded.Value, relaxed, ticks.Value.GetProperty("lastWorld").GetInt32(), ticks.Value.GetProperty("lastTime").GetDouble());
                 }
+                deliveryControls = verdict;
             }
             phase = "shutdown";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "quit", attemptId = attempt, nonce }, token);
@@ -136,8 +140,9 @@ internal static class RetailSmokeRunner
                 terminal.GetProperty("world").GetInt32() != ticks.Value.GetProperty("lastWorld").GetInt32())
                 throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
             acknowledged = true;
+            observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) ? cleanup.GetBoolean() : plan == null;
             await peer.WaitForExitAsync(token);
-            if (peer.ExitCode != 0) verdict = new("failed", "The identified player exited with an error.");
+            exitCode = peer.ExitCode;
             phase = "reconcile";
             await workspace.VerifyProductAsync(token);
             await workspace.VerifyCompanionAsync(token);
@@ -147,10 +152,9 @@ internal static class RetailSmokeRunner
             if (rechecked.Candidate.PreparedProvenanceSha256 != inputs.Candidate.PreparedProvenanceSha256)
                 throw new InvalidDataException("The indexed build provenance changed during this attempt.");
             var working = await new ContentHasher().HashFileAsync(workspace.FixtureCopy, token);
-            if (working.Sha256 != rechecked.Fixture.Sha256) verdict = new("failed", "The working save changed during the smoke.");
+            workingCopyVerified = working.Sha256 == rechecked.Fixture.Sha256;
             observedLogMarkers = await HasRunMarkersAsync(logPath, attempt, token);
-            if (!observedLogMarkers && verdict.Status == "passed")
-                verdict = new("inconclusive", "The player's log does not contain both smoke markers in order.");
+            verdict = StorageBinDelivery.Reconcile(verdict, exitCode.Value, workingCopyVerified.Value, observedLogMarkers, observersDetached.Value);
             phase = "complete";
         }
         catch (OperationCanceledException)
@@ -201,6 +205,7 @@ internal static class RetailSmokeRunner
                 observedDisplayMode = Field(identity, "displayMode"), firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
                 terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
+                gameExitCode = exitCode, workingCopyVerified, observersDetached, deliveryStatus = deliveryControls?.Status, deliveryReason = deliveryControls?.Reason,
                 storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };

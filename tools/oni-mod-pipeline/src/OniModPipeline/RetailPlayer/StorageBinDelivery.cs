@@ -63,9 +63,12 @@ internal static class StorageBinDelivery
     internal static bool Allows(StorageBinPlan plan, double kelvin) =>
         double.IsFinite(kelvin) && kelvin >= 0 && plan.LowK <= Math.Truncate(kelvin) && Math.Truncate(kelvin) < plan.HighK;
 
-    internal static SmokeVerdict Evaluate(StorageBinPlan plan, JsonElement bounded, JsonElement? relaxed)
+    internal static SmokeVerdict Evaluate(StorageBinPlan plan, JsonElement bounded, JsonElement? relaxed, int observedWorld, double lastTick)
     {
         plan.Validate();
+        if (plan.World != observedWorld || !double.IsFinite(lastTick) ||
+            (bounded.GetProperty("ready").GetBoolean() && bounded.GetProperty("startTime").GetDouble() < lastTick))
+            return new("failed", "The bounded observation is not in the confirmed world after the smoke ticks.");
         var first = CheckPhase(plan, bounded, false);
         if (first.Status is "failed" or "unavailable") return first;
         if (relaxed == null) return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
@@ -80,8 +83,11 @@ internal static class StorageBinDelivery
 
     private static SmokeVerdict CheckPhase(StorageBinPlan plan, JsonElement row, bool relaxed)
     {
+        if (Flag(row, "cleanupFailed")) return new("failed", "The QA delivery observers did not detach.");
         if (!row.GetProperty("ready").GetBoolean())
+        {
             return new("unavailable", "The native fixture could not establish the phase: " + SmokeEvidence.Text(row, "reason"));
+        }
         string phase = relaxed ? "relaxed" : "bounded";
         double start = row.GetProperty("startTime").GetDouble(), end = row.GetProperty("endTime").GetDouble();
         if (!double.IsFinite(start) || !double.IsFinite(end) || end < start || SmokeEvidence.Text(row, "phase") != phase ||
@@ -93,9 +99,13 @@ internal static class StorageBinDelivery
         foreach (var decision in row.GetProperty("decisions").EnumerateArray())
         {
             double time = decision.GetProperty("time").GetDouble(), k = decision.GetProperty("kelvin").GetDouble();
-            if (double.IsFinite(time) && time >= start && time <= end && double.IsFinite(k) && k >= 0 &&
+            if (double.IsFinite(time) && time >= start && time <= end && time <= start + plan.PhaseSeconds && double.IsFinite(k) && k >= 0 &&
                 decision.GetProperty("source").GetInt32() == plan.HotId && !Allows(plan, k) &&
-                !decision.GetProperty("allowed").GetBoolean()) refused = true;
+                Flag(decision, "originalRan") && Flag(decision, "beforeProduct") &&
+                decision.TryGetProperty("afterProduct", out var product) && product.ValueKind == JsonValueKind.False &&
+                !decision.GetProperty("allowed").GetBoolean() &&
+                decision.GetProperty("binId").GetInt32() == plan.BinId && decision.GetProperty("cell").GetInt32() == plan.Cell &&
+                decision.GetProperty("world").GetInt32() == plan.World) refused = true;
         }
         foreach (var transfer in row.GetProperty("transfers").EnumerateArray())
         {
@@ -103,7 +113,8 @@ internal static class StorageBinDelivery
             double kg = transfer.GetProperty("kg").GetDouble(), k = transfer.GetProperty("kelvin").GetDouble();
             double choreStart = transfer.GetProperty("choreStart").GetDouble(), completed = transfer.GetProperty("time").GetDouble();
             int source = transfer.GetProperty("source").GetInt32();
-            bool supplied = transfer.GetProperty("worker").GetInt32() >= 0 && transfer.GetProperty("chore").GetInt32() >= 0 &&
+            bool supplied = Flag(transfer, "nativeTakeStore") && transfer.GetProperty("worker").GetInt32() >= 0 &&
+                transfer.GetProperty("chore").GetInt32() >= 0 && transfer.GetProperty("cell").GetInt32() == plan.Cell &&
                 transfer.GetProperty("item").GetInt32() >= 0 && SmokeEvidence.Text(transfer, "phase") == phase &&
                 transfer.GetProperty("world").GetInt32() == plan.World && transfer.GetProperty("binId").GetInt32() == plan.BinId &&
                 double.IsFinite(k) && k >= 0 && double.IsFinite(choreStart) && double.IsFinite(completed) &&
@@ -112,12 +123,24 @@ internal static class StorageBinDelivery
                 after > before && Math.Abs((after - before) - kg) <= Math.Max(0.001, kg * 0.0001);
             if (!supplied) { lost = true; continue; }
             if (!relaxed && !Allows(plan, k)) return new("failed", "A Duplicant delivered out-of-range ceramic to the bounded bin.");
-            if (source == (relaxed ? plan.HotId : plan.ColdId) && (relaxed ? !Allows(plan, k) : Allows(plan, k))) moved = true;
+            if (completed <= start + plan.PhaseSeconds && source == (relaxed ? plan.HotId : plan.ColdId) &&
+                (relaxed ? !Allows(plan, k) : Allows(plan, k))) moved = true;
         }
         if (lost) return new("inconclusive", "An observation was lost or a ceramic transfer could not be attributed to its errand and mass delta.");
         if (!moved) return new("inconclusive", relaxed ? "No completed Duplicant delivery of the formerly excluded hot source was observed."
             : "No completed Duplicant delivery of the cold control was observed.");
-        if (!relaxed && !refused) return new("inconclusive", "The bounded run did not record a native rejection of the hot source at this bin.");
+        if (!relaxed && !refused) return new("inconclusive", "The bounded run did not observe the product narrow a true native decision to false for the hot source.");
         return new("passed", "Measured phase controls completed.");
+    }
+
+    private static bool Flag(JsonElement record, string key) => record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
+
+    internal static SmokeVerdict Reconcile(SmokeVerdict controls, int exitCode, bool copyMatches, bool logMarkers, bool observersDetached = true)
+    {
+        if (!observersDetached) return new("failed", "The QA player could not confirm observer cleanup.");
+        if (!copyMatches) return new("failed", "The working save changed during the smoke.");
+        if (exitCode != 0) return new("failed", "The identified player exited with an error.");
+        if (!logMarkers && controls.Status == "passed") return new("inconclusive", "The player's log does not contain both smoke markers in order.");
+        return controls;
     }
 }

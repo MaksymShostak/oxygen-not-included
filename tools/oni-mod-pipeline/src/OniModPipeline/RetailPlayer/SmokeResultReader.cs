@@ -57,9 +57,15 @@ internal static class SmokeResultReader
                     throw new InvalidDataException("Missing source inventory identity.");
                 var second = record.GetProperty("relaxed");
                 var measured = StorageBinDelivery.Evaluate(plan, record.GetProperty("bounded"),
-                    second.ValueKind == JsonValueKind.Null ? null : second);
-                if (measured.Status != status || measured.Reason != SmokeEvidence.Text(record, "reason"))
+                    second.ValueKind == JsonValueKind.Null ? null : second, record.GetProperty("lastWorld").GetInt32(),
+                    record.GetProperty("lastTime").GetDouble());
+                if (measured.Status != SmokeEvidence.Text(record, "deliveryStatus") || measured.Reason != SmokeEvidence.Text(record, "deliveryReason"))
                     throw new InvalidDataException("The recorded bin outcome disagrees with its transfer evidence.");
+                var terminal = StorageBinDelivery.Reconcile(measured, record.GetProperty("gameExitCode").GetInt32(),
+                    record.GetProperty("workingCopyVerified").GetBoolean(), record.GetProperty("observedLogMarkers").GetBoolean(),
+                    record.GetProperty("observersDetached").GetBoolean());
+                if (terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
+                    throw new InvalidDataException("The final bin result disagrees with process, save or log reconciliation.");
             }
             if (!IsHash(reference) || !IsHash(SmokeEvidence.Text(record, "buildProvenanceSha256")) ||
                 !CandidateLayout.IsCanonicalRunId(SmokeEvidence.Text(record, "candidateRunId")) ||
@@ -70,7 +76,7 @@ internal static class SmokeResultReader
                 record.GetProperty("processStartedUtc").GetDateTimeOffset() < record.GetProperty("armedUtc").GetDateTimeOffset() ||
                 record.GetProperty("watchdogSeconds").GetInt32() <= 0 || record.GetProperty("elapsedSeconds").GetDouble() < 0)
                 throw new InvalidDataException("The recorded pass does not identify a consistent candidate, runtime, process and launch mode.");
-            if (SmokeEvidence.Text(record, "phase") != "complete" || !record.GetProperty("observedLogMarkers").GetBoolean() ||
+            if (SmokeEvidence.Text(record, "phase") != "complete" || (!completeTrial && !record.GetProperty("observedLogMarkers").GetBoolean()) ||
                 !record.GetProperty("terminalAcknowledged").GetBoolean() || record.GetProperty("operatorRecoveryRequired").GetBoolean() ||
                 record.GetProperty("processId").GetInt32() <= 0 || record.GetProperty("gameBuild").GetInt32() < 764025 ||
                 !IsHash(runtime) || SmokeEvidence.Text(record, "observedGameSha256") != runtime ||

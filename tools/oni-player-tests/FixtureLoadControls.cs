@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -129,7 +128,7 @@ namespace OniPlayerTests
             {
                 if (!__runOriginal || note.Dialog != null || note.Previous.Contains(__instance) ||
                     title_text != note.Title || text != note.Body || on_confirm != null || on_cancel != null ||
-                    on_configurable_clicked != null || !HasDirectCallers(PopulateDialog, DisplayDialog, Notify))
+                    on_configurable_clicked != null || !NativePatchCallers.HasDirectCallers(PopulateDialog, DisplayDialog, Notify))
                 {
                     note.Ambiguous = true;
                     return;
@@ -221,7 +220,7 @@ namespace OniPlayerTests
             {
                 if (speed != SpeedControlScreen.Instance || !self.ownsFixture()) return null;
                 var source = LoadPauseOwnership.Origin.Other;
-                var caller = DirectCaller(method);
+                var caller = NativePatchCallers.DirectCaller(method);
                 if (method == Pause && caller == GameSpawn) source = LoadPauseOwnership.Origin.Load;
                 else if ((caller == ModalShow || caller == ModalMenuShow) && self.changingModal != null)
                     source = method == Pause ? LoadPauseOwnership.Origin.ModalOpened : LoadPauseOwnership.Origin.ModalClosed;
@@ -231,35 +230,6 @@ namespace OniPlayerTests
             catch (Exception ex) { self.StopObserving(ex); return null; }
         }
 
-        private static MethodBase? DirectCaller(MethodInfo target)
-        {
-            bool sawTarget = false;
-            foreach (var frame in new StackTrace(false).GetFrames() ?? Array.Empty<StackFrame>())
-            {
-                var method = Harmony.GetOriginalMethodFromStackframe(frame) ?? frame.GetMethod();
-                if (method == target) { sawTarget = true; continue; }
-                if (sawTarget) return method;
-            }
-            return null;
-        }
-
-        private static bool HasDirectCallers(MethodInfo target, MethodInfo immediate, MethodInfo outer)
-        {
-            int matched = 0;
-            foreach (var frame in new StackTrace(false).GetFrames() ?? Array.Empty<StackFrame>())
-            {
-                var method = Harmony.GetOriginalMethodFromStackframe(frame) ?? frame.GetMethod();
-                if (matched == 0) { if (method == target) matched = 1; continue; }
-                if (matched == 1)
-                {
-                    if (method == target) continue;
-                    if (method != immediate) return false;
-                    matched = 2;
-                }
-                else if (method != immediate) return method == outer;
-            }
-            return false;
-        }
 
         private static void AfterChange(SpeedControlScreen __instance, Change? __state)
         {

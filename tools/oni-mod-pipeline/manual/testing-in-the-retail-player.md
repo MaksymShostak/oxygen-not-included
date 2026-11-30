@@ -118,6 +118,9 @@ The companion applies the range before enabling the tag and uses ordinary sweep 
 It observes ONI's natural fetch decisions, Duplicant assignments, stack splits and target storage changes.
 After the bounded phase it clears the upper limit and watches for the previously excluded source reaching the same bin.
 The host checks transfer temperature, worker, errand and measured mass increase.
+The bounded hot control requires an actual native pickup evaluation that entered the product's postfix as eligible, left it ineligible and remained rejected.
+The game must supply the exact item returned by the native delivery's pickup operation.
+Phase evidence and final process, save, log and observer checks are recorded separately.
 The simulation budget limits each observation phase; elapsed time alone cannot establish exclusion.
 Read back the result with `--scenario storage-bin-temperature-filter`.
 

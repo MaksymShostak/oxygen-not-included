@@ -84,12 +84,13 @@ namespace OniPlayerTests
                     {
                         bool relaxed = phase == Phase.BinRelaxed;
                         var reply = Envelope(relaxed ? "bin-relaxed" : "bin-bounded");
-                        reply["observations"] = binTrial.Report();
+                        var observations = binTrial.Report();
+                        reply["observations"] = observations;
                         if (relaxed)
                         {
                             reply["finalBounded"] = finalBounded;
                             binTrial.Dispose();
-                            if (!binTrial.Detached) throw new InvalidOperationException("Bin observers did not detach.");
+                            observations["cleanupFailed"] = !binTrial.Detached;
                         }
                         UnityEngine.Debug.Log("[ONI Player Tests] observed " + phase + " " + attempt);
                         phase = Phase.Quit;
@@ -153,9 +154,9 @@ namespace OniPlayerTests
                 {
                     var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
                     var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
-                    binTrial = StorageBinTrial.Start(attempt, permit.StorageBinPlan, assembly, product.loaded_mod_data.harmony.Id,
+                    StorageBinTrial.Start(attempt, permit.StorageBinPlan, assembly,
                         () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
-                            Game.Instance == sampledGame && IsActiveFixture());
+                            Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
                     phase = Phase.BinBounded;
                     UnityEngine.Debug.Log("[ONI Player Tests] bounded storage-bin trial " + attempt);
                 }
@@ -163,7 +164,7 @@ namespace OniPlayerTests
                 {
                     UnityEngine.Debug.LogWarning("[ONI Player Tests] bin setup " + ex.GetType().Name + ": " + ex.Message);
                     var reply = Envelope("bin-bounded");
-                    reply["observations"] = new JObject { ["ready"] = false,
+                    reply["observations"] = new JObject { ["ready"] = false, ["cleanupFailed"] = binTrial != null && !binTrial.Detached,
                         ["reason"] = ex is InvalidOperationException ? ex.Message : "Native observer or fixture setup unavailable." };
                     pending = channel.ExchangeAsync(reply);
                 }
@@ -180,7 +181,6 @@ namespace OniPlayerTests
             {
                 VerifyActiveFixture();
                 binTrial?.Dispose();
-                if (binTrial != null && !binTrial.Detached) throw new InvalidOperationException("Bin observers did not detach.");
                 quitRequested = true;
                 Application.Quit();
             }
@@ -400,6 +400,7 @@ namespace OniPlayerTests
                 var terminal = Envelope("quitting-fixture");
                 terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
                 terminal["world"] = ClusterManager.Instance.activeWorldId;
+                terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached);
                 // The already-waiting host reads this small frame. A lost reader must not hang the game during teardown.
                 channel.SendAsync(terminal).Wait(TimeSpan.FromSeconds(2));
             }

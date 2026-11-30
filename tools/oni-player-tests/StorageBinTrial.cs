@@ -26,7 +26,11 @@ namespace OniPlayerTests
         private readonly HashSet<string> seenDecisions = new HashSet<string>();
         private readonly List<MethodBase> hooks = new List<MethodBase>();
         private JArray transfers = new JArray(), decisions = new JArray();
-        private Job? delivering;
+        private static readonly MethodInfo CompleteMethod = AccessTools.DeclaredMethod(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete");
+        private static readonly MethodInfo TakeMethod = AccessTools.DeclaredMethod(typeof(Pickupable), "Take", new[] { typeof(float) });
+        private static readonly MethodInfo StoreMethod = AccessTools.DeclaredMethod(typeof(Storage), "Store",
+            new[] { typeof(GameObject), typeof(bool), typeof(bool), typeof(bool), typeof(bool) });
+        private DeliveryScope? delivering;
         private string phase = "bounded";
         private double start;
         private bool lost, coldDelivered, hotDelivered, hotRefused, forbidden, storing;
@@ -60,8 +64,9 @@ namespace OniPlayerTests
         private static bool Live => active != null && active.ownsFixture();
         private int Bound(string name) => (int)limitType.GetProperty(name)!.GetValue(limits);
 
-        internal static StorageBinTrial Start(string attempt, JObject plan, Assembly product, string productOwner, Func<bool> owns)
+        internal static void Start(string attempt, JObject plan, Assembly product, Func<bool> owns, out StorageBinTrial? installed)
         {
+            installed = null;
             if (active != null || !owns()) throw new InvalidOperationException("The working fixture is no longer exclusively selected.");
             int world = Read(plan, "world"), cell = Read(plan, "cell"), binId = Read(plan, "binId");
             int coldId = Read(plan, "coldId"), hotId = Read(plan, "hotId"), low = Read(plan, "lowK"), high = Read(plan, "highK");
@@ -98,9 +103,10 @@ namespace OniPlayerTests
             if (!wasAccepted && (bool?)plan["enableCeramic"] != true) throw new InvalidOperationException("The bin excludes ceramic.");
             trial.lineage.Add(coldId, coldId); trial.lineage.Add(hotId, hotId);
             active = trial;
+            installed = trial;
             try
             {
-                trial.Install(productOwner);
+                trial.Install();
                 trial.start = Now;
                 type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
                 type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
@@ -114,49 +120,117 @@ namespace OniPlayerTests
                 }
                 cold.GetComponent<Clearable>().MarkForClear(false, false);
                 hot.GetComponent<Clearable>().MarkForClear(false, false);
-                return trial;
             }
             catch { trial.Dispose(); throw; }
         }
 
-        private void Install(string productOwner)
+        private void Install()
         {
-            Add(typeof(FetchManager), "IsFetchablePickup", new[] { typeof(Pickupable), typeof(FetchChore), typeof(Storage) },
-                null, nameof(AfterDecision), null, productOwner);
+            InstallEligibility();
             Add(typeof(FetchChore), "FetchAreaBegin", new[] { typeof(Chore.Precondition.Context), typeof(float) }, null, nameof(AfterBegin));
             Add(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete", new[] { typeof(List<Pickupable>) },
                 nameof(BeforeDelivery), null, nameof(EndDelivery));
             Add(typeof(Pickupable), "Take", new[] { typeof(float) }, nameof(BeforeTake), nameof(AfterTake));
             Add(typeof(Pickupable), "Absorb", new[] { typeof(Pickupable) }, nameof(BeforeAbsorb), null);
+            Add(typeof(Storage), "TryTransferPartialChunkByMerge", new[] { typeof(Storage), typeof(GameObject), typeof(PrimaryElement),
+                typeof(float), typeof(bool), typeof(bool) }, nameof(BeforePartialMerge), nameof(AfterPartialMerge));
             Add(typeof(Storage), "Store", new[] { typeof(GameObject), typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
                 nameof(BeforeStore), nameof(AfterStore));
         }
 
-        private void Add(Type owner, string name, Type[] args, string? before, string? after, string? finalizer = null, string? afterOwner = null)
+        private void Add(Type owner, string name, Type[] args, string? before, string? after, string? finalizer = null)
         {
             var target = AccessTools.DeclaredMethod(owner, name, args) ?? throw new MissingMethodException(owner.FullName, name);
             HarmonyMethod? Hook(string? method) => method == null ? null : new HarmonyMethod(typeof(StorageBinTrial), method);
-            var post = Hook(after);
-            if (post != null && afterOwner != null) { post.priority = Priority.Last; post.after = new[] { afterOwner }; }
             hooks.Add(target);
-            harmony.Patch(target, prefix: Hook(before), postfix: post, finalizer: Hook(finalizer));
+            harmony.Patch(target, prefix: Hook(before), postfix: Hook(after), finalizer: Hook(finalizer));
         }
 
-        private static void AfterDecision(Pickupable pickup, FetchChore chore, Storage destination, bool __result)
+        private sealed class Eligibility
         {
+            internal readonly int Root, Cell, Bin, World;
+            internal readonly Pickupable Pickup;
+            internal bool Before, After, SawBefore, SawAfter;
+            internal float Kelvin;
+            internal Eligibility(int root, Pickupable pickup, Storage destination)
+            {
+                Root = root; Pickup = pickup; Cell = Grid.PosToCell(destination.gameObject); World = Grid.WorldIdx[Cell];
+                Bin = destination.GetComponent<KPrefabID>().InstanceID;
+            }
+        }
+
+        private void InstallEligibility()
+        {
+            var target = AccessTools.DeclaredMethod(typeof(FetchManager), "IsFetchablePickup",
+                new[] { typeof(Pickupable), typeof(FetchChore), typeof(Storage) });
+            var product = AccessTools.DeclaredMethod(limitType.Assembly.GetType(
+                "DeliveryTemperatureLimit.KleiDirectDeliveryEligibilityPatches", true), "IsFetchablePickupPostfix");
+            var registration = Harmony.GetPatchInfo(target)?.Postfixes.SingleOrDefault(p => p.PatchMethod == product)
+                ?? throw new InvalidOperationException("The shipped temperature postfix is not present on the native fetch decision.");
+            var before = AccessTools.DeclaredMethod(typeof(StorageBinTrial), nameof(BeforeProduct));
+            var after = AccessTools.DeclaredMethod(typeof(StorageBinTrial), nameof(AfterProduct));
+            var final = AccessTools.DeclaredMethod(typeof(StorageBinTrial), nameof(FinalDecision));
+            hooks.Add(target);
+            harmony.Patch(target, prefix: new HarmonyMethod(typeof(StorageBinTrial), nameof(BeginDecision)),
+                postfix: new HarmonyMethod(before) { before = new[] { registration.owner }, priority = registration.priority });
+            harmony.Patch(target, postfix: new HarmonyMethod(after) { after = new[] { registration.owner }, priority = registration.priority },
+                finalizer: new HarmonyMethod(final) { priority = Priority.Last });
+            var info = Harmony.GetPatchInfo(target);
+            var order = PatchProcessor.GetSortedPatchMethods(target, info.Postfixes.ToArray());
+            int index = order.IndexOf(product);
+            // Both QA observers are void postfixes, just like the product. Exclude an interposed patch
+            // before assigning a true-to-false transition to this product, and read the final game result as well.
+            if (index < 1 || index + 1 >= order.Count || order[index - 1] != before || order[index + 1] != after ||
+                PatchProcessor.GetSortedPatchMethods(target, info.Finalizers.ToArray()).Last() != final)
+                throw new InvalidOperationException("The active Harmony ordering cannot isolate the product's native eligibility decision.");
+        }
+
+        private static void BeginDecision(Pickupable pickup, Storage destination, out Eligibility? __state)
+        {
+            __state = null;
             var t = active;
-            if (t == null || destination != t.storage || pickup == null) return;
+            if (t == null || destination != t.storage || pickup == null || pickup.KPrefabID == null) return;
             try
             {
-                int source = t.Root(pickup);
-                if (source < 0 || !Live) return;
-                var element = pickup.GetComponent<PrimaryElement>();
+                int root = t.Root(pickup);
+                if (root >= 0 && Live) __state = new Eligibility(root, pickup, destination);
+            }
+            catch (Exception) { t.lost = true; }
+        }
+
+        private static void BeforeProduct(Eligibility? __state, bool __result)
+        {
+            if (__state == null || active == null) return;
+            try
+            {
+                var element = __state.Pickup.GetComponent<PrimaryElement>();
                 if (element == null || element.ElementID != SimHashes.Ceramic) return;
-                float k = element.Temperature;
-                string key = source + "/" + __result + "/" + (k >= t.high);
+                __state.Kelvin = element.Temperature; __state.Before = __result; __state.SawBefore = true;
+            }
+            catch (Exception) { active.lost = true; }
+        }
+
+        private static void AfterProduct(Eligibility? __state, bool __result)
+        {
+            if (__state == null) return;
+            __state.After = __result; __state.SawAfter = true;
+        }
+
+        private static void FinalDecision(Eligibility? __state, bool __result, bool __runOriginal, Exception? __exception)
+        {
+            var t = active;
+            if (t == null || __state == null) return;
+            try
+            {
+                if (__exception != null || !__state.SawBefore || !__state.SawAfter) { t.lost = true; return; }
+                var e = __state;
+                string key = e.Root + "/" + e.Before + "/" + e.After + "/" + __result + "/" + __runOriginal + "/" + (e.Kelvin >= t.high);
                 if (t.seenDecisions.Add(key))
-                    t.decisions.Add(new JObject { ["source"] = source, ["kelvin"] = k, ["allowed"] = __result, ["time"] = Now });
-                if (source == t.hotId && !__result && (int)k >= t.high) t.hotRefused = true;
+                    t.decisions.Add(new JObject { ["source"] = e.Root, ["kelvin"] = e.Kelvin, ["binId"] = e.Bin, ["world"] = e.World,
+                        ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After, ["allowed"] = __result,
+                        ["originalRan"] = __runOriginal, ["time"] = Now });
+                if (e.Root == t.hotId && __runOriginal && e.Before && !e.After && !__result && (int)e.Kelvin >= t.high)
+                    t.hotRefused = true;
             }
             catch (Exception) { t.lost = true; }
         }
@@ -176,21 +250,39 @@ namespace OniPlayerTests
             catch (Exception) { t.lost = true; }
         }
 
-        private static void BeforeDelivery(FetchAreaChore.StatesInstance.Delivery __instance, out Job? __state)
+        private sealed class DeliveryScope
+        {
+            internal readonly FetchChore Chore;
+            internal readonly Job? Worker;
+            internal readonly Pickupable[] Inputs;
+            internal Pickupable? Taken;
+            internal DeliveryScope(FetchChore chore, Job? worker, List<Pickupable> inputs)
+            { Chore = chore; Worker = worker; Inputs = inputs.ToArray(); }
+        }
+
+        private static void BeforeDelivery(FetchAreaChore.StatesInstance.Delivery __instance, List<Pickupable> deliverables,
+            out DeliveryScope? __state)
         {
             var t = active; __state = t?.delivering;
             if (t == null) return;
             t.delivering = null;
-            if (__instance.destination == t.storage && t.jobs.TryGetValue(__instance.chore, out var job))
-                t.delivering = job;
+            if (__instance.destination == t.storage && __instance.chore != null)
+            {
+                t.jobs.TryGetValue(__instance.chore, out var worker);
+                t.delivering = new DeliveryScope(__instance.chore, worker, deliverables);
+            }
         }
 
-        private static void EndDelivery(FetchAreaChore.StatesInstance.Delivery __instance, Job? __state, Exception? __exception, bool __runOriginal)
+        private static void EndDelivery(DeliveryScope? __state, Exception? __exception, bool __runOriginal)
         {
             var t = active;
             if (t == null) return;
-            if (__instance.destination == t.storage && (__exception != null || !__runOriginal)) t.lost = true;
-            if (__instance.chore != null) t.jobs.Remove(__instance.chore);
+            if (t.delivering != null)
+            {
+                if (__exception != null || !__runOriginal) t.lost = true;
+                // Delivery.Complete clears the struct's chore before returning.
+                t.jobs.Remove(t.delivering.Chore);
+            }
             t.delivering = __state;
         }
 
@@ -200,12 +292,15 @@ namespace OniPlayerTests
             __state = t != null && __instance.KPrefabID != null ? t.Root(__instance) : -1;
         }
 
-        private static void AfterTake(Pickupable? __result, int __state, bool __runOriginal)
+        private static void AfterTake(Pickupable __instance, Pickupable? __result, int __state, bool __runOriginal)
         {
             var t = active;
-            if (t == null || __state < 0 || !__runOriginal || __result == null) return;
+            if (t == null || !__runOriginal || __result == null) return;
             try
             {
+                if (t.delivering != null && t.delivering.Inputs.Any(p => ReferenceEquals(p, __instance)) &&
+                    NativePatchCallers.DirectCaller(TakeMethod) == CompleteMethod) t.delivering.Taken = __result;
+                if (__state < 0) return;
                 if (__result.KPrefabID == null || Id(__result) < 0 || t.lineage.Count >= 512) { t.lost = true; return; }
                 t.lineage[Id(__result)] = __state;
             }
@@ -226,6 +321,36 @@ namespace OniPlayerTests
             internal int Item, Source;
             internal float Kelvin, Mass, Before;
             internal Job? Assignment;
+            internal bool NativeTakeStore;
+        }
+
+        private static void BeforePartialMerge(Storage dest_storage, GameObject source_go, PrimaryElement source_pe, out List<int>? __state)
+        {
+            __state = null;
+            var t = active;
+            if (t == null || dest_storage == null || source_go == null || source_pe == null || source_pe.ElementID != SimHashes.Ceramic) return;
+            try
+            {
+                var pickup = source_go.GetComponent<Pickupable>();
+                var ids = new List<int>();
+                if (pickup != null && t.Root(pickup) >= 0) ids.Add(Id(pickup));
+                foreach (var item in dest_storage.items)
+                {
+                    var stored = item == null ? null : item.GetComponent<Pickupable>();
+                    if (stored != null && t.Root(stored) >= 0) ids.Add(Id(stored));
+                }
+                if (ids.Count != 0 || dest_storage == t.storage) __state = ids;
+            }
+            catch (Exception) { t.lost = true; }
+        }
+
+        private static void AfterPartialMerge(bool __result, bool __runOriginal, List<int>? __state)
+        {
+            var t = active;
+            if (t == null || !__runOriginal || !__result || __state == null) return;
+            // This native path exchanges mass and heat directly, without passing through Take, Absorb or Store.
+            foreach (int id in __state) t.lineage.Remove(id);
+            t.lost = true;
         }
 
         private static void BeforeStore(Storage __instance, GameObject go, bool is_deserializing, out Deposit? __state)
@@ -239,8 +364,11 @@ namespace OniPlayerTests
                 if (e == null || e.ElementID != SimHashes.Ceramic || pickup == null) return;
                 if (t.storing) { t.lost = true; return; }
                 t.storing = true;
+                bool paired = t.delivering != null && ReferenceEquals(t.delivering.Taken, pickup) &&
+                    NativePatchCallers.DirectCaller(StoreMethod) == CompleteMethod;
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
-                    Before = __instance.GetMassAvailable(SimHashes.Ceramic), Assignment = t.delivering };
+                    Before = __instance.GetMassAvailable(SimHashes.Ceramic), NativeTakeStore = paired, Assignment = paired ? t.delivering?.Worker : null };
+                if (paired) t.delivering!.Taken = null;
             }
             catch (Exception) { t.lost = true; }
         }
@@ -256,7 +384,9 @@ namespace OniPlayerTests
                 if (!__runOriginal || after <= __state.Before) { t.lost = true; return; }
                 var job = __state.Assignment;
                 if (t.transfers.Count >= 48) { t.lost = true; return; }
-                t.transfers.Add(new JObject { ["phase"] = job?.Phase ?? t.phase, ["binId"] = t.binId, ["world"] = t.world,
+                int actualCell = Grid.PosToCell(__instance.gameObject);
+                t.transfers.Add(new JObject { ["phase"] = job?.Phase ?? t.phase, ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
+                    ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,
                     ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
@@ -277,7 +407,8 @@ namespace OniPlayerTests
         {
             if (!ownsFixture() || !StorageBinFixture.InWorld(storage.gameObject, world, out int pos) || pos != cell)
                 throw new InvalidOperationException("The selected bin is no longer in the authorized scene.");
-            return new JObject { ["ready"] = true, ["phase"] = phase, ["world"] = world, ["binId"] = binId, ["cell"] = cell,
+            return new JObject { ["ready"] = true, ["phase"] = phase, ["world"] = (int)Grid.WorldIdx[pos],
+                ["binId"] = storage.GetComponent<KPrefabID>().InstanceID, ["cell"] = pos,
                 ["lowK"] = Bound("LowLimit"), ["highK"] = Bound("HighLimit"), ["acceptsCeramic"] = filter.ContainsTag(ceramic),
                 ["lost"] = lost || storing, ["startTime"] = start, ["endTime"] = Now, ["decisions"] = decisions.DeepClone(),
                 ["transfers"] = transfers.DeepClone(), ["outstandingJobs"] = jobs.Count };
@@ -294,8 +425,8 @@ namespace OniPlayerTests
 
         public void Dispose()
         {
-            if (active != this) return;
-            active = null;
+            if (Detached || (active != null && active != this)) return;
+            if (active == this) active = null;
             Detached = true;
             foreach (var method in hooks)
             {
