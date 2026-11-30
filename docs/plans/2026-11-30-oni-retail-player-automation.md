@@ -9,6 +9,17 @@ Screenshots, desktop automation and physical keyboard injection are outside this
 
 ## Baseline and decisions
 
+### Shared-profile smoke amendment
+
+On 30 November 2026 the maintainer authorized a windowed smoke test on the current Windows account using the normal ONI profile.
+ONI may update its usual player log, preferences and mod status for this test.
+Use the matching installed Local product, a separate QA companion and a working copy of a named disposable QA colony.
+Record this attempt as shared-profile smoke evidence.
+It can demonstrate loading the named fixture and advancing the simulation.
+Isolation, the rest of the gameplay suite and the release acceptance checks retain their original evidence requirements.
+
+### Release reference
+
 The inspected ONI repository commit is `f3b5f5531930318f7311573f578cf4a571bdccfc`.
 Candidate `2026.11.30`, run `20261130T075326.6271699Z-fc2f4a5ad08d8239`, has content digest `26e619e0f002f5d248c3b0a2e80c6de6568ec2ab61ef02334d4a59c59ca374c9`.
 Its required TRX recorded 1,036 passing tests.
