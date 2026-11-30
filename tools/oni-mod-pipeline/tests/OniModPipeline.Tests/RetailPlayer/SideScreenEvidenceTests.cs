@@ -20,6 +20,7 @@ public sealed class SideScreenEvidenceTests
     [Arguments("wrong-unit", "failed", "passed", "passed")]
     [Arguments("hidden-warning", "failed", "passed", "passed")]
     [Arguments("swallowed-camera-release", "passed", "inconclusive", "passed")]
+    [Arguments("unobserved-latch", "passed", "inconclusive", "passed")]
     public async Task Evaluate_KeepsFieldCameraAndPhysicalSupplyEvidenceIndependent(string trial, string e, string k, string d)
     {
         var p = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 0, 303, 45, true);
@@ -42,13 +43,15 @@ public sealed class SideScreenEvidenceTests
         var camera = new[] { "closed", "open", "focused", "released" }.Select((stage, i) => new { stage, action = "PanRight", binding = "D",
             startFrame = 20 * i + 2, endFrame = 20 * i + 15, beforeX = 12.0, heldX = stage == "focused" && trial != "camera-leak" || trial == "no-camera-control" ? 12 : 14,
             afterX = stage == "focused" ? 12 : 14, downConsumed = trial != "missing-dispatch", upConsumed = true, actionReleased = true,
+            cameraPanningAfter = trial == "unobserved-latch" ? (bool?)null : false,
             cameraDownConsumed = stage != "focused", cameraUpConsumed = stage != "focused" && trial != "swallowed-camera-release",
             fieldDownConsumed = stage == "focused", fieldUpConsumed = stage == "focused",
             focusBefore = Focus(i != 0, i == 2 ? "high" : ""), focusHeld = Focus(i != 0, i == 2 ? "high" : "") });
         var transfer = new { phase = "relaxed", assignmentPhase = "relaxed", nativeTakeStore = true, item = 50, source = trial == "wrong-source" ? 11 : 12,
             worker = 14, chore = 81, choreStart = 33, time = 38, kg = 200, beforeKg = 10, afterKg = 210, kelvin = 336,
             binId = trial == "wrong-destination" ? 41 : 40, cell = 301, world = 0, effectiveHighK = 0 };
-        var f = JsonSerializer.SerializeToElement(new { observationVersion = 2, world = 0, binId = 40, cell = 301, startTime = 20, startFrame = 1, unit = "celsius", complete = true,
+        var f = JsonSerializer.SerializeToElement(new { observationVersion = 2, nativeUnitSuffix = trial == "retail-celsius-suffix" ? "ºC" : "°C",
+            world = 0, binId = 40, cell = 301, startTime = 20, startFrame = 1, unit = "celsius", complete = true,
             editingComplete = true, edits, keys, camera, delivery = new { startTime = 32, endTime = 40, binId = 40, cell = 301, world = 0,
                 highK = 0, acceptsCeramic = true, lost = false, transfers = new[] { transfer } } });
         var result = SideScreenEvidence.Evaluate(p, f, 0, 19.0);

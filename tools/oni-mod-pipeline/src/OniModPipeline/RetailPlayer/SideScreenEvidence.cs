@@ -15,7 +15,8 @@ internal static class SideScreenEvidence
     internal const string Scenario = "temperature-side-screen";
     internal const int CurrentEvaluationVersion = 2;
 
-    internal static SideScreenResults Evaluate(StorageBinPlan p, JsonElement facts, int world, double lastTick, int version = CurrentEvaluationVersion)
+    internal static SideScreenResults Evaluate(StorageBinPlan p, JsonElement facts, int world, double lastTick,
+        int version = CurrentEvaluationVersion, bool replayFirstObservation = false)
     {
         p.Validate();
         if (version is not (1 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown side-screen evaluation version.");
@@ -29,7 +30,11 @@ internal static class SideScreenEvidence
         if (world != p.World || facts.GetProperty("world").GetInt32() != world || facts.GetProperty("cell").GetInt32() != p.Cell ||
             id.GetInt32() != p.BinId || !double.IsFinite(lastTick) || facts.GetProperty("startTime").GetDouble() < lastTick)
             throw new InvalidDataException("The observed side screen differs from the designated bin, world or session.");
-        return new(Editing(facts, version), Keyboard(facts, version), Delivery(p, facts, lastTick));
+        bool currentObservations = version >= 2 && !replayFirstObservation;
+        if (currentObservations && (!facts.TryGetProperty("observationVersion", out var observed) || observed.GetInt32() != 2 ||
+            string.IsNullOrWhiteSpace(SmokeEvidence.Text(facts, "nativeUnitSuffix"))))
+            throw new InvalidDataException("The current side-screen record requires its native observation version and unit suffix.");
+        return new(Editing(facts, version, currentObservations), Keyboard(facts, version, currentObservations), Delivery(p, facts, lastTick));
     }
 
     private static bool Flag(JsonElement e, string key) => e.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
@@ -42,7 +47,7 @@ internal static class SideScreenEvidence
             Flag(f, "lowCapture") == (field == "low") && Flag(f, "highCapture") == (field == "high");
     }
 
-    private static SmokeVerdict Editing(JsonElement f, int version)
+    private static SmokeVerdict Editing(JsonElement f, int version, bool currentObservations)
     {
         var (l, h, bad, suffix) = SmokeEvidence.Text(f, "unit") switch {
             "celsius" => ("10", "30", "40", "°C"), "fahrenheit" => ("50", "86", "104", "°F"), "kelvin" => ("283", "303", "313", "K"),
@@ -80,7 +85,7 @@ internal static class SideScreenEvidence
                     return new("failed", "The observed TMP edit or Delete event differs at " + name + ".");
             }
             if (name == "invalid" && (string.IsNullOrWhiteSpace(SmokeEvidence.Text(row, "feedback")) ||
-                (version >= 2 && f.TryGetProperty("observationVersion", out var observed) && observed.GetInt32() >= 2 && !Flag(row, "feedbackActive"))))
+                (currentObservations && !Flag(row, "feedbackActive"))))
                 return new("failed", "An invalid range produced no visible validation feedback.");
             previous = frame;
         }
@@ -88,7 +93,7 @@ internal static class SideScreenEvidence
         return new("passed", "High-first editing, a rejected draft, TMP Delete and the native Clear button preserved the expected limits and responsive frames.");
     }
 
-    private static SmokeVerdict Keyboard(JsonElement f, int version)
+    private static SmokeVerdict Keyboard(JsonElement f, int version, bool currentObservations)
     {
         var rows = f.GetProperty("camera").EnumerateArray().ToArray();
         if (rows.Length != 4 || SmokeEvidence.Text(f, "keyboardIssue") is { Length: > 0 })
@@ -98,6 +103,8 @@ internal static class SideScreenEvidence
         for (int i = 0; i < rows.Length; i++)
         {
             var row = rows[i]; bool focused = i == 2; string wanted = focused ? "high" : "";
+            if (currentObservations && (!row.TryGetProperty("cameraPanningAfter", out var latch) || latch.ValueKind != JsonValueKind.False))
+                return new("inconclusive", "The released camera latch was not observed.");
             string? mapped = SmokeEvidence.Text(row, "binding"); binding ??= mapped;
             if (SmokeEvidence.Text(row, "stage") != stages[i] || SmokeEvidence.Text(row, "action") != "PanRight" || string.IsNullOrWhiteSpace(mapped) || mapped != binding ||
                 !Focus(row.GetProperty("focusBefore"), wanted, i != 0) || !Focus(row.GetProperty("focusHeld"), wanted, i != 0) ||

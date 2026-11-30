@@ -77,7 +77,9 @@ internal static class RetailPlayerCommand
                     if (result.GetValue(scenario) == SideScreenEvidence.Scenario)
                     {
                         var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing UI fixture.");
-                        controls = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
+                        bool firstObservation = !record.TryGetProperty("sideScreenEvaluationVersion", out var originalVersion) || originalVersion.GetInt32() == 1;
+                        controls = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(),
+                            record.GetProperty("lastTime").GetDouble(), replayFirstObservation: firstObservation);
                         outcome = StorageBinDelivery.Reconcile(controls.Combined, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
                             record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
                         version = SideScreenEvidence.CurrentEvaluationVersion;
