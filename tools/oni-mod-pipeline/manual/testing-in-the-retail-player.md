@@ -189,6 +189,29 @@ Changes to result reporting can be checked against those records without startin
 The comparison output shows the original arm verdict and the current assessment for each process.
 A physical deposit with unknown pile origin can count toward the native recipe mass, while a positive control requires a deposit from the designated source.
 
+### Run the combined side-screen checks
+
+Run `test-in-game side-screen` with the smoke inputs, `--inventory-result`, the existing standard `--bin-cell`, and `--phase-seconds` for the post-clear delivery.
+The bin must start with disabled limits.
+On the authorized shared account choose `--shared-profile-ui`.
+Use `--enable-ceramic-in-copy` when the selected bin needs Ceramic enabled for its ordinary delivery control.
+The companion uses the real widget, TMP editing, the Clear button and matched Klei camera press/release events.
+One player start produces separate editing, keyboard and delivery verdicts.
+Use `inspect-result --scenario temperature-side-screen --profile-scope shared-profile-ui` with the exact result, hashes and launch mode to read the original record.
+Add `--reassess` to apply current evaluator rules to that record without another game start.
+
+### Inspect a private save before a round trip
+
+```powershell
+oni-mod-pipeline test-in-game inspect-save-fixture --fixture $qaSave --fixture-sha256 $saveDigest
+```
+
+The read-only inspector supports native save formats 7.38 and 7.39.
+It checks the SHA-256, reads the producer's serialization schemas and reports stored bin and tile identities, positions and temperature bounds.
+Two files with the same colony identity hash are checkpoints of the same colony.
+Missing or indistinguishable bin and tile limits leave the persistence fixture unavailable.
+The live save/reload case must still establish the designated world, session change and subsequent deliveries.
+
 ### Inspect the smoke record
 
 The runner prints the path to `<results>/<candidate-digest>/<attempt-id>/result.json`.

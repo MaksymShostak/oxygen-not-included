@@ -59,7 +59,8 @@ The trial may place one tile if needed, select Ceramic through the tile's normal
 Record the actual tile and world.
 The separate human release check explicitly covers a rocket-interior tile.
 The maintainer subsequently approved two shared-profile construction arms in separate fresh Blueprints copies, as specified under SLICE-004.
-Save/reload, UI, support reporting and headless qualification retain their original requirements.
+The maintainer also authorized combined live editing, keyboard routing and subsequent Ceramic supply on the original standard bin in a fresh private Blueprints copy.
+Native saving, support reporting and headless qualification retain their original profile requirements.
 [Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
 
 ### Storage Bin results on retail build 764961
@@ -357,6 +358,13 @@ All 669 pipeline tests passed at `b6d6421`.
 ### SLICE-005. Round-trip saved settings and reject stale colony state
 
 **REQ-005 · DEC-004–006.**
+The supplied historical `Blueprints 0.sav` has SHA-256 `4b8c75668eea068561b19284b3f77dbe70f700078c9176acf7c871e16200376b`, producer build 744825 and save format 7.38.
+The read-only native prefab inventory found 55 prefab groups and no standard bin, Smart Storage Bin or Storage Tile.
+Its legacy building-limit migration case is unavailable.
+The current 7.39 fixture has 57 groups, one standard bin and one Smart Storage Bin, with disabled temperature limits in both serialized components.
+Both files report the same colony identity.
+Use `inspect-save-fixture` to check a replacement save's producer-recorded identities and bounds before launching a player.
+A native round trip still requires a private save environment and a distinguishable second colony.
 Maintain the project's current-build fixture recipe and a description of the maintainer-supplied historical colony.
 Record each fixture's producer game and mod versions, input digest, DLCs, world-local cells, building roles, starting limits and expected reachable material.
 For the current fixture, record the colony seed, generation settings and the steps from a new game to the first native checkpoint.
@@ -384,6 +392,15 @@ The test uses state and file evidence and never collects or judges images.
 ### SLICE-006. Exercise live side-screen editing and keyboard routing
 
 **REQ-006, REQ-007 · DEC-002, DEC-004.**
+Attempt `789f07cb4cb84886b1f61b9380d2244a` exercised editing, keyboard routing and post-clear delivery together on build 764961 with the frozen candidate.
+ONI displayed 30 °C when the upper limit was entered first and stored 303 K. Adding a 10 °C lower limit stored 283 K. The invalid 40 °C lower draft left both committed limits intact and produced validation text.
+Programmatic Delete events went through the focused TMP editor, and the separate native Clear button also disabled the limit.
+The released bin received 200 kg from the hot source at 336.59 K.
+The same mapped D action panned the camera with the panel closed, open and released.
+With the high field focused its input screen consumed the press and release; the camera X coordinate remained 175.324554.
+The original evaluator used U+00B0 for the degree sign. The retail Celsius suffix uses U+00BA.
+Version 2 reassesses the recorded field values, camera routing and delivery as passed while preserving the original verdict.
+This run recorded validation text and prior committed values; newer observations also record whether the feedback row is active.
 Use a windowed QA player.
 Start with an eligible building whose limits are disabled, open its live side screen and record the EventSystem selection, TMP field focus, displayed units and values, and persisted limits.
 Enter the upper bound first, edit both fields, commit, and exercise the clearing behavior.

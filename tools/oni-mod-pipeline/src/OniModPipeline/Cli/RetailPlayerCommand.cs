@@ -39,6 +39,7 @@ internal static class RetailPlayerCommand
             }
         });
         command.Subcommands.Add(inspect);
+        command.Subcommands.Add(CreateInspectSave());
         command.Subcommands.Add(CreatePlayerCommand("smoke"));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFixtureEvidence.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinDelivery.Scenario));
@@ -101,6 +102,29 @@ internal static class RetailPlayerCommand
             }
         });
         return inspect;
+    }
+
+    private static Command CreateInspectSave()
+    {
+        var command = new Command("inspect-save-fixture", "Read producer-stored bin and tile identities and temperature bounds without loading the game.");
+        var file = new Option<string>("--fixture") { Required = true };
+        var hash = new Option<string>("--fixture-sha256") { Required = true };
+        command.Options.Add(file); command.Options.Add(hash);
+        command.SetAction((result, token) =>
+        {
+            try
+            {
+                var facts = SaveFixtureInspector.Read(result.GetValue(file)!, result.GetValue(hash)!, token);
+                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(facts, StorageBinDelivery.Wire));
+                return Task.FromResult(0);
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                result.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return Task.FromResult((int)PipelineExitCode.InvalidInput);
+            }
+        });
+        return command;
     }
 
     private static Command CreatePlayerCommand(string scenario)
