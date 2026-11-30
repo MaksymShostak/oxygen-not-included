@@ -15,10 +15,11 @@ namespace OniPlayerTests
         internal string Nonce { get; }
         internal string Scope { get; }
         internal int HostId { get; }
+        internal long HostStartedMs { get; }
         internal System.DateTime DeadlineUtc { get; }
 
-        private RunPermit(string attempt, string nonce, string scope, int pid, System.DateTime deadline)
-        { Attempt = attempt; Nonce = nonce; Scope = scope; HostId = pid; DeadlineUtc = deadline; }
+        private RunPermit(string attempt, string nonce, string scope, int pid, long startedMs, System.DateTime deadline)
+        { Attempt = attempt; Nonce = nonce; Scope = scope; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; }
 
         internal static RunPermit? Read(string accountLocalData)
         {
@@ -45,7 +46,7 @@ namespace OniPlayerTests
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
             if (owner.HasExited || (long?)auth["hostStartedMs"] != startMs) return null;
-            return new RunPermit(id, nonce, scope, pid, deadline);
+            return new RunPermit(id, nonce, scope, pid, startMs, deadline);
         }
 
         // The Windows retail Mono Process.SessionId getter returns zero for every process.

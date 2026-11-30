@@ -83,7 +83,7 @@ namespace OniPlayerTests
                 nonce = challenge;
                 int pid = (int?)message["hostProcessId"] ?? 0;
                 expiresUtc = permit.DeadlineUtc;
-                if (pid != permit.HostId || !channel.IsServerProcess(pid) || expiresUtc <= System.DateTime.UtcNow)
+                if (pid != permit.HostId || !channel.IsAuthorizedServer(permit) || expiresUtc <= System.DateTime.UtcNow)
                     throw new InvalidDataException("The QA request is not owned by a live local runner.");
                 host = Process.GetProcessById(pid);
                 var identity = Identity((string?)message["profileScope"] == "isolated");

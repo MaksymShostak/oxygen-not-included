@@ -2,7 +2,7 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
-using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -17,14 +17,25 @@ namespace OniPlayerTests
         private readonly NamedPipeClientStream pipe;
         private readonly UTF8Encoding utf8 = new UTF8Encoding(false, true);
 
-        internal SmokeConnection(NamedPipeClientStream pipe) => this.pipe = pipe;
+        private SmokeConnection(NamedPipeClientStream pipe) => this.pipe = pipe;
 
-        internal bool IsServerProcess(int id) =>
-            GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out uint pid) && pid == id;
+        internal static SmokeConnection? ConnectAuthorized(RunPermit permit)
+        {
+            // The host restricts its server ACL to the current user. The retail client independently
+            // verifies that user's token and the expected process before exchanging any frames.
+            var pipe = new NamedPipeClientStream(".", "OniPlayerTests.v1." + permit.Attempt,
+                PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+            try
+            {
+                pipe.Connect(0);
+                if (WindowsPipePeer.Matches(pipe.SafePipeHandle, permit)) return new SmokeConnection(pipe);
+                pipe.Dispose();
+                return null;
+            }
+            catch { pipe.Dispose(); throw; }
+        }
 
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetNamedPipeServerProcessId(IntPtr pipeHandle, out uint processId);
+        internal bool IsAuthorizedServer(RunPermit permit) => WindowsPipePeer.Matches(pipe.SafePipeHandle, permit);
 
         private void Write(JObject outgoing)
         {
