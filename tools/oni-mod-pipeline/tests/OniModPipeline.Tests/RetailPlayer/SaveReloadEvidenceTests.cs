@@ -6,6 +6,18 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed class SaveReloadEvidenceTests
 {
     [Test]
+    public async Task Reassessment_ListsOnlyWorkersQualifyingForTheChosenTileAndMaterial()
+    {
+        var chosen = JsonSerializer.SerializeToElement(new { id = 21, world = 9, element = "Glass" });
+        var transfers = new[] {
+            JsonSerializer.SerializeToElement(new { worker = 42, binId = 21, element = "Glass", time = 30, assignmentWorld = 0, workerWorldAtDeposit = 9 }),
+            JsonSerializer.SerializeToElement(new { worker = 43, binId = 21, element = "Glass", time = 30 }),
+            JsonSerializer.SerializeToElement(new { worker = 44, binId = 21, element = "Copper", time = 30, assignmentWorld = 9, workerWorldAtDeposit = 9 }) };
+        var accepted = transfers.Where(t => SaveReloadEvidence.SelectedTileDelivery(t, chosen, 40, 20, 2)).Select(t => t.GetProperty("worker").GetInt32());
+        await Assert.That(accepted.SequenceEqual(new[] { 42 })).IsTrue();
+    }
+
+    [Test]
     public async Task PrivateBoarding_RequiresTheOperatorToSelectTheTileBeforeOpeningAnySave()
     {
         var selection = new SaveReloadSelection("current", 10, null, "never-open.sav", "", 45, BoardForSupply: true);

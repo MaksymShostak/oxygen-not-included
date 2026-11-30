@@ -160,9 +160,9 @@ internal static class SaveReloadEvidence
             return new(gameplay, null, null, null);
         int selected = board.GetProperty("worker").GetInt32();
         if (gameplay.Deliveries.Status != "passed") return new(gameplay, selected, null, null);
-        int tile = board.GetProperty("tileId").GetInt32();
+        var chosenTile = board.GetProperty("tileSource");
         int[] workers = facts.GetProperty("supply").GetProperty("transfers").EnumerateArray()
-            .Where(t => t.GetProperty("binId").GetInt32() == tile && t.GetProperty("time").GetDouble() >= entered.GetDouble())
+            .Where(t => SelectedTileDelivery(t, chosenTile, selected, entered.GetDouble(), CurrentEvaluationVersion))
             .Select(t => t.GetProperty("worker").GetInt32()).Distinct().Order().ToArray();
         return new(gameplay, selected, workers, workers.Contains(selected));
     }
@@ -194,15 +194,20 @@ internal static class SaveReloadEvidence
                 source.GetProperty("id").GetInt32() != target.GetProperty("id").GetInt32() || source.GetProperty("world").GetInt32() != target.GetProperty("world").GetInt32() ||
                 source.GetProperty("availableKg").GetDouble() <= 0 || source.GetProperty("kelvin").GetDouble() < target.GetProperty("lowK").GetInt32() ||
                 (int)source.GetProperty("kelvin").GetDouble() >= target.GetProperty("highK").GetInt32() ||
-                !transfers.Any(t => t.GetProperty("binId").GetInt32() == target.GetProperty("id").GetInt32() && SmokeEvidence.Text(t, "element") == SmokeEvidence.Text(source, "element") &&
-                    (name != "tileSource" || (t.GetProperty("time").GetDouble() >= entered &&
-                        (t.GetProperty("worker").GetInt32() == worker ||
-                         (version == CurrentEvaluationVersion && t.GetProperty("worker").GetInt32() >= 0 &&
-                          WorkerReachedTarget(t, world, version: 1)))))))
+                !transfers.Any(t => name == "tileSource" ? SelectedTileDelivery(t, source, worker, entered, version) :
+                    t.GetProperty("binId").GetInt32() == target.GetProperty("id").GetInt32() && SmokeEvidence.Text(t, "element") == SmokeEvidence.Text(source, "element")))
                 return new("inconclusive", "The selected material and worker could not be matched to both restored targets.");
         }
         return new("passed", version == 1 ? "One Duplicant boarded the grounded rocket and delivered the selected material to the restored tile. The restored bin also received an in-range delivery."
             : "The assigned Duplicant boarded the grounded rocket. ONI scheduled verified in-range deliveries to both restored targets.");
+    }
+
+    internal static bool SelectedTileDelivery(JsonElement transfer, JsonElement source, int boarder, double entered, int version)
+    {
+        int worker = transfer.GetProperty("worker").GetInt32();
+        return worker >= 0 && transfer.GetProperty("binId").GetInt32() == source.GetProperty("id").GetInt32() &&
+            SmokeEvidence.Text(transfer, "element") == SmokeEvidence.Text(source, "element") && transfer.GetProperty("time").GetDouble() >= entered &&
+            (worker == boarder || (version == CurrentEvaluationVersion && WorkerReachedTarget(transfer, source.GetProperty("world").GetInt32(), 1)));
     }
 
     private static bool WorkerReachedTarget(JsonElement transfer, int targetWorld, int version)
