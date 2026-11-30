@@ -29,6 +29,7 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
 {
     internal SaveReloadPlan Read(RetailPlayerInputs inputs, CancellationToken token)
     {
+        if (BoardForSupply && TileId == null) throw new InvalidDataException("A private boarding order requires an explicitly selected --tile-id.");
         SmokeWorkspace.CheckPath(SentinelPath);
         var source = SaveFixtureInspector.Read(inputs.Fixture.Path, inputs.Fixture.Sha256, token);
         var sentinel = SaveFixtureInspector.Read(SentinelPath, SentinelHash, token);
@@ -120,7 +121,9 @@ internal static class SaveReloadEvidence
             p.ObservationSeconds, reload.GetProperty("lastTime").GetDouble());
         if (p.BoardForSupply && delivery.Status != "failed")
         {
-            if (!f.TryGetProperty("boarding", out var boarding) || !boarding.TryGetProperty("enteredAt", out _))
+            if (f.TryGetProperty("boarding", out var boarding) && boarding.TryGetProperty("groundedThroughout", out var grounded) && grounded.ValueKind == JsonValueKind.False)
+                delivery = new("failed", "A rocket launch was requested or observed during private boarding.");
+            else if (boarding.ValueKind != JsonValueKind.Object || !boarding.TryGetProperty("enteredAt", out _))
                 delivery = new("inconclusive", "The requested Duplicant was not observed boarding the restored rocket.");
             else
                 delivery = CheckBoarding(boarding, reload, f, delivery);

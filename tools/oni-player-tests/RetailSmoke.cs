@@ -170,7 +170,8 @@ namespace OniPlayerTests
                 {
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f; VerifySampleSource();
                     rocketSupply?.Observe();
-                    if (binTrial!.CanReport) { saveTrial!.Facts["supply"] = binTrial.Report(); FinishSave(null); }
+                    if (rocketSupply == null ? binTrial!.CanReport : binTrial!.CanReportAfterBoarding(rocketSupply))
+                    { saveTrial!.Facts["supply"] = binTrial.Report(); FinishSave(null); }
                 }
                 else if (phase == Phase.Support)
                 {

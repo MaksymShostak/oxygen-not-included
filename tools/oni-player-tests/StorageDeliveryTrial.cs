@@ -619,6 +619,9 @@ namespace OniPlayerTests
             (persistence != null ? coldDelivered && hotDelivered : construction != null ? !construction.Enabled && hotDelivered && construction.FetchComplete :
                 phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(alternateStorage == null ? transfers : fallbackTransfers)) : hotDelivered);
 
+        internal bool CanReportAfterBoarding(RocketSupplyFixture boarding) => lost || forbidden || Now - start >= seconds ||
+            (coldDelivered && hotDelivered && boarding.HasSelectedDeposits(transfers.Concat(fallbackTransfers)));
+
         internal JObject Report()
         {
             if (persistence != null)

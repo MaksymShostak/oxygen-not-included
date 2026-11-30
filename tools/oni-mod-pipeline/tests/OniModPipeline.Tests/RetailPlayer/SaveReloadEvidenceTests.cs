@@ -6,6 +6,14 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed class SaveReloadEvidenceTests
 {
     [Test]
+    public async Task PrivateBoarding_RequiresTheOperatorToSelectTheTileBeforeOpeningAnySave()
+    {
+        var selection = new SaveReloadSelection("current", 10, null, "never-open.sav", "", 45, BoardForSupply: true);
+        var exception = await Assert.That(() => selection.Read(null!, CancellationToken.None)).Throws<InvalidDataException>();
+        await Assert.That(exception!.Message).Contains("--tile-id");
+    }
+
+    [Test]
     [Arguments("both", "passed")]
     [Arguments("different-worker", "inconclusive")]
     [Arguments("takeoff", "failed")]
@@ -37,6 +45,7 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("parent-world", "passed", "failed", "inconclusive")]
     [Arguments("no-tile-opportunity", "passed", "passed", "inconclusive")]
     [Arguments("out-of-range", "passed", "passed", "failed")]
+    [Arguments("launch-before-entry", "passed", "passed", "failed")]
     [Arguments("missing-checkpoint-digest", "passed", "failed", "inconclusive")]
     [Arguments("write-other-session", "passed", "failed", "inconclusive")]
     [Arguments("wrong-terminal-scene", "passed", "failed", "inconclusive")]
@@ -47,6 +56,7 @@ public sealed class SaveReloadEvidenceTests
         var b = new SavedRole(10, 5, 6, true, 0, 303);
         var t = test == "legacy-absent-tile" ? new SavedRole(20, 7, 8, false, null, null) : new SavedRole(20, 7, 8, true, 265, 300);
         var p = new SaveReloadPlan("legacy", 679336, sha, colony, other, otherSha, b, [t], null, 30);
+        if (test == "launch-before-entry") p = p with { HistoryProtocol = 2, BoardForSupply = true };
         object Target(SavedRole role, bool tile, int lo, int hi, bool reload = false) => new { id = role.Id, prefab = tile ? "StorageTile" : "StorageLocker",
             x = role.X, y = role.Y, world = tile ? 3 : 0, cell = tile ? 505 : 111, component = true,
             moduleInterior = tile && !(reload && test == "parent-world"), craftId = tile ? 75 : -1,
@@ -64,7 +74,8 @@ public sealed class SaveReloadEvidenceTests
             nativeTakeStore = true, worker = 14, chore = 85, item = 50, kg = 20, beforeKg = 100, afterKg = 120, kelvin = test == "out-of-range" ? 339 : 300,
             choreStart = 25, time = 30 };
         var facts = JsonSerializer.SerializeToElement(new { before, written, sentinel, reloaded, lastStage = test == "wrong-terminal-scene" ? "sentinel" : "checkpoint", terminalWorld = 0,
-            checkpointSha256 = test == "missing-checkpoint-digest" ? null : outputSha,
+            checkpointSha256 = test == "missing-checkpoint-digest" ? null : outputSha, historyPrivate = true,
+            boarding = test == "launch-before-entry" ? new { groundedThroughout = false } : null,
             supply = new { startTime = 23, endTime = 35, lost = false, transfers = test == "no-tile-opportunity" ? new[] { Deposit(false) } : [Deposit(false), Deposit(true)] } });
         var disk = JsonSerializer.SerializeToElement(new { build = 764961, sha256 = test == "wrong-checkpoint" ? sha : outputSha, colonyIdentitySha256 = colony,
             targets = new[] { new { savedId = 10, x = 5, y = 6, prefab = "StorageLocker", hasStoredLimit = true, lowK = 245, highK = 315 },

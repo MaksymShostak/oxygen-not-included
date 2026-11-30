@@ -31,7 +31,6 @@ namespace OniPlayerTests
             craft = Components.Clustercrafts.Items.Single(c => c != null && world != null && world.IsModuleInterior &&
                 ReferenceEquals(c.ModuleInterface?.GetInteriorWorld(), world));
             var capsule = craft.ModuleInterface.GetPassengerModule();
-            var module = capsule.GetComponent<PassengerRocketModule>();
             var door = capsule.GetComponent<ClustercraftExteriorDoor>();
             if (craft.Status != Clustercraft.CraftStatus.Grounded || craft.ModuleInterface.IsLaunchRequested() || door == null || !door.HasTargetWorld() ||
                 !ReferenceEquals(door.GetTargetWorld(), world) || door.GetInteriorDoor() == null)
@@ -61,22 +60,22 @@ namespace OniPlayerTests
             Facts["worker"] = worker.GetComponent<KPrefabID>().InstanceID;
             Facts["initialMembers"] = members; Facts["alreadyAssigned"] = assigned;
             Facts["startedAt"] = GameClock.Instance.GetTimeAsDouble();
-            if (!assigned) group.SetMember(proxy, true);
+            if (!assigned)
+            {
+                // Changing the roster refreshes other passenger modules. An existing boarding or launch request could redirect their crew.
+                var passengers = Components.Clustercrafts.Items.Where(c => c != null && c.Status == Clustercraft.CraftStatus.Grounded)
+                    .Select(c => c.ModuleInterface?.GetPassengerModule()?.GetComponent<PassengerRocketModule>());
+                if (passengers.Any(p => p != null && p.ShouldCrewGetIn()))
+                    throw new InvalidOperationException("Another active crew order prevents a single-worker roster edit.");
+                group.SetMember(proxy, true);
+            }
             Facts["assignedMembers"] = group.GetMembers().Count;
             if (!group.CheckMinionIsMember(proxy) || group.GetMembers().Count != members + (assigned ? 0 : 1))
                 throw new InvalidOperationException("The native capsule roster did not confirm the single crew assignment.");
-            if (group.GetMembers().Count == 1)
-            {
-                module.RequestCrewBoard(PassengerRocketModule.RequestCrewState.Request);
-                Facts["order"] = "request-crew";
-            }
-            else
-            {
-                // A request to the whole capsule would move other crew. Use the same one-person Move To command the player can issue.
-                var move = worker.gameObject.GetSMI<MoveToLocationMonitor.Instance>();
-                if (move == null || !worker.GetComponent<Navigator>().CanReach(insideCell)) throw new InvalidOperationException("The assigned Duplicant cannot walk to the interior door.");
-                move.MoveToLocation(insideCell); Facts["order"] = "move-one";
-            }
+            // The capsule's group command can eject existing occupants. Address the native Move To order solely to this Duplicant.
+            var move = worker.gameObject.GetSMI<MoveToLocationMonitor.Instance>();
+            if (move == null || !worker.GetComponent<Navigator>().CanReach(insideCell)) throw new InvalidOperationException("The assigned Duplicant cannot walk to the interior door.");
+            move.MoveToLocation(insideCell); Facts["order"] = "move-one";
             SelectMaterial(bin, false);
             SelectMaterial(tile, true);
         }
@@ -91,9 +90,26 @@ namespace OniPlayerTests
                 ["initialStoredKg"] = target.MassStored(), ["lowK"] = low, ["highK"] = high };
             Facts[isTile ? "tileSource" : "binSource"] = choice;
             // Only loose, unreserved raw solids already in the target world and already within its restored interval are eligible.
+            var automaticTags = new HashSet<Tag>();
+            if (!isTile)
+            {
+                int cell = Grid.PosToCell(target.gameObject);
+                var servingArms = Components.BuildingCompletes.Items.Where(b => b != null && StorageBinFixture.InWorld(b.gameObject, world, out _))
+                    .Select(b => b.GetComponent<SolidTransferArm>()).Where(a => a != null && a.IsCellReachable(cell)).ToArray();
+                if (servingArms.Length > 0)
+                    foreach (var item in Components.Pickupables.Items)
+                    {
+                        if (item == null || item.KPrefabID == null) continue;
+                        var location = item.storage == null ? item.gameObject : item.storage.gameObject;
+                        if (StorageBinFixture.InWorld(location, world, out int sourceCell) && servingArms.Any(a => a.IsCellReachable(sourceCell)))
+                            automaticTags.Add(item.KPrefabID.PrefabTag);
+                    }
+                choice["servingTransferArms"] = servingArms.Length;
+                choice["automaticMaterialTags"] = automaticTags.Count;
+            }
             var source = Components.Pickupables.Items.Where(p => p != null && p.storage == null && p.KPrefabID != null &&
                 p.GetComponent<Clearable>() != null && p.PrimaryElement != null && p.PrimaryElement.Element.IsSolid &&
-                p.KPrefabID.PrefabTag == p.PrimaryElement.Element.tag && p.UnreservedFetchAmount > 0 &&
+                p.KPrefabID.PrefabTag == p.PrimaryElement.Element.tag && !automaticTags.Contains(p.KPrefabID.PrefabTag) && p.UnreservedFetchAmount > 0 &&
                 StorageBinFixture.InWorld(p.gameObject, world, out _) && (int)p.PrimaryElement.Temperature >= low && (int)p.PrimaryElement.Temperature < high)
                 .OrderByDescending(p => filter.ContainsTag(p.KPrefabID.PrefabTag))
                 .ThenBy(p => (p.transform.position - target.transform.position).sqrMagnitude).ThenBy(p => p.KPrefabID.InstanceID).FirstOrDefault();
@@ -110,6 +126,14 @@ namespace OniPlayerTests
             }
             else if (!filter.ContainsTag(tag)) filter.AddTagToFilter(tag);
             source.GetComponent<Clearable>().MarkForClear(false, false);
+        }
+
+        internal bool HasSelectedDeposits(IEnumerable<JToken> transfers)
+        {
+            if (Facts["enteredAt"] == null || Facts["tileSource"]?["element"] == null || Facts["binSource"]?["element"] == null) return false;
+            bool At(JToken t, string source) => (int?)t["binId"] == (int?)Facts[source]!["id"] && (string?)t["element"] == (string?)Facts[source]!["element"];
+            return transfers.Any(t => At(t, "binSource")) && transfers.Any(t => At(t, "tileSource") &&
+                (int?)t["worker"] == (int?)Facts["worker"] && (double?)t["time"] >= (double?)Facts["enteredAt"]);
         }
 
         // Only the chosen worker, capsule and tile are sampled repeatedly. Fetch observers independently witness the actual deposits.
