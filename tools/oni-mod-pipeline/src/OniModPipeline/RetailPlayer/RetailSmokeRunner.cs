@@ -14,7 +14,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal static class RetailSmokeRunner
 {
     internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string? runtimeSha, string companion,
-        string companionSha, string results, bool shared, string? provision, string launch, int seconds, TextWriter output,
+        string companionSha, string results, bool shared, string? provision, string launch, int seconds, string? confirmedAttempt, TextWriter output,
         TextWriter error, CancellationToken cancellation)
     {
         if (launch is not ("unattended" or "operator-started") || seconds <= 0 || seconds > uint.MaxValue / 1000)
@@ -24,19 +24,20 @@ internal static class RetailSmokeRunner
         var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision);
         RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
-        using var pipe = new SmokePipe("OniPlayerTests.v1." + self.SessionId);
+        string logPath = launch == "operator-started"
+            ? Path.Combine(workspace.PersistentData, "Player.log") : Path.Combine(workspace.PrivateDirectory, "Player.log");
+        SmokeWorkspace.CheckPath(logPath);
+        var installedSources = GameInstallationCandidateSource.CreateDefault();
+        RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources).CheckRunningClient(self.SessionId);
+        using var pipe = new SmokePipe("OniPlayerTests.v1." + attempt);
         string profileRoot = Path.GetDirectoryName(Path.GetDirectoryName(workspace.PrivateDirectory))!;
         SmokeWorkspace.CheckPath(profileRoot);
         Directory.CreateDirectory(profileRoot);
         string lockPath = Path.Combine(profileRoot, "profile.lock");
         SmokeWorkspace.CheckPath(lockPath);
-        using var lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        foreach (var existing in Process.GetProcessesByName("OxygenNotIncluded"))
-        {
-            using (existing)
-                if (existing.SessionId == self.SessionId)
-                    throw new InvalidOperationException("An ONI player is already open in this desktop session.");
-        }
+        using var lease = new RetailAttemptLease(lockPath);
+        WindowsPlayerInventory.RequireClosed(self);
+        lease.Reconcile(confirmedAttempt);
 
         await workspace.PrepareAsync(companionSha, cancellation).ConfigureAwait(false);
         using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -48,23 +49,25 @@ internal static class RetailSmokeRunner
         DateTime? peerStartedUtc = null;
         JsonElement? identity = null, ticks = null;
         var phase = "startup";
-        var provider = "operator";
+        var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
         bool observedLogMarkers = false;
         bool fixtureAuthorized = false;
         bool conflictingColony = false;
-        string logPath = launch == "operator-started"
-            ? Path.Combine(workspace.PersistentData, "Player.log") : Path.Combine(workspace.PrivateDirectory, "Player.log");
-        SmokeWorkspace.CheckPath(logPath);
+        bool launchRequested = false, acknowledged = false, requiresRecovery = false;
         try
         {
             // Provisioning may take time. Check the same native startup choices again immediately before launch.
             RetailStartup.Verify(game, workspace.KleiRoot);
+            WindowsPlayerInventory.RequireClosed(self);
+            var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources);
+            launchPlan.CheckRunningClient(self.SessionId);
+            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope);
             if (launch == "unattended")
             {
-                var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, GameInstallationCandidateSource.CreateDefault());
                 provider = launchPlan.ThroughSteam ? "steam" : "player";
                 var launched = Process.Start(launchPlan.Start) ?? throw new InvalidOperationException("The launch request did not start.");
+                launchRequested = true;
                 // Steam's client or short-lived forwarding process is never the owned player.
                 if (launchPlan.ThroughSteam) launched.Dispose();
                 else started = launched;
@@ -73,6 +76,7 @@ internal static class RetailSmokeRunner
             {
                 await error.WriteLineAsync("The QA runner is ready. Open the windowed retail player in this session.");
                 await error.FlushAsync();
+                launchRequested = true;
             }
             var connect = pipe.AcceptPlayerAsync(workspace.PlayerExecutable, self.SessionId, armed, token);
             if (started != null)
@@ -110,6 +114,11 @@ internal static class RetailSmokeRunner
             conflictingColony = !SmokeEvidence.SamePath(SmokeEvidence.Text(ticks.Value, "loadedPath"), workspace.FixtureCopy);
             phase = "shutdown";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "quit", attemptId = attempt, nonce }, token);
+            var terminal = await pipe.ReceiveAsync(attempt, nonce, "quitting-fixture", token);
+            if (!SmokeEvidence.SamePath(SmokeEvidence.Text(terminal, "loadedPath"), workspace.FixtureCopy) ||
+                terminal.GetProperty("world").GetInt32() != ticks.Value.GetProperty("lastWorld").GetInt32())
+                throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
+            acknowledged = true;
             await peer.WaitForExitAsync(token);
             if (peer.ExitCode != 0) verdict = new("failed", "The identified player exited with an error.");
             phase = "reconcile";
@@ -118,6 +127,8 @@ internal static class RetailSmokeRunner
             await workspace.VerifyGameAsync(token);
             var rechecked = await RetailPlayerInputs.ReadAsync(inputs.Candidate.Layout.CandidateDirectory,
                 inputs.Candidate.ContentDigest, inputs.Fixture.Path, inputs.Fixture.Sha256, token);
+            if (rechecked.Candidate.PreparedProvenanceSha256 != inputs.Candidate.PreparedProvenanceSha256)
+                throw new InvalidDataException("The indexed build provenance changed during this attempt.");
             var working = await new ContentHasher().HashFileAsync(workspace.FixtureCopy, token);
             if (working.Sha256 != rechecked.Fixture.Sha256) verdict = new("failed", "The working save changed during the smoke.");
             observedLogMarkers = await HasRunMarkersAsync(logPath, attempt, token);
@@ -141,11 +152,17 @@ internal static class RetailSmokeRunner
         finally
         {
             // Steam and unrelated operator-started processes never inherit the directly launched player's authority.
-            var owned = started ?? (fixtureAuthorized ? peer : null);
-            if (!conflictingColony && owned is { HasExited: false })
-                await StopOwnedPlayerAsync(owned, shared, error);
-            if (peer is { HasExited: false } live)
+            await RecoverPlayerAsync(shared, conflictingColony, started, peer, fixtureAuthorized,
+                owned => StopIsolatedPlayerAsync(owned, error));
+            if ((peer ?? started) is { HasExited: false } live)
                 await error.WriteLineAsync($"Player {live.Id} is still open. End this QA session before retrying.");
+            requiresRecovery = launchRequested && (peer == null || !peer.HasExited || started is { HasExited: false });
+            if (requiresRecovery)
+            {
+                lease.RequireRecovery(attempt);
+                await error.WriteLineAsync($"The launch has not been reconciled. Confirm ONI is closed, then use --reconcile-attempt {attempt} to retry.");
+            }
+            else lease.Clear();
         }
 
         using (started)
@@ -156,6 +173,7 @@ internal static class RetailSmokeRunner
                 schemaVersion = 1, runId = run, attemptId = attempt, scenario = "smoke", profileScope = workspace.Scope,
                 launchMode = launch, launchProvider = provider, playerMode = "windowed", candidateRunId = inputs.Candidate.Layout.RunId,
                 candidateDigest = inputs.Candidate.ContentDigest, fixtureSha256 = inputs.Fixture.Sha256,
+                buildProvenanceSha256 = inputs.Candidate.PreparedProvenanceSha256,
                 expectedProductSha256 = workspace.ProductHash, expectedCompanionSha256 = workspace.CompanionHash,
                 candidateBuildReferenceSha256 = workspace.BuildReferenceHash,
                 runtimeSelection = runtimeSha == null ? "candidate-reference" : "explicit-compatibility",
@@ -163,8 +181,10 @@ internal static class RetailSmokeRunner
                 processId = peer?.Id, armedUtc = armed, processStartedUtc = peerStartedUtc,
                 elapsedSeconds = clock.Elapsed.TotalSeconds, watchdogSeconds = seconds, phase,
                 gameBuild = Field(identity, "gameBuild"), activeDlc = Field(identity, "activeDlc"),
-                activeMods = Field(identity, "activeMods"), firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
+                activeMods = Field(identity, "activeMods"), steamCloudEnabled = Field(identity, "steamCloudEnabled"),
+                observedDisplayMode = Field(identity, "displayMode"), firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
+                terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
                 status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");
@@ -181,14 +201,22 @@ internal static class RetailSmokeRunner
     private static JsonElement? Field(JsonElement? record, string key) =>
         record is { } node && node.TryGetProperty(key, out var field) ? field : null;
 
-    private static async Task StopOwnedPlayerAsync(Process owned, bool shared, TextWriter error)
+    /// <summary>Recover only an owned isolated process. A shared player's active colony is unknown after EOF.</summary>
+    internal static Task RecoverPlayerAsync(bool shared, bool conflictingColony, Process? started, Process? peer,
+        bool fixtureAuthorized, Func<Process, Task> stop)
+    {
+        var owned = started ?? (fixtureAuthorized ? peer : null);
+        return !shared && !conflictingColony && owned is { HasExited: false } ? stop(owned) : Task.CompletedTask;
+    }
+
+    private static async Task StopIsolatedPlayerAsync(Process owned, TextWriter error)
     {
         try
         {
             owned.CloseMainWindow();
             using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try { await owned.WaitForExitAsync(grace.Token); }
-            catch (OperationCanceledException) when (!shared)
+            catch (OperationCanceledException)
             {
                 // Kill only the verified game process in the disposable account. Steam can have other consumers.
                 owned.Kill();

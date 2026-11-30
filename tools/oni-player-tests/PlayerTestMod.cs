@@ -18,24 +18,31 @@ namespace OniPlayerTests
             if (Application.platform != RuntimePlatform.WindowsPlayer) return;
 
             NamedPipeClientStream? pipe = null;
+            RunPermit? permit;
             try
             {
                 // An ordinary launch has no listening runner. It must create no game object or file.
                 using var process = Process.GetCurrentProcess();
-                pipe = new NamedPipeClientStream(".", "OniPlayerTests.v1." + process.SessionId,
-                    PipeDirection.InOut, PipeOptions.Asynchronous);
+                permit = RunPermit.Read(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), process.SessionId);
+                if (permit == null) return;
+                pipe = new NamedPipeClientStream(".", "OniPlayerTests.v1." + permit.Attempt,
+                    PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 pipe.Connect(0);
             }
             catch (Exception ex) when (ex is TimeoutException || ex is IOException ||
-                ex is UnauthorizedAccessException || ex is NotSupportedException)
+                ex is UnauthorizedAccessException || ex is NotSupportedException || ex is ArgumentException ||
+                ex is InvalidOperationException || ex is Newtonsoft.Json.JsonException || ex is System.ComponentModel.Win32Exception ||
+                ex is FormatException || ex is OverflowException || ex is InvalidCastException)
             {
                 pipe?.Dispose();
                 return;
             }
 
+            var connection = new SmokeConnection(pipe);
+            if (!connection.IsServerProcess(permit.HostId)) { connection.Dispose(); return; }
             var observer = new GameObject("ONI Player Tests");
             UnityEngine.Object.DontDestroyOnLoad(observer);
-            observer.AddComponent<RetailSmoke>().Begin(new SmokeConnection(pipe), loadedMods);
+            observer.AddComponent<RetailSmoke>().Begin(connection, loadedMods, permit);
         }
     }
 }

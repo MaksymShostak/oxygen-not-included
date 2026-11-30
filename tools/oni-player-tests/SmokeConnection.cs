@@ -26,17 +26,21 @@ namespace OniPlayerTests
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetNamedPipeServerProcessId(IntPtr pipeHandle, out uint processId);
 
+        private void Write(JObject outgoing)
+        {
+            byte[] bytes = utf8.GetBytes(outgoing.ToString(Formatting.None));
+            if (bytes.Length > MaximumFrameBytes) throw new InvalidDataException("Oversized QA observation.");
+            using var writer = new BinaryWriter(pipe, utf8, true);
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+            writer.Flush();
+        }
+
+        internal Task SendAsync(JObject outgoing) => Task.Run(() => Write(outgoing));
+
         internal Task<JObject> ExchangeAsync(JObject? outgoing) => Task.Run(() =>
         {
-            if (outgoing != null)
-            {
-                byte[] bytes = utf8.GetBytes(outgoing.ToString(Formatting.None));
-                if (bytes.Length > MaximumFrameBytes) throw new InvalidDataException("Oversized QA observation.");
-                using var writer = new BinaryWriter(pipe, utf8, true);
-                writer.Write(bytes.Length);
-                writer.Write(bytes);
-                writer.Flush();
-            }
+            if (outgoing != null) Write(outgoing);
             using var reader = new BinaryReader(pipe, utf8, true);
             int length = reader.ReadInt32();
             if (length <= 0 || length > MaximumFrameBytes) throw new InvalidDataException("Invalid QA frame length.");

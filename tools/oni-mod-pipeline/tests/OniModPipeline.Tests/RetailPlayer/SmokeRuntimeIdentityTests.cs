@@ -15,6 +15,7 @@ public sealed class SmokeRuntimeIdentityTests
     [Arguments("another-process")]
     [Arguments("shared-cloud")]
     [Arguments("unknown-dlc")]
+    [Arguments("fullscreen")]
     [Arguments("wrong-root")]
     [Arguments("changed-dll")]
     public async Task Verify_RequiresTheSelectedLoaderGraphBeforeAnySaveIsOpened(string trial)
@@ -37,6 +38,7 @@ public sealed class SmokeRuntimeIdentityTests
         var identity = JsonSerializer.SerializeToElement(new
         {
             processId = trial == "another-process" ? 23 : 22, batch = false, gameBuild = 764025, gameSha256 = "game-hash",
+            displayMode = trial == "fullscreen" ? "FullScreenWindow" : "Windowed",
             kleiRoot = trial == "wrong-root" ? data.GetPath("other-profile") : expected.KleiRoot,
             modsRoot = Path.Combine(expected.KleiRoot, "mods"), persistentData = expected.PersistentData,
             logPath = expected.LogPath, steamCloudEnabled = trial == "shared-cloud", activeMods = ids,

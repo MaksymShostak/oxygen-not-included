@@ -18,19 +18,21 @@ namespace OniPlayerTests
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
+        private Task? acknowledgement;
+        private RunPermit permit = null!;
         private IReadOnlyList<KMod.Mod> mods = null!;
         private string attempt = "", nonce = "", fixturePath = "", fixtureHash = "";
-        private string? previousSave;
         private double firstTime;
         private int firstFrame, world;
         private Process? host;
         private System.DateTime expiresUtc;
         private float nextHostCheck;
 
-        internal void Begin(SmokeConnection connection, IReadOnlyList<KMod.Mod> loadedMods)
+        internal void Begin(SmokeConnection connection, IReadOnlyList<KMod.Mod> loadedMods, RunPermit authorization)
         {
             channel = connection;
             mods = loadedMods;
+            permit = authorization;
             pending = channel.ExchangeAsync(null);
         }
 
@@ -44,7 +46,16 @@ namespace OniPlayerTests
                     if (host.HasExited || System.DateTime.UtcNow >= expiresUtc)
                         throw new IOException("The QA runner is gone or its attempt has expired.");
                 }
-                if (pending != null)
+                if (acknowledgement != null)
+                {
+                    if (!acknowledgement.IsCompleted) return;
+                    acknowledgement.GetAwaiter().GetResult();
+                    VerifyActiveFixture();
+                    enabled = false;
+                    channel.Dispose();
+                    Application.Quit();
+                }
+                else if (pending != null)
                 {
                     if (!pending.IsCompleted) return;
                     var message = pending.GetAwaiter().GetResult();
@@ -73,14 +84,14 @@ namespace OniPlayerTests
             string challenge = (string?)message["nonce"] ?? "";
             if (phase == Phase.Identify)
             {
-                if (kind != "identify" || !Guid.TryParseExact(id, "N", out _) ||
-                    challenge.Length != 64 || !challenge.All(Uri.IsHexDigit))
+                if (kind != "identify" || id != permit.Attempt || challenge != permit.Nonce ||
+                    (string?)message["profileScope"] != permit.Scope)
                     throw new InvalidDataException("Invalid QA identity request.");
                 attempt = id;
                 nonce = challenge;
                 int pid = (int?)message["hostProcessId"] ?? 0;
-                expiresUtc = ((System.DateTime?)message["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();
-                if (!channel.IsServerProcess(pid) || expiresUtc <= System.DateTime.UtcNow)
+                expiresUtc = permit.DeadlineUtc;
+                if (pid != permit.HostId || !channel.IsServerProcess(pid) || expiresUtc <= System.DateTime.UtcNow)
                     throw new InvalidDataException("The QA request is not owned by a live local runner.");
                 host = Process.GetProcessById(pid);
                 var identity = Identity((string?)message["profileScope"] == "isolated");
@@ -101,11 +112,11 @@ namespace OniPlayerTests
             }
             else if (kind == "quit" && phase == Phase.Quit)
             {
-                if (Game.Instance != null && !IsActiveFixture()) throw new InvalidOperationException("Active colony changed.");
-                RestoreRecentSave();
-                channel.Dispose();
-                enabled = false;
-                Application.Quit();
+                VerifyActiveFixture();
+                var terminal = Envelope("quitting-fixture");
+                terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
+                terminal["world"] = ClusterManager.Instance.activeWorldId;
+                acknowledgement = channel.SendAsync(terminal);
             }
             else throw new InvalidDataException("Unexpected smoke protocol phase.");
         }
@@ -138,6 +149,7 @@ namespace OniPlayerTests
             reply["persistentData"] = Application.persistentDataPath;
             reply["logPath"] = Application.consoleLogPath;
             reply["batch"] = Application.isBatchMode;
+            reply["displayMode"] = Screen.fullScreenMode.ToString();
             reply["activeDlc"] = JArray.FromObject(DlcManager.GetActiveDLCIds());
             reply["steamCloudEnabled"] = checkCloud ? SteamCloudEnabled() : JValue.CreateNull();
             reply["activeMods"] = JArray.FromObject(active.Select(m => m.staticID).ToArray());
@@ -150,7 +162,6 @@ namespace OniPlayerTests
             if (Game.Instance != null) throw new InvalidOperationException("A colony is already active.");
             if (!string.Equals(Hash(fixturePath), fixtureHash, StringComparison.Ordinal))
                 throw new InvalidDataException("QA save changed before load.");
-            previousSave = SaveLoader.GetActiveSaveFilePath();
             phase = Phase.Scene;
             UnityEngine.Debug.Log("[ONI Player Tests] loading " + attempt);
             // This retail overload accepts the named copy directly, without enumerating the player's colonies.
@@ -212,13 +223,7 @@ namespace OniPlayerTests
 
         private void VerifyActiveFixture()
         {
-            if (!IsActiveFixture()) throw new InvalidOperationException("Active save is not the QA copy.");
-        }
-
-        private void RestoreRecentSave()
-        {
-            if (previousSave != null && IsActiveFixture()) SaveLoader.SetActiveSaveFilePath(previousSave);
-            previousSave = null;
+            if (Game.Instance == null || !IsActiveFixture()) throw new InvalidOperationException("Active save is not the QA copy.");
         }
 
         private JObject Envelope(string kind) => new JObject
@@ -237,7 +242,7 @@ namespace OniPlayerTests
             // A broken channel or user-driven scene change grants no authority over another colony.
             enabled = false;
             channel.Dispose();
-            RestoreRecentSave();
+            if (permit.Scope == "isolated" && Game.Instance != null && IsActiveFixture()) Application.Quit();
         }
 
         private void OnDestroy()
@@ -246,6 +251,5 @@ namespace OniPlayerTests
             channel?.Dispose();
         }
 
-        private void OnApplicationQuit() => RestoreRecentSave();
     }
 }

@@ -117,6 +117,8 @@ internal sealed record CandidateLayout
 
     public string AcceptanceTestResultsPath { get; }
 
+    internal static bool IsCanonicalRunId(string? value) => !string.IsNullOrWhiteSpace(value) && RunIdPattern.IsMatch(value);
+
     internal static CandidateLayout Create(
         string artifactsDirectory,
         string staticId,
@@ -126,7 +128,7 @@ internal sealed record CandidateLayout
         ArgumentException.ThrowIfNullOrWhiteSpace(artifactsDirectory);
         ValidateSegment(staticId, nameof(staticId));
         ValidateSegment(version, nameof(version));
-        if (string.IsNullOrWhiteSpace(runId) || !RunIdPattern.IsMatch(runId))
+        if (!IsCanonicalRunId(runId))
         {
             throw new ArgumentException(
                 "A release run ID must use the canonical UTC timestamp and 16-hex suffix format.",

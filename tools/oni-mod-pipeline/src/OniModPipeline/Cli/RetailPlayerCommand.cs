@@ -26,6 +26,7 @@ internal static class RetailPlayerCommand
                     version = layout.Version,
                     candidateRunId = layout.RunId,
                     candidateDigest = verified.Candidate.ContentDigest,
+                    buildProvenanceSha256 = verified.Candidate.PreparedProvenanceSha256,
                     fixtureSha256 = verified.Fixture.Sha256,
                     fixtureBytes = verified.Fixture.ByteLength
                 }));
@@ -83,7 +84,8 @@ internal static class RetailPlayerCommand
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
         var timeout = new Option<int>("--timeout-seconds") { Required = true, Description = "Wall-clock watchdog for this trial." };
-        foreach (Option option in new Option[] { game, runtimeSha, companion, companionSha, results, shared, isolated, mode, timeout }) smoke.Options.Add(option);
+        var recovery = new Option<string?>("--reconcile-attempt") { Description = "Prior attempt ID after confirming its launch has ended." };
+        foreach (Option option in new Option[] { game, runtimeSha, companion, companionSha, results, shared, isolated, mode, timeout, recovery }) smoke.Options.Add(option);
         smoke.SetAction(async (result, token) =>
         {
             if (!OperatingSystem.IsWindows())
@@ -96,7 +98,7 @@ internal static class RetailPlayerCommand
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
-                    result.GetValue(mode)!, result.GetValue(timeout), result.InvocationConfiguration.Output,
+                    result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,
                     result.InvocationConfiguration.Error, token).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsInputError(ex) || ex is InvalidOperationException or KeyNotFoundException)

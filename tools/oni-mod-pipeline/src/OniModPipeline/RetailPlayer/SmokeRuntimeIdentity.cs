@@ -12,13 +12,24 @@ internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, st
     internal void Verify(JsonElement frame, int pid)
     {
         if (frame.GetProperty("processId").GetInt32() != pid || frame.GetProperty("batch").GetBoolean() ||
+            SmokeEvidence.Text(frame, "displayMode") != "Windowed" ||
             frame.GetProperty("gameBuild").GetInt32() < 764025 || SmokeEvidence.Text(frame, "gameSha256") != GameHash ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "kleiRoot"), KleiRoot) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "modsRoot"), Path.Combine(KleiRoot, "mods")) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "persistentData"), PersistentData) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "logPath"), LogPath))
             throw new InvalidDataException("The observed player, game build, profile roots or log destination differ from the request.");
-        if (Isolated && frame.GetProperty("steamCloudEnabled").ValueKind != JsonValueKind.False)
+        VerifyLoadout(frame, Isolated);
+        var modules = frame.GetProperty("modules").EnumerateArray().ToArray();
+        if (modules.Length != 2 ||
+            !HasModule(modules, SmokeWorkspace.ProductId, ProductDirectory, "DeliveryTemperatureLimit", ProductHash) ||
+            !HasModule(modules, SmokeWorkspace.CompanionId, CompanionDirectory, "OniPlayerTests", CompanionHash))
+            throw new InvalidDataException("The loaded module paths, hashes or module identities differ from the verified copies.");
+    }
+
+    internal static void VerifyLoadout(JsonElement frame, bool isolated)
+    {
+        if (isolated && frame.GetProperty("steamCloudEnabled").ValueKind != JsonValueKind.False)
             throw new InvalidDataException("The licensed player's disabled Steam Cloud state could not be confirmed.");
         if (!frame.TryGetProperty("activeDlc", out var dlc) || dlc.ValueKind != JsonValueKind.Array ||
             dlc.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
@@ -28,11 +39,6 @@ internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, st
             active.Any(id => id.Contains("FastTrack", StringComparison.OrdinalIgnoreCase) ||
                 (id != SmokeWorkspace.ProductId && id.Contains("DeliveryTemperatureLimit", StringComparison.OrdinalIgnoreCase))))
             throw new InvalidDataException("The active mods do not match the standalone product and QA companion.");
-        var modules = frame.GetProperty("modules").EnumerateArray().ToArray();
-        if (modules.Length != 2 ||
-            !HasModule(modules, SmokeWorkspace.ProductId, ProductDirectory, "DeliveryTemperatureLimit", ProductHash) ||
-            !HasModule(modules, SmokeWorkspace.CompanionId, CompanionDirectory, "OniPlayerTests", CompanionHash))
-            throw new InvalidDataException("The loaded module paths, hashes or module identities differ from the verified copies.");
     }
 
     private static bool HasModule(JsonElement[] modules, string id, string directory, string name, string sha)

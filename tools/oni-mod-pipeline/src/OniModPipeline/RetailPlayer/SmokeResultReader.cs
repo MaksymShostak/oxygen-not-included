@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MaksymShostak.OniModPipeline.ModInstallation;
+using MaksymShostak.OniModPipeline.ReleaseCandidates;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -34,7 +35,20 @@ internal static class SmokeResultReader
         if (status == "passed")
         {
             string? runtime = SmokeEvidence.Text(record, "expectedGameSha256");
+            string? reference = SmokeEvidence.Text(record, "candidateBuildReferenceSha256");
+            string? selection = SmokeEvidence.Text(record, "runtimeSelection"), provider = SmokeEvidence.Text(record, "launchProvider");
+            SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
+            if (!IsHash(reference) || !IsHash(SmokeEvidence.Text(record, "buildProvenanceSha256")) ||
+                !CandidateLayout.IsCanonicalRunId(SmokeEvidence.Text(record, "candidateRunId")) ||
+                selection is not ("candidate-reference" or "explicit-compatibility") ||
+                (selection == "candidate-reference" && reference != runtime) ||
+                (launch == "unattended" ? provider is not ("player" or "steam") : provider != "operator") ||
+                SmokeEvidence.Text(record, "observedDisplayMode") != "Windowed" ||
+                record.GetProperty("processStartedUtc").GetDateTimeOffset() < record.GetProperty("armedUtc").GetDateTimeOffset() ||
+                record.GetProperty("watchdogSeconds").GetInt32() <= 0 || record.GetProperty("elapsedSeconds").GetDouble() < 0)
+                throw new InvalidDataException("The recorded pass does not identify a consistent candidate, runtime, process and launch mode.");
             if (SmokeEvidence.Text(record, "phase") != "complete" || !record.GetProperty("observedLogMarkers").GetBoolean() ||
+                !record.GetProperty("terminalAcknowledged").GetBoolean() || record.GetProperty("operatorRecoveryRequired").GetBoolean() ||
                 record.GetProperty("processId").GetInt32() <= 0 || record.GetProperty("gameBuild").GetInt32() < 764025 ||
                 !IsHash(runtime) || SmokeEvidence.Text(record, "observedGameSha256") != runtime ||
                 !IsHash(SmokeEvidence.Text(record, "expectedCompanionSha256")) ||

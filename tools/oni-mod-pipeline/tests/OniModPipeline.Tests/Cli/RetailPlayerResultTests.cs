@@ -16,6 +16,16 @@ public sealed class RetailPlayerResultTests
     [Arguments("missing-log", 2)]
     [Arguments("truncated", 2)]
     [Arguments("duplicate-outcome", 2)]
+    [Arguments("missing-selection", 2)]
+    [Arguments("wrong-build-reference", 2)]
+    [Arguments("wrong-launch-provider", 2)]
+    [Arguments("missing-dlc", 2)]
+    [Arguments("missing-product", 2)]
+    [Arguments("missing-candidate-run", 2)]
+    [Arguments("fullscreen", 2)]
+    [Arguments("no-ack", 2)]
+    [Arguments("unresolved-player", 2)]
+    [Arguments("compatibility", 0)]
     [Arguments("inconclusive", 4)]
     public async Task InspectResult_ReadsOnlyTheSpecifiedExternalAttempt(string trial, int code)
     {
@@ -28,7 +38,17 @@ public sealed class RetailPlayerResultTests
         {
             schemaVersion = trial == "unknown-version" ? 2 : 1, scenario = "smoke", attemptId = attempt,
             runId = new string('3', 32), profileScope = "shared-profile-smoke", launchMode = "unattended", playerMode = "windowed",
-            candidateDigest = candidate, fixtureSha256 = fixture, candidateRunId = "20261130T123456.1234567Z-abcdef0123456789",
+            candidateDigest = candidate, fixtureSha256 = fixture,
+            candidateRunId = trial == "missing-candidate-run" ? null : "20261130T123456.1234567Z-abcdef0123456789",
+            candidateBuildReferenceSha256 = trial is "compatibility" or "wrong-build-reference" ? new string('e', 64) : game,
+            runtimeSelection = trial == "missing-selection" ? null : trial == "compatibility" ? "explicit-compatibility" : "candidate-reference",
+            launchProvider = trial == "wrong-launch-provider" ? "operator" : "steam",
+            observedDisplayMode = trial == "fullscreen" ? "FullScreenWindow" : "Windowed", buildProvenanceSha256 = new string('9', 64),
+            terminalAcknowledged = trial != "no-ack", operatorRecoveryRequired = trial == "unresolved-player",
+            activeDlc = trial == "missing-dlc" ? null : new[] { "EXPANSION1_ID" },
+            activeMods = trial == "missing-product" ? new[] { "MaksymShostak.OniPlayerTests" }
+                : ["MaksymShostak.DeliveryTemperatureLimit", "MaksymShostak.OniPlayerTests"],
+            armedUtc = "2026-11-30T12:00:00Z", processStartedUtc = "2026-11-30T12:00:01Z", elapsedSeconds = 12, watchdogSeconds = 60,
             expectedProductSha256 = new string('d', 64), expectedCompanionSha256 = new string('b', 64),
             expectedGameSha256 = game, observedGameSha256 = game, gameBuild = 764961, processId = 101,
             firstTime = 3, lastTime = trial == "no-progress" ? 3 : 4,

@@ -134,7 +134,7 @@ internal sealed class SmokeWorkspace
         if ((await hasher.HashFileAsync(FixtureCopy, token)).Sha256 != inputs.Fixture.Sha256)
             throw new InvalidDataException("Fixture copy changed during staging.");
 
-        if (!Directory.Exists(ProductDirectory))
+        if (Scope == "isolated" && !Directory.Exists(ProductDirectory))
             await StageNewTreeAsync(ProductDirectory, inputs.Candidate.RuntimeFiles, token);
         if (!Directory.Exists(CompanionDirectory))
             await StageNewTreeAsync(CompanionDirectory, companion, token);
@@ -171,8 +171,10 @@ internal sealed class SmokeWorkspace
     private async Task StageNewTreeAsync(string destination, IReadOnlyList<ModInstaller.RuntimeFileIdentity> inventory, CancellationToken token)
     {
         // Stage on the target volume outside mods, so interrupted copies cannot be discovered by Klei.
-        var stage = Path.Combine(KleiRoot, "OniPlayerTestStaging", Guid.NewGuid().ToString("N"));
+        var stage = Path.Combine(KleiRoot, "OniPlayerTestStaging",
+            Path.GetFileName(PrivateDirectory) + "-" + Path.GetFileName(destination));
         CheckPath(stage);
+        if (Directory.Exists(stage) || File.Exists(stage)) throw new IOException("The QA staging path already exists: " + stage);
         Directory.CreateDirectory(stage);
         foreach (var file in inventory)
         {

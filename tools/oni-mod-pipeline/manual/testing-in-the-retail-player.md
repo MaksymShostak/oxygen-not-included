@@ -12,6 +12,7 @@ A smoke result establishes loading and simulation progress only.
 Obtain the candidate directory and release-content digest from the release preparation you intend to test.
 Obtain the disposable save's SHA-256 from its producer and retain that original separately.
 The following read-only command checks both hashes and the complete candidate inventory, including its listing files.
+It also verifies the build provenance bytes against the preparation evidence index.
 
 ```powershell
 oni-mod-pipeline test-in-game inspect-inputs --candidate $candidate --candidate-digest $releaseDigest --fixture $qaSave --fixture-sha256 $saveDigest
@@ -68,6 +69,7 @@ Set `userProfile` and `documents` to the absolute Windows known-folder paths for
 Set `steamCloudDisabledForOni` to `true` after disabling Steam Cloud for ONI in that environment.
 The host checks the active identity and folders before launching.
 The companion also reports the effective roots and Steam Cloud state before the host authorizes loading.
+Startup requires a live authorization in the account's private QA directory and a matching local pipe peer.
 
 The maintainer separately approved a shared-profile smoke for the current account.
 This run can change ONI's normal preferences, mod status and player log.
@@ -80,6 +82,7 @@ oni-mod-pipeline @smoke --shared-profile-smoke
 
 If Steam needs a person to open the game, finish the first attempt and close the player before retrying.
 For an unattended Steam installation the runner asks its registered Steam client to start ONI and authenticates the new game process using an attempt-specific log destination.
+It checks the app registration and manifest before staging or launch.
 Add `--launch-mode operator-started` to the applicable command and open the windowed retail player when the runner announces readiness.
 Fixture selection and observation remain automatic.
 The report records the launch mode separately from the profile used.
@@ -105,5 +108,11 @@ The per-attempt save, private observations and any redirected Unity log are unde
 The operator owns those files and may remove the specific attempt after verification and diagnosis.
 A failure before staging can return an input or environment error before an attempt result exists.
 If the runner reports a surviving game process, end that QA session before retrying.
+An unconfirmed Steam or operator launch retains its attempt ID in the private profile lease.
+After verifying that ONI has finished across the account's Windows sessions, add `--reconcile-attempt <prior-attempt-id>` to the retry.
+An interrupted mod copy remains outside the loader in `<Klei root>/OniPlayerTestStaging/<attempt-id>-<mod-directory>` for diagnosis.
+In a shared profile, loss of contact leaves the player under operator control because another colony may have been selected.
+ONI keeps the QA working copy as the active save while its world can still save or autosave.
+Use the Load menu to return to a regular colony after a shared smoke.
 Review the external result before sharing it.
 The candidate's formal installation receipt and human acceptance record belong to the release pipeline.
