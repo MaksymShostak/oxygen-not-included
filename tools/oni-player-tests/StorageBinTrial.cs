@@ -21,6 +21,7 @@ namespace OniPlayerTests
         private readonly Component limits;
         private readonly Type limitType;
         private readonly BinCopyFixture? copyFixture;
+        private readonly StorageTileFixture? tileFixture;
         private BinSweepTrace? sweeps;
         private readonly Tag ceramic;
         private readonly int world, binId, cell, low, high, coldId, hotId, seconds;
@@ -57,10 +58,11 @@ namespace OniPlayerTests
         }
 
         private StorageBinTrial(string attempt, JObject plan, Storage target, TreeFilterable ordinaryFilter,
-            Component component, Type type, BinCopyFixture? copyFixture, Func<bool> owns)
+            Component component, Type type, BinCopyFixture? copyFixture, StorageTileFixture? tileFixture, Func<bool> owns)
         {
             harmony = new Harmony("MaksymShostak.OniPlayerTests.bin." + attempt);
             storage = target; filter = ordinaryFilter; limits = component; limitType = type; ownsFixture = owns; this.copyFixture = copyFixture;
+            this.tileFixture = tileFixture;
             if ((int?)plan["fallbackSourceId"] >= 0) alternateStorage = copyFixture?.Source.GetComponent<Storage>();
             ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
             world = Read(plan, "world"); binId = target.GetComponent<KPrefabID>().InstanceID; cell = Grid.PosToCell(target.gameObject);
@@ -78,7 +80,8 @@ namespace OniPlayerTests
         private bool Tracks(Storage destination) => destination != null &&
             (destination == storage || (phase == "bounded" && destination == alternateStorage));
 
-        internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, Func<bool> owns, out StorageBinTrial? installed)
+        internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, StorageTileFixture? tile,
+            Func<bool> owns, out StorageBinTrial? installed)
         {
             installed = null;
             if (active != null || !owns()) throw new InvalidOperationException("The working fixture is no longer exclusively selected.");
@@ -86,17 +89,23 @@ namespace OniPlayerTests
             int coldId = Read(plan, "coldId"), hotId = Read(plan, "hotId"), low = Read(plan, "lowK"), high = Read(plan, "highK");
             if (world != ClusterManager.Instance.activeWorldId || coldId == hotId || low < 0 || high <= low || high > 10000 ||
                 Read(plan, "phaseSeconds") <= 0) throw new InvalidOperationException("The selected roles or bounds are invalid.");
-            var bin = Components.BuildingCompletes.Items.SingleOrDefault(b => b != null && b.Def != null &&
+            if (((bool?)plan["isStorageTile"] == true) != (tile != null) || (tile != null && copy != null))
+                throw new InvalidOperationException("The storage target differs from the authorized scenario.");
+            var bin = tile?.Building ?? Components.BuildingCompletes.Items.SingleOrDefault(b => b != null && b.Def != null &&
                 b.Def.PrefabID == StorageLockerConfig.ID && StorageBinFixture.InWorld(b.gameObject, world, out int pos) && pos == cell &&
                 b.GetComponent<KPrefabID>().InstanceID == binId);
-            if (bin == null) throw new InvalidOperationException("The selected standard Storage Bin is unavailable.");
+            if (bin == null || !StorageBinFixture.InWorld(bin.gameObject, world, out int actualCell) || actualCell != cell)
+                throw new InvalidOperationException("The selected storage building is unavailable.");
             var store = bin.GetComponent<Storage>();
             var filter = bin.GetComponent<TreeFilterable>();
             var locker = bin.GetComponent<StorageLocker>();
             var type = product.GetType("DeliveryTemperatureLimit.TemperatureLimit", true);
             var limit = bin.gameObject.GetComponent(type);
-            if (store == null || filter == null || locker == null || limit == null || store.RemainingCapacity() <= 0 ||
-                locker.UserMaxCapacity <= store.MassStored()) throw new InvalidOperationException("The selected bin is full or lacks its controls.");
+            var tileState = tile == null ? null : bin.gameObject.GetSMI<StorageTile.Instance>();
+            if (store == null || filter == null || limit == null || store.RemainingCapacity() <= 0 ||
+                (tile == null ? locker == null || locker.UserMaxCapacity <= store.MassStored() :
+                    tileState == null || tileState.IsPendingChange || tileState.UserMaxCapacity <= tileState.AmountStored))
+                throw new InvalidOperationException("The selected storage building is full or lacks its effective controls.");
             if (!Components.LiveMinionIdentities.Items.Any(d => d != null && StorageBinFixture.InWorld(d.gameObject, world, out _)))
                 throw new InvalidOperationException("No living Duplicant in the selected world.");
             Pickupable FindSource(int id, int expectedCell)
@@ -128,9 +137,9 @@ namespace OniPlayerTests
             var receiverStore = receiver.GetComponent<Storage>(); var receiverFilter = receiver.GetComponent<TreeFilterable>();
             var receiverLimit = receiver.gameObject.GetComponent(type);
             if (receiverStore == null || receiverFilter == null || receiverLimit == null) throw new InvalidOperationException("Receiver is incomplete.");
-            var trial = new StorageBinTrial(attempt, plan, receiverStore, receiverFilter, receiverLimit, type, copy, owns);
+            var trial = new StorageBinTrial(attempt, plan, receiverStore, receiverFilter, receiverLimit, type, copy, tile, owns);
             bool wasAccepted = filter.ContainsTag(trial.ceramic);
-            if (!wasAccepted && (bool?)plan["enableCeramic"] != true) throw new InvalidOperationException("The bin excludes ceramic.");
+            if (!wasAccepted && (tile != null || (bool?)plan["enableCeramic"] != true)) throw new InvalidOperationException("The destination excludes ceramic.");
             trial.lineage.Add(coldId, coldId); trial.lineage.Add(hotId, hotId);
             if (intermediate != null) trial.lineage.Add(intermediateId, intermediateId);
             active = trial;
@@ -145,8 +154,11 @@ namespace OniPlayerTests
                     trial.sweeps.Install(trial.harmony, trial.hooks);
                 }
                 trial.start = Now;
-                type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
-                type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
+                if (tile == null)
+                {
+                    type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
+                    type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
+                }
                 if ((int)type.GetProperty("LowLimit")!.GetValue(limit) != low || (int)type.GetProperty("HighLimit")!.GetValue(limit) != high)
                     throw new InvalidOperationException("The building did not apply the bounded range.");
                 if (copy != null && !receiverFilter.ContainsTag(trial.ceramic))
@@ -492,6 +504,7 @@ namespace OniPlayerTests
                     (phase == "bounded" && sweeps?.LostBy(deadline) == true),
                 ["startTime"] = start, ["endTime"] = Math.Min(reported, deadline), ["reportedAt"] = reported,
                 ["copySettings"] = copyFixture?.Facts.DeepClone(), ["sweeps"] = phase == "bounded" && sweeps != null ? Segment(sweeps.Choices, false) : new JArray(),
+                ["tileSetup"] = tileFixture?.Setup.DeepClone(), ["tileState"] = tileFixture == null ? null : StorageTileFixture.Observe(tileFixture.Building, limitType, ceramic),
                 ["sweepExamples"] = sweeps?.Examples.DeepClone(), ["pairedRanges"] = sweeps?.Paired ?? 0, ["offeredContexts"] = sweeps?.Contexts ?? 0,
                 ["chosenContexts"] = sweeps?.Selections ?? 0, ["assignments"] = sweeps?.Assignments ?? 0,
                 ["sweepRanges"] = sweeps?.Ranges ?? 0, ["firstBinRejections"] = sweeps?.RejectedFirst ?? 0,

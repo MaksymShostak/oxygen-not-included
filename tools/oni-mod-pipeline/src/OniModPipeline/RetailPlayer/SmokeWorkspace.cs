@@ -49,6 +49,7 @@ internal sealed class SmokeWorkspace
         Scope = !shared ? "isolated" : scenario switch
         {
             "smoke" => "shared-profile-smoke",
+            StorageTileDelivery.Scenario => "shared-profile-storage-tile",
             StorageBinFallback.Scenario => "shared-profile-storage-bin-fallback",
             _ => "shared-profile-storage-bin"
         };

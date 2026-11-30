@@ -4,13 +4,15 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
 /// <summary>Independent roles and whole-Kelvin thresholds fixed before starting a delivery trial.</summary>
 internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
-    int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false, int FallbackSourceId = -1, int FallbackSourceCell = -1)
+    int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false, int FallbackSourceId = -1, int FallbackSourceCell = -1,
+    bool IsStorageTile = false, bool PlaceTile = false)
 {
     internal bool UsesIntermediate => FallbackSourceId >= 0;
 
     internal void Validate()
     {
-        if (World < 0 || BinId < 0 || Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
+        if (World < 0 || (PlaceTile ? BinId != -1 || !IsStorageTile || !EnableCeramic : BinId < 0) || (IsStorageTile && AddFallback) ||
+            Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
             LowK < 0 || HighK > 10000 || HighK <= LowK || PhaseSeconds <= 0 ||
             (UsesIntermediate ? !AddFallback || FallbackSourceCell < 0 || FallbackSourceId == ColdId || FallbackSourceId == HotId
                 : FallbackSourceId != -1 || FallbackSourceCell != -1))
@@ -19,7 +21,7 @@ internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId
 }
 
 internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic,
-    bool AddFallback = false, bool UseIntermediate = false)
+    bool AddFallback = false, bool UseIntermediate = false, bool IsStorageTile = false, bool AllowTilePlacement = false)
 {
     internal (StorageBinPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
     {
@@ -30,7 +32,7 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         var header = ModInstallation.ModInstaller.ReadJsonFile<JsonElement>(path);
         string launch = SmokeEvidence.Text(header, "launchMode") ?? "";
         var record = SmokeResultReader.Read(path, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, launch,
-            workspace.Scope == "shared-profile-storage-bin-fallback" ? "shared-profile-storage-bin" : workspace.Scope, StorageBinFixtureEvidence.Scenario);
+            workspace.Scope is "shared-profile-storage-bin-fallback" or "shared-profile-storage-tile" ? "shared-profile-storage-bin" : workspace.Scope, StorageBinFixtureEvidence.Scenario);
         if (SmokeEvidence.Text(record, "status") is not ("passed" or "unavailable") ||
             SmokeEvidence.Text(record, "observedGameSha256") != workspace.GameHash ||
             SmokeEvidence.Text(record, "expectedProductSha256") != workspace.ProductHash)
@@ -39,16 +41,7 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         int world = facts.GetProperty("world").GetInt32();
         if (facts.GetProperty("liveDuplicants").GetInt32() < 1 || facts.GetProperty("looseCeramicStacks").GetInt32() < 2)
             throw new InvalidDataException("The selected fixture lacks a living Duplicant or two loose ceramic stacks.");
-        var bins = facts.GetProperty("binExamples").EnumerateArray().Where(b => b.GetProperty("cell").GetInt32() == Cell).ToArray();
-        JsonElement bin;
-        if (bins.Length == 1) bin = bins[0];
-        else if (bins.Length == 0 && facts.GetProperty("eligibleBin") is { ValueKind: JsonValueKind.Object } unique &&
-                 unique.GetProperty("cell").GetInt32() == Cell) bin = unique;
-        else throw new InvalidDataException("The designated cell must identify one measured standard Storage Bin.");
-        if (!StorageBinFixtureEvidence.IsStandardBin(bin, world))
-            throw new InvalidDataException("The standard bin must have working temperature controls and positive capacity.");
-        if (!bin.GetProperty("acceptsCeramic").GetBoolean() && !EnableCeramic)
-            throw new InvalidDataException("Ceramic is excluded by the bin's ordinary filter. Enabling it in the copy requires explicit opt-in.");
+        int target = IsStorageTile ? StorageTileDelivery.Select(facts, world, Cell, EnableCeramic, AllowTilePlacement) : SelectBin(facts, world);
         var cold = facts.GetProperty("coldest"); var hot = facts.GetProperty("hottest");
         int intermediateId = -1, intermediateCell = -1;
         if (UseIntermediate)
@@ -63,14 +56,29 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
             intermediateId = candidates[0].GetProperty("id").GetInt32();
             intermediateCell = candidates[0].GetProperty("cell").GetInt32();
         }
-        var plan = new StorageBinPlan(world, bin.GetProperty("id").GetInt32(), Cell, cold.GetProperty("id").GetInt32(),
+        var plan = new StorageBinPlan(world, target, Cell, cold.GetProperty("id").GetInt32(),
             cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
-            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell);
+            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1);
         plan.Validate();
         if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
             StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
             throw new InvalidDataException("The selected range must admit the cold control and exclude the hot source.");
         return (plan, record.GetProperty("attemptId").GetString()!);
+    }
+
+    private int SelectBin(JsonElement facts, int world)
+    {
+        var bins = facts.GetProperty("binExamples").EnumerateArray().Where(b => b.GetProperty("cell").GetInt32() == Cell).ToArray();
+        JsonElement bin;
+        if (bins.Length == 1) bin = bins[0];
+        else if (bins.Length == 0 && facts.GetProperty("eligibleBin") is { ValueKind: JsonValueKind.Object } unique &&
+                 unique.GetProperty("cell").GetInt32() == Cell) bin = unique;
+        else throw new InvalidDataException("The designated cell must identify one measured standard Storage Bin.");
+        if (!StorageBinFixtureEvidence.IsStandardBin(bin, world))
+            throw new InvalidDataException("The standard bin must have working temperature controls and positive capacity.");
+        if (!bin.GetProperty("acceptsCeramic").GetBoolean() && !EnableCeramic)
+            throw new InvalidDataException("Ceramic is excluded by the bin's ordinary filter. Enabling it in the copy requires explicit opt-in.");
+        return bin.GetProperty("id").GetInt32();
     }
 }
 
@@ -88,6 +96,11 @@ internal static class StorageBinDelivery
             (bounded.GetProperty("ready").GetBoolean() && bounded.GetProperty("startTime").GetDouble() < lastTick))
             return new("failed", "The bounded observation is not in the confirmed world after the smoke ticks.");
         var receiverPlan = plan;
+        if (plan.IsStorageTile && bounded.GetProperty("ready").GetBoolean())
+        {
+            if (!StorageTileDelivery.Matches(plan, bounded, lastTick)) return new("failed", "The designated Storage Tile or its effective Ceramic selection differs from the plan.");
+            receiverPlan = plan with { BinId = bounded.GetProperty("binId").GetInt32() };
+        }
         if (plan.AddFallback && bounded.GetProperty("ready").GetBoolean())
         {
             var copy = bounded.GetProperty("copySettings");
@@ -100,6 +113,10 @@ internal static class StorageBinDelivery
         var first = CheckPhase(receiverPlan, bounded, false, lastTick);
         if (first.Status is "failed" or "unavailable") return first;
         if (relaxed == null) return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
+        if (plan.IsStorageTile && relaxed.Value.GetProperty("ready").GetBoolean() &&
+            (!StorageTileDelivery.Matches(plan, relaxed.Value, lastTick) ||
+             !JsonElement.DeepEquals(bounded.GetProperty("tileSetup"), relaxed.Value.GetProperty("tileSetup"))))
+            return new("failed", "The relaxed Storage Tile differs from the settled bounded target.");
         var second = CheckPhase(receiverPlan, relaxed.Value, true, bounded.GetProperty("startTime").GetDouble());
         if (second.Status != "passed") return second;
         if (relaxed.Value.GetProperty("startTime").GetDouble() < bounded.GetProperty("endTime").GetDouble())
@@ -117,6 +134,8 @@ internal static class StorageBinDelivery
                 return new("failed", "The relaxed Copy Settings receiver differs from the bounded receiver.");
             return StorageBinFallback.EvaluateCopyAndSweep(plan, copy, bounded);
         }
+        if (first.Status == "passed" && plan.IsStorageTile)
+            return new("passed", "A Duplicant supplied cold ceramic to the configured Storage Tile. The tile refused the hot source and received it after relaxation.");
         return first.Status == "passed"
             ? new("passed", "A Duplicant supplied the bounded bin with allowed ceramic. The hot source was refused and reached that bin after relaxation.")
             : first;

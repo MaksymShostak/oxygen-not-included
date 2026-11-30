@@ -7,8 +7,68 @@ using UnityEngine;
 namespace OniPlayerTests
 {
     /// <summary>Inspect the actual tile's single-material selection and a non-replacing site in the current fixture.</summary>
-    internal static class StorageTileFixture
+    internal sealed class StorageTileFixture
     {
+        internal readonly BuildingComplete Building;
+        internal readonly JObject Setup;
+        private bool selected;
+
+        private StorageTileFixture(BuildingComplete building, bool created)
+        {
+            Building = building;
+            Setup = new JObject { ["created"] = created, ["siteVerified"] = created };
+        }
+
+        internal static StorageTileFixture Locate(JObject plan)
+        {
+            int world = (int)plan["world"]!, cell = (int)plan["cell"]!, id = (int)plan["binId"]!;
+            if (ClusterManager.Instance.activeWorldId != world || !Grid.IsValidCell(cell) || Grid.WorldIdx[cell] != world)
+                throw new InvalidOperationException("The designated tile cell is outside the active fixture world.");
+            var tiles = Components.BuildingCompletes.Items.Where(b => b != null && b.Def?.PrefabID == StorageTileConfig.ID &&
+                StorageBinFixture.InWorld(b.gameObject, world, out _));
+            bool create = (bool?)plan["placeTile"] == true;
+            if (!create)
+            {
+                var existing = tiles.SingleOrDefault(b => Grid.PosToCell(b.gameObject) == cell && b.GetComponent<KPrefabID>().InstanceID == id)
+                    ?? throw new InvalidOperationException("The measured Storage Tile is missing.");
+                return new StorageTileFixture(existing, false);
+            }
+            var def = Assets.GetBuildingDef(StorageTileConfig.ID);
+            if (id != -1 || (bool?)plan["enableCeramic"] != true || tiles.Any() || def == null || !CanPlace(def, cell, world))
+                throw new InvalidOperationException("The authorized empty tile site no longer passes the native placement checks.");
+            var tile = def.Build(cell, Orientation.Neutral, null!, def.DefaultElements(), 298.15f, false, -1f)?.GetComponent<BuildingComplete>();
+            if (tile == null || tile.Def?.PrefabID != StorageTileConfig.ID || Grid.PosToCell(tile.gameObject) != cell)
+                throw new InvalidOperationException("ONI did not create the requested Storage Tile.");
+            return new StorageTileFixture(tile, true);
+        }
+
+        internal bool Prepare(JObject plan, Type limitType, Tag ceramic)
+        {
+            var tile = Building.gameObject.GetSMI<StorageTile.Instance>();
+            var limit = Building.gameObject.GetComponent(limitType);
+            var filter = Building.GetComponent<TreeFilterable>();
+            int id = Building.GetComponent<KPrefabID>().InstanceID;
+            if (id < 0 || tile == null || limit == null || filter == null || !Components.BuildingCompletes.Items.Contains(Building)) return false;
+            bool effective = tile.TargetTag == ceramic && !tile.IsPendingChange && filter.ContainsTag(ceramic);
+            if (!selected)
+            {
+                bool needsRequest = tile.TargetTag != ceramic;
+                if (!effective && ((bool?)plan["enableCeramic"] != true || Building.GetComponent<Storage>().MassStored() > 0))
+                    throw new InvalidOperationException("The tile cannot switch material within the authorized fixture settings.");
+                limitType.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { (int)plan["lowK"]! });
+                limitType.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { (int)plan["highK"]! });
+                Setup["id"] = id; Setup["initialEffective"] = effective; Setup["selectionRequested"] = needsRequest;
+                Setup["initiallyPendingCeramic"] = !needsRequest && tile.IsPendingChange;
+                selected = true;
+                // This is the same native action invoked by SingleItemSelectionSideScreen.ItemRowClicked.
+                // The tile's normal game state machine and Duplicants carry out any pending switch.
+                if (needsRequest) tile.SetTargetItem(ceramic);
+            }
+            if (tile.TargetTag != ceramic || tile.IsPendingChange || !filter.ContainsTag(ceramic)) return false;
+            Setup["settledTime"] = GameClock.Instance.GetTimeAsDouble();
+            return true;
+        }
+
         internal static JObject Observe(BuildingComplete building, Type limitType, Tag ceramic)
         {
             var tile = building.gameObject.GetSMI<StorageTile.Instance>();

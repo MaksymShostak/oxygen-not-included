@@ -42,6 +42,7 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreatePlayerCommand("smoke"));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFixtureEvidence.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinDelivery.Scenario));
+        command.Subcommands.Add(CreatePlayerCommand(StorageTileDelivery.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFallback.Scenario));
         command.Subcommands.Add(CreateInspectResultCommand());
         return command;
@@ -79,8 +80,10 @@ internal static class RetailPlayerCommand
     {
         bool inventory = scenario == StorageBinFixtureEvidence.Scenario;
         bool fallback = scenario == StorageBinFallback.Scenario;
-        bool trial = scenario == StorageBinDelivery.Scenario || fallback;
+        bool tile = scenario == StorageTileDelivery.Scenario;
+        bool trial = scenario == StorageBinDelivery.Scenario || fallback || tile;
         var smoke = fallback ? new Command("storage-bin-fallback", "Place one temporary receiver and observe native sweep fallback and Copy Settings.")
+            : tile ? new Command("storage-tile", "Observe cold delivery, hot refusal and reversal on one ordinary Storage Tile.")
             : trial ? new Command("storage-bin", "Observe a Duplicant's ceramic deliveries before and after relaxing a bin's limits.")
             : inventory ? new Command("inspect-bin-fixture", "Inspect the native bins, loose ceramic and Duplicants in a named QA colony.")
             : new Command("smoke", "Load one QA copy in the windowed retail player and observe advancing simulation.");
@@ -90,7 +93,7 @@ internal static class RetailPlayerCommand
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
-        var shared = new Option<bool>(fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
+        var shared = new Option<bool>(tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
             { Description = "Opt in to this specific case on the current player's profile." };
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
@@ -98,11 +101,14 @@ internal static class RetailPlayerCommand
         var recovery = new Option<string?>("--reconcile-attempt") { Description = "Prior attempt ID after confirming its launch has ended." };
         foreach (Option option in new Option[] { game, runtimeSha, companion, companionSha, results, shared, isolated, mode, timeout, recovery }) smoke.Options.Add(option);
         var basis = new Option<string>("--inventory-result") { Required = true, Description = "Previously verified inventory for this fixture and game." };
-        var cell = new Option<int>("--bin-cell") { Required = true };
+        var cell = new Option<int>(tile ? "--tile-cell" : "--bin-cell") { Required = true };
+        var placeTile = new Option<bool>("--place-if-missing") { Description = "Permit placing one tile at the measured free cell if the source inventory observed no tiles." };
+        if (tile) smoke.Options.Add(placeTile);
         var low = new Option<int>("--minimum-kelvin") { Required = true };
         var high = new Option<int>("--below-kelvin") { Required = true };
         var seconds = new Option<int>("--phase-seconds") { Required = true, Description = "Maximum simulation seconds per trial phase." };
-        var ceramic = new Option<bool>("--enable-ceramic-in-copy") { Description = "Allow adding only Ceramic to the selected bin's ordinary material filter in the working copy." };
+        var ceramic = new Option<bool>("--enable-ceramic-in-copy") { Description = tile ? "Permit selecting Ceramic through the tile's normal single-material control." :
+            "Allow adding only Ceramic to the selected bin's ordinary material filter in the working copy." };
         var intermediate = new Option<bool>("--sweep-intermediate-pile") { Description = "Mark a measured third ceramic pile for the original bin, with the copied bin as the incompatible first destination." };
         if (fallback) smoke.Options.Add(intermediate);
         if (trial)
@@ -118,7 +124,8 @@ internal static class RetailPlayerCommand
             {
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
                 var selection = trial ? new StorageBinSelection(result.GetValue(basis)!, result.GetValue(cell), result.GetValue(low),
-                    result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback, fallback && result.GetValue(intermediate)) : null;
+                    result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback, fallback && result.GetValue(intermediate),
+                    tile, tile && result.GetValue(placeTile)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

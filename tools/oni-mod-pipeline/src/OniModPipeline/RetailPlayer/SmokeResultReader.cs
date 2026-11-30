@@ -22,10 +22,10 @@ internal static class SmokeResultReader
         if (record.ValueKind != JsonValueKind.Object || record.EnumerateObject().Any(p => !names.Add(p.Name)))
             throw new InvalidDataException("The smoke record must be an object with unique fields.");
         string? status = SmokeEvidence.Text(record, "status");
-        string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == StorageBinFallback.Scenario ?
+        string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == StorageTileDelivery.Scenario ? "shared-profile-storage-tile" : scenario == StorageBinFallback.Scenario ?
             "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
-        bool trial = scenario is StorageBinDelivery.Scenario or StorageBinFallback.Scenario;
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageBinFallback.Scenario) ||
+        bool trial = scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario;
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario) ||
             record.GetProperty("schemaVersion").GetInt32() != 1 || SmokeEvidence.Text(record, "scenario") != scenario ||
             SmokeEvidence.Text(record, "attemptId") != attemptDirectory.Name ||
             !Guid.TryParseExact(SmokeEvidence.Text(record, "runId"), "N", out _) ||
@@ -55,7 +55,7 @@ internal static class SmokeResultReader
             {
                 var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire)
                     ?? throw new InvalidDataException("Missing independent bin plan.");
-                if (plan.AddFallback != (scenario == StorageBinFallback.Scenario))
+                if (plan.AddFallback != (scenario == StorageBinFallback.Scenario) || plan.IsStorageTile != (scenario == StorageTileDelivery.Scenario))
                     throw new InvalidDataException("The trial's fixture effects differ from the selected scenario.");
                 if (!Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("Missing source inventory identity.");

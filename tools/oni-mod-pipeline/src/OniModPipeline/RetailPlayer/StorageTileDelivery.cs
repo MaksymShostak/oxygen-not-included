@@ -1,0 +1,45 @@
+using System.Text.Json;
+
+namespace MaksymShostak.OniModPipeline.RetailPlayer;
+
+/// <summary>Bind the ordinary tile and its settled single-material filter independently of the temperature rule.</summary>
+internal static class StorageTileDelivery
+{
+    internal const string Scenario = "storage-tile-temperature-filter";
+
+    internal static int Select(JsonElement facts, int world, int cell, bool selectCeramic, bool allowPlacement)
+    {
+        if (cell < 0 || !facts.TryGetProperty("tileExamples", out var examples))
+            throw new InvalidDataException("Select an inventory that measured ordinary Storage Tiles and an exact tile cell.");
+        var rows = examples.EnumerateArray().Where(t => t.GetProperty("cell").GetInt32() == cell).ToArray();
+        if (rows.Length == 0 && !examples.EnumerateArray().Any() && facts.GetProperty("tileCount").GetInt32() == 0 &&
+            allowPlacement && selectCeramic && facts.GetProperty("suggestedTileCell").GetInt32() == cell) return -1;
+        if (rows.Length != 1) throw new InvalidDataException("Select a measured tile or explicitly allow the measured empty site when the world contains no tiles.");
+        var row = rows[0];
+        int id = row.GetProperty("id").GetInt32();
+        double free = row.GetProperty("freeKg").GetDouble();
+        if (id < 0 || SmokeEvidence.Text(row, "definition") != "StorageTile" || row.GetProperty("world").GetInt32() != world ||
+            !row.GetProperty("hasLimit").GetBoolean() || !double.IsFinite(free) || free <= 0 ||
+            (!Effective(row) && (!selectCeramic || row.GetProperty("storedKg").GetDouble() != 0)))
+            throw new InvalidDataException("The tile must have a limit, free capacity and either effective Ceramic or an empty store approved for selection.");
+        return id;
+    }
+
+    internal static bool Matches(StorageBinPlan plan, JsonElement phase, double earliest)
+    {
+        var setup = phase.GetProperty("tileSetup"); var tile = phase.GetProperty("tileState");
+        int id = tile.GetProperty("id").GetInt32();
+        double settled = setup.GetProperty("settledTime").GetDouble();
+        bool created = setup.GetProperty("created").GetBoolean(), requested = setup.GetProperty("selectionRequested").GetBoolean();
+        return id >= 0 && id == phase.GetProperty("binId").GetInt32() && id == setup.GetProperty("id").GetInt32() &&
+            (plan.PlaceTile ? created && setup.GetProperty("siteVerified").GetBoolean() : !created && id == plan.BinId) &&
+            (requested ? plan.EnableCeramic : setup.GetProperty("initialEffective").GetBoolean() ||
+                (plan.EnableCeramic && setup.GetProperty("initiallyPendingCeramic").GetBoolean())) &&
+            double.IsFinite(settled) && settled >= earliest && settled <= phase.GetProperty("startTime").GetDouble() &&
+            SmokeEvidence.Text(tile, "definition") == "StorageTile" && tile.GetProperty("world").GetInt32() == plan.World &&
+            tile.GetProperty("cell").GetInt32() == plan.Cell && tile.GetProperty("hasLimit").GetBoolean() && Effective(tile);
+    }
+
+    private static bool Effective(JsonElement tile) => SmokeEvidence.Text(tile, "targetTag") == "Ceramic" &&
+        !tile.GetProperty("pending").GetBoolean() && tile.GetProperty("acceptsCeramic").GetBoolean();
+}

@@ -43,11 +43,13 @@ namespace OniPlayerTests
             string id = (string?)auth["attemptId"] ?? "", nonce = (string?)auth["nonce"] ?? "", scope = (string?)auth["profileScope"] ?? "";
             string scenario = (string?)auth["scenario"] ?? "smoke";
             const string fallback = "storage-bin-fallback-copy";
-            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback) return null;
+            const string tile = "storage-tile-temperature-filter";
+            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile) return null;
             var binPlan = auth["storageBinPlan"] as JObject;
-            if ((scenario == "storage-bin-temperature-filter" || scenario == fallback) != (binPlan != null) ||
-                (scenario == fallback) != ((bool?)binPlan?["addFallback"] == true)) return null;
-            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == fallback ?
+            if ((scenario == "storage-bin-temperature-filter" || scenario == fallback || scenario == tile) != (binPlan != null) ||
+                (scenario == fallback) != ((bool?)binPlan?["addFallback"] == true) ||
+                (scenario == tile) != ((bool?)binPlan?["isStorageTile"] == true) || (scenario != tile && (bool?)binPlan?["placeTile"] == true)) return null;
+            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
                 "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();

@@ -35,6 +35,7 @@ namespace OniPlayerTests
         private StorageBinTrial? binTrial;
         private bool binStarted;
         private BinCopyFixture? extraBin;
+        private StorageTileFixture? tileFixture;
         private double placementStart;
         private JObject? finalBounded;
         private GameClock? sampledClock;
@@ -153,7 +154,7 @@ namespace OniPlayerTests
                 pending = channel.ExchangeAsync(reply);
             }
             else if (kind == "start-bin" && phase == Phase.Quit &&
-                (permit.Scenario == "storage-bin-temperature-filter" || permit.Scenario == "storage-bin-fallback-copy") &&
+                (permit.Scenario == "storage-bin-temperature-filter" || permit.Scenario == "storage-bin-fallback-copy" || permit.Scenario == "storage-tile-temperature-filter") &&
                 permit.StorageBinPlan != null && !binStarted && JToken.DeepEquals(message["plan"], permit.StorageBinPlan))
             {
                 VerifySampleSource();
@@ -201,7 +202,18 @@ namespace OniPlayerTests
                         return;
                     }
                 }
-                StorageBinTrial.Start(attempt, plan, assembly, extraBin,
+                if (permit.Scenario == "storage-tile-temperature-filter")
+                {
+                    tileFixture ??= StorageTileFixture.Locate(plan);
+                    var type = assembly.GetType("DeliveryTemperatureLimit.TemperatureLimit", true);
+                    if (!tileFixture.Prepare(plan, type, ElementLoader.FindElementByHash(SimHashes.Ceramic).tag))
+                    {
+                        if (GameClock.Instance.GetTimeAsDouble() - placementStart >= (int)plan["phaseSeconds"]!)
+                            throw new InvalidOperationException("ONI did not finish applying the tile's Ceramic selection before the setup deadline.");
+                        return;
+                    }
+                }
+                StorageBinTrial.Start(attempt, plan, assembly, extraBin, tileFixture,
                     () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
                         Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
                 phase = Phase.BinBounded;

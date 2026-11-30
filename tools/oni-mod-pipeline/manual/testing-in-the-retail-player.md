@@ -139,6 +139,25 @@ The selected search generation, concrete pickup, worker and chore must agree wit
 The native selection must be unique in the candidate list, and the driver's preparation of the selected fetch must be observed.
 Read back the result with `--scenario storage-bin-fallback-copy`.
 
+### Test an ordinary Storage Tile
+
+Use the same measured ceramic sources and simulation budget as the one-bin trial.
+The fixture inventory lists existing tiles and their material state.
+If the world has no tile it also reports a nearby cell accepted by both native placement checks.
+Supply that exact cell and opt in to placement to create one tile in a new QA copy.
+
+```powershell
+oni-mod-pipeline test-in-game storage-tile --candidate $candidate --candidate-digest $releaseDigest --fixture $qaSave --fixture-sha256 $saveDigest --game-directory $game --companion-directory $bundle --companion-sha256 $qaDigest --results-directory $results --timeout-seconds 300 --shared-profile-storage-tile --inventory-result $inventoryResult --tile-cell $tileCell --minimum-kelvin 250 --below-kelvin 295 --phase-seconds 90 --enable-ceramic-in-copy --place-if-missing
+```
+
+For an existing tile, choose its measured cell and omit `--place-if-missing`.
+The companion invokes the material selector used by ONI's tile side screen.
+It waits for the ordinary filter to accept Ceramic and the pending switch to finish before measuring errands.
+The same tile must receive the cold source, refuse the otherwise eligible hot source and then receive that hot source with the upper limit cleared.
+The result records the tile's identity, cell, world and effective material in both phases.
+Use `--scenario storage-tile-temperature-filter` and the trial's profile scope for readback.
+The release profile separately calls for a human check aboard a rocket.
+
 ### Inspect the smoke record
 
 The runner prints the path to `<results>/<candidate-digest>/<attempt-id>/result.json`.
