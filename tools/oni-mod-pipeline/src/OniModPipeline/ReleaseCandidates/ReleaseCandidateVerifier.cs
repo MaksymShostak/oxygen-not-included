@@ -321,20 +321,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             layout.ChangeNotesPath,
             changeNotesRepresentation,
             provenance.WorkshopListing.ChangeNotes);
-        var previewPath = Path.Combine(
-            layout.WorkshopListingDirectory,
-            $"preview{provenance.WorkshopListing.Preview.CandidateExtension}");
-        var previewResult = previewImageInspector.Inspect(previewPath);
-        if (!previewResult.IsSuccess ||
-            previewResult.Value != provenance.WorkshopListing.Preview)
-        {
-            var reason = previewResult.IsSuccess
-                ? "Preview format or byte length differs from build provenance."
-                : string.Join(
-                    " ",
-                    previewResult.Diagnostics.Select(diagnostic => diagnostic.Evidence));
-            throw UploaderMismatch(previewPath, reason);
-        }
+        var previewPath = ValidatePreview(layout, provenance.WorkshopListing.Preview);
 
         var automatedTests = new List<VerifiedAutomatedTest>();
         foreach (var test in prior.AutomatedTests
@@ -998,6 +985,38 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         return path;
     }
 
+    /// <summary>Reuse the release representation checks without regenerating readiness or touching installation evidence.</summary>
+    internal void InspectListingForQualification(ModInstaller.CandidateInstallSource source)
+    {
+        var listing = source.Provenance.WorkshopListing;
+        var bbcode = new BbCodeValidator();
+        try
+        {
+            foreach (var (path, report) in new[] { (source.Layout.DescriptionPath, listing.Description), (source.Layout.ChangeNotesPath, listing.ChangeNotes) })
+            {
+                var inspected = InspectListingText(path, report);
+                ValidateExactListingRepresentation(path, inspected, report);
+                var findings = bbcode.Validate(StrictUtf8.GetString(inspected.Rendered!.Bytes));
+                if (findings.Count > 0) throw new InvalidDataException("Invalid Workshop BBCode: " + string.Join(" ", findings));
+            }
+            ValidatePreview(source.Layout, listing.Preview);
+        }
+        catch (VerificationException ex) { throw new InvalidDataException(ex.Message, ex); }
+    }
+
+    private string ValidatePreview(CandidateLayout layout, PreviewImageInspection expected)
+    {
+        if (expected.CandidateExtension is not (".png" or ".jpg" or ".jpeg" or ".gif"))
+            throw UploaderMismatch(layout.WorkshopListingDirectory, "Unsupported declared preview extension.");
+        var path = Path.Combine(layout.WorkshopListingDirectory, "preview" + expected.CandidateExtension);
+        EnsureRegularFile(path, "Workshop preview");
+        var result = previewImageInspector.Inspect(path);
+        if (!result.IsSuccess || result.Value != expected)
+            throw UploaderMismatch(path, result.IsSuccess ? "Preview format or byte length differs from build provenance." :
+                string.Join(" ", result.Diagnostics.Select(d => d.Evidence)));
+        return path;
+    }
+
     private ListingRepresentation InspectListingText(
         string path,
         ListingTextReport expected)
@@ -1051,6 +1070,11 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
     {
         EnsureRegularFile(path, "TRX automated test evidence");
         var document = XDocument.Load(path, LoadOptions.None);
+        return PassedTrx(document);
+    }
+
+    internal static bool PassedTrx(XDocument document)
+    {
         var root = document.Root ??
             throw new InvalidDataException("TRX has no document root.");
         var ns = root.Name.Namespace;

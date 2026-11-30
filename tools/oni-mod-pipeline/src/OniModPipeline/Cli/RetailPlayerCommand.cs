@@ -40,6 +40,7 @@ internal static class RetailPlayerCommand
         });
         command.Subcommands.Add(inspect);
         command.Subcommands.Add(CreateInspectSave());
+        command.Subcommands.Add(CreateInspectListing());
         command.Subcommands.Add(CreatePlayerCommand("smoke"));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFixtureEvidence.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinDelivery.Scenario));
@@ -102,6 +103,31 @@ internal static class RetailPlayerCommand
             }
         });
         return inspect;
+    }
+
+    private static Command CreateInspectListing()
+    {
+        var command = new Command("inspect-listing", "Verify the immutable Workshop listing, preview and external ExactReleaseCandidate row without changing readiness.");
+        var candidate = new Option<string>("--candidate") { Required = true };
+        var digest = new Option<string>("--candidate-digest") { Required = true };
+        var trx = new Option<string>("--exact-candidate-trx") { Required = true };
+        var hash = new Option<string>("--trx-sha256") { Required = true };
+        foreach (Option option in new Option[] { candidate, digest, trx, hash }) command.Options.Add(option);
+        command.SetAction(async (result, token) =>
+        {
+            try
+            {
+                var proof = await WorkshopQualification.ReadAsync(result.GetValue(candidate)!, result.GetValue(digest)!, result.GetValue(trx)!, result.GetValue(hash)!, token).ConfigureAwait(false);
+                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(proof, StorageBinDelivery.Wire));
+                return 0;
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is System.Xml.XmlException or KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                result.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
+        return command;
     }
 
     private static Command CreateInspectSave()
