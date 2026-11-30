@@ -78,43 +78,13 @@ namespace OniPlayerTests
         /// <summary>Reduce the verified loose source once while the tile's empty interval still holds all delivery jobs.</summary>
         internal void ReduceColdControl(JObject adjustment, Pickupable source, int world)
         {
-            var element = source.GetComponent<PrimaryElement>();
             var tile = Building.gameObject.GetSMI<StorageTile.Instance>();
             var storage = Building.GetComponent<Storage>();
-            float requested = (float)adjustment["afterKg"]!, before = element.Mass;
-            float free = Mathf.Min(storage.RemainingCapacity(), tile.UserMaxCapacity - tile.AmountStored);
-            if (Setup["coldControl"] != null || source.storage != null || element.ElementID != SimHashes.Ceramic ||
-                !StorageBinFixture.InWorld(source.gameObject, world, out int cell) || before != (float)adjustment["beforeKg"]! ||
-                !(requested > 0 && requested < before && requested < free))
-                throw new InvalidOperationException("The cold pile or tile capacity differs from the measured preparation.");
-            int id = source.KPrefabID.InstanceID;
-            float kelvin = element.Temperature;
-            float reservedBefore = source.ReservedAmount, availableBefore = source.UnreservedFetchAmount;
-            var receipt = new JObject { ["status"] = "not-applied", ["source"] = id, ["world"] = world, ["cell"] = cell,
-                ["beforeKg"] = before, ["requestedKg"] = requested, ["afterKg"] = before, ["kelvin"] = kelvin, ["tileFreeKg"] = free,
-                ["reservedBefore"] = reservedBefore, ["unreservedBeforeKg"] = availableBefore, ["time"] = GameClock.Instance.GetTimeAsDouble() };
+            float requested = (float)adjustment["afterKg"]!, free = Mathf.Min(storage.RemainingCapacity(), tile.UserMaxCapacity - tile.AmountStored);
+            if (Setup["coldControl"] != null || !(requested < free)) throw new InvalidOperationException("The cold pile or tile capacity differs from the measured preparation.");
+            var receipt = new JObject { ["tileFreeKg"] = free };
             Setup["coldControl"] = receipt;
-            if (reservedBefore != 0 || availableBefore != before)
-                throw new InvalidOperationException($"Cold pile {id} has a native reservation or unavailable mass ({reservedBefore:R} reserved, {availableBefore:R} kg available of {before:R} kg).");
-            // Fixture preparation only. ONI still creates every measured pickup and delivery.
-            receipt["status"] = "attempted";
-            receipt["afterKg"] = JValue.CreateNull();
-            try { element.Mass = requested; }
-            finally
-            {
-                if (element != null) receipt["afterKg"] = element.Mass;
-                if (source != null)
-                {
-                    receipt["reservedAfter"] = source.ReservedAmount;
-                    receipt["unreservedAfterKg"] = source.UnreservedFetchAmount;
-                }
-            }
-            if (element == null || source == null || element.Mass != requested || element.Temperature != kelvin ||
-                source.ReservedAmount != 0 || source.UnreservedFetchAmount != requested ||
-                source.storage != null || source.KPrefabID.InstanceID != id ||
-                !StorageBinFixture.InWorld(source.gameObject, world, out int afterCell) || afterCell != cell)
-                throw new InvalidOperationException("The cold pile changed identity, temperature or position during preparation.");
-            receipt["status"] = "applied";
+            FixtureCeramicPile.Prepare(source, world, (float)adjustment["beforeKg"]!, requested, receipt);
         }
 
         internal static JObject Observe(BuildingComplete building, Type limitType, Tag ceramic)
@@ -159,9 +129,9 @@ namespace OniPlayerTests
             return -1;
         }
 
-        internal static bool CanPlace(BuildingDef def, int cell, int world)
+        internal static bool CanPlace(BuildingDef def, int cell, int world, string expectedPrefab = StorageTileConfig.ID)
         {
-            if (def.PrefabID != StorageTileConfig.ID || def.WidthInCells != 1 || def.HeightInCells != 1 ||
+            if (def.PrefabID != expectedPrefab || def.WidthInCells != 1 || def.HeightInCells != 1 ||
                 !Grid.IsValidCell(cell) || Grid.WorldIdx[cell] != world || Grid.Solid[cell] || def.BuildingPreview == null) return false;
             for (int layer = 0; layer < (int)ObjectLayer.NumLayers; layer++)
                 if (Grid.Objects[cell, layer] != null) return false;

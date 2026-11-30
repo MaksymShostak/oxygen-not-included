@@ -44,6 +44,8 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreatePlayerCommand(StorageBinDelivery.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageTileDelivery.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFallback.Scenario));
+        command.Subcommands.Add(CreatePlayerCommand(ConstructionDelivery.Scenario));
+        command.Subcommands.Add(CreateConstructionComparison());
         command.Subcommands.Add(CreateInspectResultCommand());
         return command;
     }
@@ -81,8 +83,10 @@ internal static class RetailPlayerCommand
         bool inventory = scenario == StorageBinFixtureEvidence.Scenario;
         bool fallback = scenario == StorageBinFallback.Scenario;
         bool tile = scenario == StorageTileDelivery.Scenario;
+        bool construction = scenario == ConstructionDelivery.Scenario;
         bool trial = scenario == StorageBinDelivery.Scenario || fallback || tile;
-        var smoke = fallback ? new Command("storage-bin-fallback", "Place one temporary receiver and observe native sweep fallback and Copy Settings.")
+        var smoke = construction ? new Command("construction", "Observe a Duplicant supplying a Ceramic Insulated Tile blueprint under one effective startup option.")
+            : fallback ? new Command("storage-bin-fallback", "Place one temporary receiver and observe native sweep fallback and Copy Settings.")
             : tile ? new Command("storage-tile", "Observe cold delivery, hot refusal and reversal on one ordinary Storage Tile.")
             : trial ? new Command("storage-bin", "Observe a Duplicant's ceramic deliveries before and after relaxing a bin's limits.")
             : inventory ? new Command("inspect-bin-fixture", "Inspect the native bins, loose ceramic and Duplicants in a named QA colony.")
@@ -93,7 +97,7 @@ internal static class RetailPlayerCommand
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
-        var shared = new Option<bool>(tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
+        var shared = new Option<bool>(construction ? "--shared-profile-construction" : tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
             { Description = "Opt in to this specific case on the current player's profile." };
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
@@ -101,7 +105,7 @@ internal static class RetailPlayerCommand
         var recovery = new Option<string?>("--reconcile-attempt") { Description = "Prior attempt ID after confirming its launch has ended." };
         foreach (Option option in new Option[] { game, runtimeSha, companion, companionSha, results, shared, isolated, mode, timeout, recovery }) smoke.Options.Add(option);
         var basis = new Option<string>("--inventory-result") { Required = true, Description = "Previously verified inventory for this fixture and game." };
-        var cell = new Option<int>(tile ? "--tile-cell" : "--bin-cell") { Required = true };
+        var cell = new Option<int>(construction ? "--site-cell" : tile ? "--tile-cell" : "--bin-cell") { Required = true };
         var placeTile = new Option<bool>("--place-if-missing") { Description = "Permit placing one tile at the measured free cell if the source inventory observed no tiles." };
         var coldControlKg = new Option<float?>("--cold-control-kg") { Description = "Reduce only the measured cold ceramic pile to this mass in the working copy before the tile trial." };
         if (tile)
@@ -118,6 +122,10 @@ internal static class RetailPlayerCommand
         if (fallback) smoke.Options.Add(intermediate);
         if (trial)
             foreach (Option option in new Option[] { basis, cell, low, high, seconds, ceramic }) smoke.Options.Add(option);
+        var comparison = new Option<string>("--comparison-id") { Required = true, Description = "One 32-digit GUID shared by both fresh construction arms." };
+        var arm = new Option<string>("--arm") { Required = true, Description = "Expected process startup option: enabled or disabled." };
+        if (construction)
+            foreach (Option option in new Option[] { basis, cell, seconds, comparison, arm }) smoke.Options.Add(option);
         smoke.SetAction(async (result, token) =>
         {
             if (!OperatingSystem.IsWindows())
@@ -131,10 +139,13 @@ internal static class RetailPlayerCommand
                 var selection = trial ? new StorageBinSelection(result.GetValue(basis)!, result.GetValue(cell), result.GetValue(low),
                     result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback, fallback && result.GetValue(intermediate),
                     tile, tile && result.GetValue(placeTile), tile ? result.GetValue(coldControlKg) : null) : null;
+                var build = construction ? new ConstructionSelection(result.GetValue(comparison)!, result.GetValue(arm) switch {
+                    "enabled" => true, "disabled" => false, _ => throw new InvalidDataException("Choose the enabled or disabled startup arm.") },
+                    result.GetValue(basis)!, result.GetValue(cell), result.GetValue(seconds)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,
-                    result.InvocationConfiguration.Error, token, scenario, selection).ConfigureAwait(false);
+                    result.InvocationConfiguration.Error, token, scenario, selection, build).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsInputError(ex) || ex is InvalidOperationException or KeyNotFoundException)
             {
@@ -147,6 +158,39 @@ internal static class RetailPlayerCommand
 
     private static bool IsInputError(Exception error) => error is IOException or InvalidDataException
         or ArgumentException or UnauthorizedAccessException or NotSupportedException or JsonException;
+
+    private static Command CreateConstructionComparison()
+    {
+        var command = new Command("compare-construction", "Recheck the enabled and disabled construction results and their shared controls.");
+        var on = new Option<string>("--enabled-result") { Required = true };
+        var off = new Option<string>("--disabled-result") { Required = true };
+        var candidate = new Option<string>("--candidate-digest") { Required = true };
+        var fixture = new Option<string>("--fixture-sha256") { Required = true };
+        var launch = new Option<string>("--launch-mode") { Required = true };
+        var scope = new Option<string>("--profile-scope") { Required = true };
+        foreach (Option item in new Option[] { on, off, candidate, fixture, launch, scope }) command.Options.Add(item);
+        command.SetAction(result =>
+        {
+            try
+            {
+                JsonElement Read(Option<string> path) => SmokeResultReader.Read(result.GetValue(path)!, result.GetValue(candidate)!, result.GetValue(fixture)!,
+                    result.GetValue(launch)!, result.GetValue(scope)!, ConstructionDelivery.Scenario);
+                var enabled = Read(on); var disabled = Read(off);
+                var verdict = ConstructionDelivery.Compare(enabled, disabled);
+                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1,
+                    comparisonId = enabled.GetProperty("constructionPlan").GetProperty("comparisonId"), candidateDigest = result.GetValue(candidate),
+                    fixtureSha256 = result.GetValue(fixture), enabledAttempt = enabled.GetProperty("attemptId"), disabledAttempt = disabled.GetProperty("attemptId"),
+                    status = verdict.Status, reason = verdict.Reason }));
+                return verdict.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                result.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
+        return command;
+    }
 
     private sealed class InputOptions
     {

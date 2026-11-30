@@ -9,19 +9,20 @@ using UnityEngine;
 
 namespace OniPlayerTests
 {
-    /// <summary>Observe natural ONI decisions, Duplicant assignments, stack lineage and actual bin storage changes.</summary>
-    internal sealed class StorageBinTrial : IDisposable
+    /// <summary>Observe ONI decisions, Duplicant assignments, stack lineage and actual supply to a designated storage destination.</summary>
+    internal sealed class StorageDeliveryTrial : IDisposable
     {
-        private static StorageBinTrial? active;
+        private static StorageDeliveryTrial? active;
         private readonly Harmony harmony;
         private readonly Func<bool> ownsFixture;
         private readonly Storage storage;
         private readonly Storage? alternateStorage;
-        private readonly TreeFilterable filter;
-        private readonly Component limits;
+        private readonly TreeFilterable? filter;
+        private readonly Component? limits;
         private readonly Type limitType;
         private readonly BinCopyFixture? copyFixture;
         private readonly StorageTileFixture? tileFixture;
+        private readonly ConstructionFixture? construction;
         private BinSweepTrace? sweeps;
         private readonly Tag ceramic;
         private readonly int world, binId, cell, low, high, coldId, hotId, seconds;
@@ -58,17 +59,18 @@ namespace OniPlayerTests
             { Worker = worker; Chore = chore; Started = started; Phase = stage; Generation = generation; PickedItem = pickedItem; }
         }
 
-        private StorageBinTrial(string attempt, JObject plan, Storage target, TreeFilterable ordinaryFilter,
-            Component component, Type type, BinCopyFixture? copyFixture, StorageTileFixture? tileFixture, Func<bool> owns)
+        private StorageDeliveryTrial(string attempt, JObject plan, Storage target, TreeFilterable? ordinaryFilter,
+            Component? component, Type type, BinCopyFixture? copyFixture, StorageTileFixture? tileFixture, Func<bool> owns, ConstructionFixture? construction = null)
         {
             harmony = new Harmony("MaksymShostak.OniPlayerTests.bin." + attempt);
             storage = target; filter = ordinaryFilter; limits = component; limitType = type; ownsFixture = owns; this.copyFixture = copyFixture;
             this.tileFixture = tileFixture;
+            this.construction = construction;
             if (tileFixture != null) phase = "setup";
             if ((int?)plan["fallbackSourceId"] >= 0) alternateStorage = copyFixture?.Source.GetComponent<Storage>();
             ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
             world = Read(plan, "world"); binId = target.GetComponent<KPrefabID>().InstanceID; cell = Grid.PosToCell(target.gameObject);
-            low = Read(plan, "lowK"); high = Read(plan, "highK"); seconds = Read(plan, "phaseSeconds");
+            low = construction == null ? Read(plan, "lowK") : 223; high = construction == null ? Read(plan, "highK") : 318; seconds = Read(plan, "phaseSeconds");
             coldId = Read(plan, "coldId"); hotId = Read(plan, "hotId");
         }
 
@@ -82,8 +84,34 @@ namespace OniPlayerTests
         private bool Tracks(Storage destination) => destination != null &&
             (destination == storage || (phase == "bounded" && destination == alternateStorage));
 
+        internal static StorageDeliveryTrial StartConstruction(string attempt, JObject plan, Assembly product, ConstructionFixture fixture, Func<bool> owns)
+        {
+            if (active != null || !owns()) throw new InvalidOperationException("The private construction fixture is not selected.");
+            var type = product.GetType("DeliveryTemperatureLimit.TemperatureLimit", true);
+            var trial = new StorageDeliveryTrial(attempt, plan, fixture.Storage, null, null, type, null, null, owns, fixture);
+            active = trial;
+            try
+            {
+                foreach (string role in new[] { "coldId", "middleId", "hotId" }) { int id = Read(plan, role); trial.lineage.Add(id, id); }
+                trial.phase = "setup";
+                trial.Install();
+                trial.Add(typeof(Constructable), "OnFetchListComplete", Type.EmptyTypes, null, nameof(AfterConstructionFetch));
+                trial.start = Now;
+                trial.phase = fixture.Enabled ? "bounded" : "relaxed";
+                return trial;
+            }
+            catch { trial.Dispose(); throw; }
+        }
+
+        private static void AfterConstructionFetch(Constructable __instance, bool __runOriginal)
+        {
+            var t = active;
+            if (t == null || !__runOriginal || t.construction == null) return;
+            try { t.construction.OnFetchComplete(__instance); } catch (Exception) { t.lost = true; }
+        }
+
         internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, StorageTileFixture? tile,
-            Func<bool> owns, out StorageBinTrial? installed)
+            Func<bool> owns, out StorageDeliveryTrial? installed)
         {
             installed = null;
             if (active != null || !owns()) throw new InvalidOperationException("The working fixture is no longer exclusively selected.");
@@ -110,15 +138,7 @@ namespace OniPlayerTests
                 throw new InvalidOperationException("The selected storage building is full or lacks its effective controls.");
             if (!Components.LiveMinionIdentities.Items.Any(d => d != null && StorageBinFixture.InWorld(d.gameObject, world, out _)))
                 throw new InvalidOperationException("No living Duplicant in the selected world.");
-            Pickupable FindSource(int id, int expectedCell)
-            {
-                var source = Components.Pickupables.Items.SingleOrDefault(p => p != null && p.KPrefabID != null && Id(p) == id);
-                if (source == null || source.storage != null || !StorageBinFixture.InWorld(source.gameObject, world, out int pos) ||
-                    pos != expectedCell || source.GetComponent<PrimaryElement>()?.ElementID != SimHashes.Ceramic ||
-                    source.GetComponent<PrimaryElement>().Mass <= 0 || source.GetComponent<Clearable>() == null)
-                    throw new InvalidOperationException("A designated loose ceramic source changed.");
-                return source;
-            }
+            Pickupable FindSource(int id, int sourceCell) => FixtureCeramicPile.Find(id, sourceCell, world);
             var cold = FindSource(coldId, Read(plan, "coldCell"));
             var hot = FindSource(hotId, Read(plan, "hotCell"));
             int coldK = (int)cold.GetComponent<PrimaryElement>().Temperature, hotK = (int)hot.GetComponent<PrimaryElement>().Temperature;
@@ -139,7 +159,7 @@ namespace OniPlayerTests
             var receiverStore = receiver.GetComponent<Storage>(); var receiverFilter = receiver.GetComponent<TreeFilterable>();
             var receiverLimit = receiver.gameObject.GetComponent(type);
             if (receiverStore == null || receiverFilter == null || receiverLimit == null) throw new InvalidOperationException("Receiver is incomplete.");
-            var trial = new StorageBinTrial(attempt, plan, receiverStore, receiverFilter, receiverLimit, type, copy, tile, owns);
+            var trial = new StorageDeliveryTrial(attempt, plan, receiverStore, receiverFilter, receiverLimit, type, copy, tile, owns);
             bool wasAccepted = filter.ContainsTag(trial.ceramic);
             if (!wasAccepted && (tile != null || (bool?)plan["enableCeramic"] != true)) throw new InvalidOperationException("The destination excludes ceramic.");
             trial.lineage.Add(coldId, coldId); trial.lineage.Add(hotId, hotId);
@@ -210,7 +230,7 @@ namespace OniPlayerTests
         private void Add(Type owner, string name, Type[] args, string? before, string? after, string? finalizer = null)
         {
             var target = AccessTools.DeclaredMethod(owner, name, args) ?? throw new MissingMethodException(owner.FullName, name);
-            HarmonyMethod? Hook(string? method) => method == null ? null : new HarmonyMethod(typeof(StorageBinTrial), method);
+            HarmonyMethod? Hook(string? method) => method == null ? null : new HarmonyMethod(typeof(StorageDeliveryTrial), method);
             hooks.Add(target);
             harmony.Patch(target, prefix: Hook(before), postfix: Hook(after), finalizer: Hook(finalizer));
         }
@@ -236,11 +256,11 @@ namespace OniPlayerTests
                 "DeliveryTemperatureLimit.KleiDirectDeliveryEligibilityPatches", true), "IsFetchablePickupPostfix");
             var registration = Harmony.GetPatchInfo(target)?.Postfixes.SingleOrDefault(p => p.PatchMethod == product)
                 ?? throw new InvalidOperationException("The shipped temperature postfix is not present on the native fetch decision.");
-            var before = AccessTools.DeclaredMethod(typeof(StorageBinTrial), nameof(BeforeProduct));
-            var after = AccessTools.DeclaredMethod(typeof(StorageBinTrial), nameof(AfterProduct));
-            var final = AccessTools.DeclaredMethod(typeof(StorageBinTrial), nameof(FinalDecision));
+            var before = AccessTools.DeclaredMethod(typeof(StorageDeliveryTrial), nameof(BeforeProduct));
+            var after = AccessTools.DeclaredMethod(typeof(StorageDeliveryTrial), nameof(AfterProduct));
+            var final = AccessTools.DeclaredMethod(typeof(StorageDeliveryTrial), nameof(FinalDecision));
             hooks.Add(target);
-            harmony.Patch(target, prefix: new HarmonyMethod(typeof(StorageBinTrial), nameof(BeginDecision)),
+            harmony.Patch(target, prefix: new HarmonyMethod(typeof(StorageDeliveryTrial), nameof(BeginDecision)),
                 postfix: new HarmonyMethod(before) { before = new[] { registration.owner }, priority = registration.priority });
             harmony.Patch(target, postfix: new HarmonyMethod(after) { after = new[] { registration.owner }, priority = registration.priority },
                 finalizer: new HarmonyMethod(final) { priority = Priority.Last });
@@ -304,7 +324,7 @@ namespace OniPlayerTests
                 if (t.seenDecisions.Add(settled ? key : key + "/unsettled"))
                     t.decisions.Add(new JObject { ["source"] = e.Root, ["kelvin"] = e.Kelvin, ["binId"] = e.Bin, ["world"] = e.World,
                         ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After, ["allowed"] = __result,
-                        ["tileMaterial"] = material, ["originalRan"] = __runOriginal, ["time"] = Now });
+                        ["tileMaterial"] = material, ["constructionSite"] = t.construction?.ObserveSite(), ["originalRan"] = __runOriginal, ["time"] = Now });
                 if (settled && e.Root == t.hotId && __runOriginal && e.Before && !e.After && !__result && (int)e.Kelvin >= t.high)
                     t.hotRefused = true;
             }
@@ -406,6 +426,7 @@ namespace OniPlayerTests
             internal bool NativeTakeStore;
             internal bool SelectedLineage;
             internal JObject? TileMaterial;
+            internal JObject? ConstructionSite;
         }
 
         private bool DescendedFrom(int item, int source)
@@ -466,6 +487,7 @@ namespace OniPlayerTests
                 var assignment = paired ? t.delivering?.Worker : null;
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
                     Before = __instance.GetMassAvailable(SimHashes.Ceramic), NativeTakeStore = paired, Assignment = assignment, TileMaterial = t.TileMaterial(),
+                    ConstructionSite = t.construction?.ObserveSite(),
                     SelectedLineage = assignment != null && t.DescendedFrom(Id(pickup), assignment.PickedItem) };
                 if (paired) t.delivering!.Taken = null;
             }
@@ -489,6 +511,7 @@ namespace OniPlayerTests
                     ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
                     ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,
                     ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass, ["tileMaterial"] = __state.TileMaterial,
+                    ["constructionSite"] = __state.ConstructionSite,
                     ["generation"] = job?.Generation ?? 0, ["pickedItem"] = job?.PickedItem ?? -1, ["selectedLineage"] = __state.SelectedLineage,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
@@ -517,17 +540,28 @@ namespace OniPlayerTests
                 material["acceptedTags"] is JArray tags && tags.Count == 1 && (string?)tags[0] == "Ceramic");
 
         internal bool CanReport => lost || (phase == "bounded" && sweeps?.Lost == true) || forbidden || Now - start >= seconds ||
-            (phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(alternateStorage == null ? transfers : fallbackTransfers)) : hotDelivered);
+            (construction != null ? !construction.Enabled && hotDelivered && construction.FetchComplete :
+                phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(alternateStorage == null ? transfers : fallbackTransfers)) : hotDelivered);
 
         internal JObject Report()
         {
+            if (construction != null)
+            {
+                if (!ownsFixture()) throw new InvalidOperationException("The construction colony changed during the trial.");
+                construction.ObserveSite();
+                double end = Math.Min(Now, start + seconds);
+                JArray InWindow(JArray rows) => new JArray(rows.Where(row => (double)row["time"]! <= end).Select(row => row.DeepClone()));
+                return new JObject { ["ready"] = construction.Facts["site"] != null, ["reason"] = "The native site did not register.",
+                    ["setup"] = construction.Facts.DeepClone(), ["startTime"] = start, ["endTime"] = end,
+                    ["lost"] = (firstLoss.HasValue && firstLoss.Value <= end) || storing, ["decisions"] = InWindow(decisions), ["transfers"] = InWindow(transfers) };
+            }
             if (!ownsFixture() || !StorageBinFixture.InWorld(storage.gameObject, world, out int pos) || pos != cell)
                 throw new InvalidOperationException("The selected bin is no longer in the authorized scene.");
             double reported = Now, deadline = start + seconds;
             JArray Segment(JArray events, bool late) => new JArray(events.Where(e => ((double)e["time"]! > deadline) == late).Select(e => e.DeepClone()));
             return new JObject { ["ready"] = true, ["phase"] = phase, ["world"] = (int)Grid.WorldIdx[pos],
                 ["binId"] = storage.GetComponent<KPrefabID>().InstanceID, ["cell"] = pos,
-                ["lowK"] = Bound("LowLimit"), ["highK"] = Bound("HighLimit"), ["acceptsCeramic"] = filter.ContainsTag(ceramic),
+                ["lowK"] = Bound("LowLimit"), ["highK"] = Bound("HighLimit"), ["acceptsCeramic"] = filter!.ContainsTag(ceramic),
                 ["lost"] = (firstLoss.HasValue && firstLoss.Value <= deadline) || (storing && reported <= deadline) ||
                     (phase == "bounded" && sweeps?.LostBy(deadline) == true),
                 ["startTime"] = start, ["endTime"] = Math.Min(reported, deadline), ["reportedAt"] = reported,

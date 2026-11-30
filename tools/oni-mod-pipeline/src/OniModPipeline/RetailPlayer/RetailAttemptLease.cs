@@ -50,10 +50,10 @@ internal sealed class RetailAttemptLease : IDisposable
     }
 
     internal void Arm(string attempt, string nonce, Process host, DateTime expires, string scope, string scenario = "smoke",
-        JsonElement? storageBinPlan = null) =>
+        JsonElement? storageBinPlan = null, JsonElement? constructionPlan = null) =>
         Publish(new { schemaVersion = 1, state = "armed", attemptId = attempt, nonce,
             hostProcessId = host.Id, hostStartedMs = new DateTimeOffset(host.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(),
-            sessionId = host.SessionId, deadlineUtc = expires, profileScope = scope, scenario, storageBinPlan });
+            sessionId = host.SessionId, deadlineUtc = expires, profileScope = scope, scenario, storageBinPlan, constructionPlan });
 
     internal void RequireRecovery(string attempt) => Publish(new { schemaVersion = 1, state = "recovery", attemptId = attempt });
 

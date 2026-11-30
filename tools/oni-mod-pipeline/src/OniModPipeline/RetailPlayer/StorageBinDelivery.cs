@@ -28,18 +28,7 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
 {
     internal (StorageBinPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
     {
-        var path = Path.GetFullPath(InventoryPath);
-        SmokeWorkspace.CheckPath(path);
-        // Read the producer mode and the record under one file lease. Both supported launch modes can supply measurements.
-        using var lease = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var header = ModInstallation.ModInstaller.ReadJsonFile<JsonElement>(path);
-        string launch = SmokeEvidence.Text(header, "launchMode") ?? "";
-        var record = SmokeResultReader.Read(path, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, launch,
-            workspace.Scope is "shared-profile-storage-bin-fallback" or "shared-profile-storage-tile" ? "shared-profile-storage-bin" : workspace.Scope, StorageBinFixtureEvidence.Scenario);
-        if (SmokeEvidence.Text(record, "status") is not ("passed" or "unavailable") ||
-            SmokeEvidence.Text(record, "observedGameSha256") != workspace.GameHash ||
-            SmokeEvidence.Text(record, "expectedProductSha256") != workspace.ProductHash)
-            throw new InvalidDataException("Select a completed inventory for this exact game, product and fixture.");
+        var record = StorageBinFixtureEvidence.ReadVerified(InventoryPath, inputs, workspace);
         var facts = record.GetProperty("storageBinFixture");
         int world = facts.GetProperty("world").GetInt32();
         if (facts.GetProperty("liveDuplicants").GetInt32() < 1 || facts.GetProperty("looseCeramicStacks").GetInt32() < 2)

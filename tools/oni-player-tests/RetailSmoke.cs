@@ -14,7 +14,7 @@ namespace OniPlayerTests
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
-        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Quit }
+        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, Quit }
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
@@ -32,11 +32,13 @@ namespace OniPlayerTests
         private Game? sampledGame;
         private JObject? binFixture;
         private bool sentBinFixture;
-        private StorageBinTrial? binTrial;
+        private StorageDeliveryTrial? binTrial;
         private bool binStarted;
         private BinCopyFixture? extraBin;
         private StorageTileFixture? tileFixture;
         private double placementStart;
+        private ConstructionFixture? construction;
+        private JObject? constructionStartup;
         private JObject? finalBounded;
         private GameClock? sampledClock;
         private GameScheduler? sampledScheduler;
@@ -83,6 +85,18 @@ namespace OniPlayerTests
                 {
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
                     PrepareBinTrial();
+                }
+                else if (phase == Phase.Construction && Time.realtimeSinceStartup >= nextSamplingCheck)
+                {
+                    nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
+                    VerifySampleSource();
+                    if (binTrial!.CanReport)
+                    {
+                        var reply = Envelope("construction-observed");
+                        reply["observations"] = binTrial.Report();
+                        binTrial.Dispose();
+                        phase = Phase.Quit; pending = channel.ExchangeAsync(reply);
+                    }
                 }
                 else if ((phase == Phase.BinBounded || phase == Phase.BinRelaxed) && Time.realtimeSinceStartup >= nextSamplingCheck)
                 {
@@ -153,6 +167,30 @@ namespace OniPlayerTests
                 sentBinFixture = true;
                 pending = channel.ExchangeAsync(reply);
             }
+            else if (kind == "start-construction" && phase == Phase.Quit && permit.ConstructionPlan != null && construction == null &&
+                constructionStartup != null && JToken.DeepEquals(message["plan"], permit.ConstructionPlan))
+            {
+                VerifySampleSource();
+                var product = ProductAssembly();
+                var plan = permit.ConstructionPlan;
+                construction = new ConstructionFixture(product, plan);
+                try
+                {
+                    construction.Place(plan, product, constructionStartup);
+                    binTrial = StorageDeliveryTrial.StartConstruction(attempt, plan, product, construction,
+                        () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture());
+                    phase = Phase.Construction;
+                    UnityEngine.Debug.Log("[ONI Player Tests] observing construction " + attempt);
+                }
+                catch (Exception ex)
+                {
+                    var reply = Envelope("construction-observed");
+                    UnityEngine.Debug.LogWarning("[ONI Player Tests] construction setup " + ex);
+                    reply["observations"] = new JObject { ["ready"] = false, ["setup"] = construction.Facts.DeepClone(),
+                        ["reason"] = ex is InvalidOperationException ? ex.Message : "The native construction setup was unavailable: " + ex.GetType().Name };
+                    pending = channel.ExchangeAsync(reply);
+                }
+            }
             else if (kind == "start-bin" && phase == Phase.Quit &&
                 (permit.Scenario == "storage-bin-temperature-filter" || permit.Scenario == "storage-bin-fallback-copy" || permit.Scenario == "storage-tile-temperature-filter") &&
                 permit.StorageBinPlan != null && !binStarted && JToken.DeepEquals(message["plan"], permit.StorageBinPlan))
@@ -213,7 +251,7 @@ namespace OniPlayerTests
                         return;
                     }
                 }
-                StorageBinTrial.Start(attempt, plan, assembly, extraBin, tileFixture,
+                StorageDeliveryTrial.Start(attempt, plan, assembly, extraBin, tileFixture,
                     () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
                         Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
                 phase = Phase.BinBounded;
@@ -264,6 +302,7 @@ namespace OniPlayerTests
             reply["steamCloudEnabled"] = checkCloud ? SteamCloudEnabled() : JValue.CreateNull();
             reply["activeMods"] = JArray.FromObject(active.Select(m => m.staticID).ToArray());
             reply["modules"] = modules;
+            if (permit.ConstructionPlan != null) reply["constructionStartup"] = constructionStartup = ConstructionFixture.Settings(ProductAssembly());
             return reply;
         }
 
@@ -325,12 +364,13 @@ namespace OniPlayerTests
             scheduler.ScheduleNextGameTick("QA smoke first observation", FirstTick);
         }
 
-        private JObject ReadBinFixture()
+        private System.Reflection.Assembly ProductAssembly()
         {
             var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
-            var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
-            return StorageBinFixture.Capture(assembly, ClusterManager.Instance.activeWorldId);
+            return product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
         }
+
+        private JObject ReadBinFixture() => StorageBinFixture.Capture(ProductAssembly(), ClusterManager.Instance.activeWorldId);
 
         private void VerifySampleSource()
         {

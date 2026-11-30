@@ -16,13 +16,14 @@ namespace OniPlayerTests
         internal string Scope { get; }
         internal string Scenario { get; }
         internal JObject? StorageBinPlan { get; }
+        internal JObject? ConstructionPlan { get; }
         internal int HostId { get; }
         internal long HostStartedMs { get; }
         internal System.DateTime DeadlineUtc { get; }
 
         private RunPermit(string attempt, string nonce, string scope, string scenario, int pid, long startedMs,
-            System.DateTime deadline, JObject? binPlan)
-        { Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; StorageBinPlan = binPlan; }
+            System.DateTime deadline, JObject? binPlan, JObject? constructionPlan)
+        { Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; StorageBinPlan = binPlan; ConstructionPlan = constructionPlan; }
 
         internal static RunPermit? Read(string accountLocalData)
         {
@@ -44,7 +45,18 @@ namespace OniPlayerTests
             string scenario = (string?)auth["scenario"] ?? "smoke";
             const string fallback = "storage-bin-fallback-copy";
             const string tile = "storage-tile-temperature-filter";
-            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile) return null;
+            const string construction = "construction-temperature-filter";
+            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction) return null;
+            var buildPlan = auth["constructionPlan"] as JObject;
+            if ((scenario == construction) != (buildPlan != null)) return null;
+            if (buildPlan != null)
+            {
+                if (!Guid.TryParseExact((string?)buildPlan["comparisonId"], "N", out _) || buildPlan["enabled"]?.Type != JTokenType.Boolean ||
+                    new[] { "world", "cell", "coldId", "middleId", "hotId", "coldCell", "middleCell", "hotCell", "phaseSeconds" }
+                        .Any(k => buildPlan[k]?.Type != JTokenType.Integer || (int)buildPlan[k]! < 0) || (int)buildPlan["phaseSeconds"]! == 0 ||
+                    new[] { "coldId", "middleId", "hotId" }.Select(k => (int)buildPlan[k]!).Distinct().Count() != 3 ||
+                    new[] { "cell", "coldCell", "middleCell", "hotCell" }.Select(k => (int)buildPlan[k]!).Distinct().Count() != 4) return null;
+            }
             var binPlan = auth["storageBinPlan"] as JObject;
             if ((scenario == "storage-bin-temperature-filter" || scenario == fallback || scenario == tile) != (binPlan != null) ||
                 (scenario == fallback) != ((bool?)binPlan?["addFallback"] == true) ||
@@ -58,7 +70,7 @@ namespace OniPlayerTests
                 double before = (double)masses["beforeKg"]!, after = (double)masses["afterKg"]!;
                 if (!(after > 0 && after < before && before <= float.MaxValue)) return null;
             }
-            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
+            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == construction ? "shared-profile-construction" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
                 "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();
@@ -68,7 +80,7 @@ namespace OniPlayerTests
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
             if (owner.HasExited || (long?)auth["hostStartedMs"] != startMs) return null;
-            return new RunPermit(id, nonce, scope, scenario, pid, startMs, deadline, binPlan);
+            return new RunPermit(id, nonce, scope, scenario, pid, startMs, deadline, binPlan, buildPlan);
         }
 
         // The Windows retail Mono Process.SessionId getter returns zero for every process.

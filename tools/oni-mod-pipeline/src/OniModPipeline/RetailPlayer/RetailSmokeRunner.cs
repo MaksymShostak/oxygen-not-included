@@ -15,13 +15,14 @@ internal static class RetailSmokeRunner
 {
     internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string? runtimeSha, string companion,
         string companionSha, string results, bool shared, string? provision, string launch, int seconds, string? confirmedAttempt, TextWriter output,
-        TextWriter error, CancellationToken cancellation, string scenario = "smoke", StorageBinSelection? selection = null)
+        TextWriter error, CancellationToken cancellation, string scenario = "smoke", StorageBinSelection? selection = null, ConstructionSelection? construction = null)
     {
         if (launch is not ("unattended" or "operator-started") || seconds <= 0 || seconds > uint.MaxValue / 1000)
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario) ||
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario) ||
+            (scenario == ConstructionDelivery.Scenario) != (construction != null) ||
             (scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario) != (selection != null) ||
             (scenario == StorageTileDelivery.Scenario) != (selection?.IsStorageTile == true) ||
             (scenario == StorageBinFallback.Scenario) != (selection?.AddFallback == true))
@@ -30,6 +31,8 @@ internal static class RetailSmokeRunner
         var selected = selection?.Read(inputs, workspace);
         var plan = selected?.Plan;
         JsonElement? planJson = plan == null ? null : JsonSerializer.SerializeToElement(plan, StorageBinDelivery.Wire);
+        var build = construction?.Read(inputs, workspace);
+        JsonElement? constructionPlan = build == null ? null : JsonSerializer.SerializeToElement(build.Value.Plan, StorageBinDelivery.Wire);
         RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
         string logPath = launch == "operator-started"
@@ -56,6 +59,7 @@ internal static class RetailSmokeRunner
         Process? peer = null;
         DateTime? peerStartedUtc = null;
         JsonElement? identity = null, ticks = null, binInventory = null, bounded = null, relaxed = null;
+        JsonElement? constructionRow = null;
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
@@ -73,7 +77,7 @@ internal static class RetailSmokeRunner
             WindowsPlayerInventory.RequireClosed(self);
             var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources);
             launchPlan.CheckRunningClient(self.SessionId);
-            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario, planJson);
+            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario, planJson, constructionPlan);
             if (launch == "unattended")
             {
                 provider = "steam";
@@ -136,6 +140,16 @@ internal static class RetailSmokeRunner
                 }
                 deliveryControls = verdict;
             }
+            if (verdict.Status == "passed" && build.HasValue)
+            {
+                phase = "construction-supply";
+                await pipe.SendAsync(new { schemaVersion = 1, kind = "start-construction", attemptId = attempt, nonce, plan = constructionPlan }, token);
+                var result = await pipe.ReceiveAsync(attempt, nonce, "construction-observed", token);
+                constructionRow = result.GetProperty("observations").Clone();
+                await WritePrivateRecordAsync(workspace.PrivateDirectory, "construction.json", constructionRow.Value, token);
+                deliveryControls = verdict = ConstructionDelivery.Evaluate(build.Value.Plan, identity.Value.GetProperty("constructionStartup"), constructionRow.Value,
+                    ticks.Value.GetProperty("lastWorld").GetInt32(), ticks.Value.GetProperty("lastTime").GetDouble());
+            }
             phase = "shutdown";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "quit", attemptId = attempt, nonce }, token);
             var terminal = await pipe.ReceiveAsync(attempt, nonce, "quitting-fixture", token);
@@ -143,7 +157,7 @@ internal static class RetailSmokeRunner
                 terminal.GetProperty("world").GetInt32() != ticks.Value.GetProperty("lastWorld").GetInt32())
                 throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
             acknowledged = true;
-            observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) ? cleanup.GetBoolean() : plan == null;
+            observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) ? cleanup.GetBoolean() : plan == null && !build.HasValue;
             await peer.WaitForExitAsync(token);
             exitCode = peer.ExitCode;
             phase = "reconcile";
@@ -209,7 +223,8 @@ internal static class RetailSmokeRunner
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
                 terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
                 gameExitCode = exitCode, workingCopyVerified, observersDetached, deliveryStatus = deliveryControls?.Status, deliveryReason = deliveryControls?.Reason,
-                storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt,
+                storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt ?? build?.InventoryAttempt,
+                constructionPlan, constructionStartup = Field(identity, "constructionStartup"), construction = constructionRow,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");

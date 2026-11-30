@@ -58,7 +58,8 @@ try {
     if ($null -eq $foreign) { throw 'The owner-session control requires a readable live process in another Windows session.' }
     foreach ($trial in 'matched', 'wrong-session', 'wrong-start', 'wrong-owner-session', 'bin-inventory', 'bin-with-smoke-approval',
         'two-bin', 'two-bin-with-one-bin-approval', 'extra-placement-in-one-bin', 'ordinary-tile', 'tile-with-bin-approval',
-        'tile-flag-in-bin', 'tile-with-extra-bin', 'reduced-cold-tile', 'reduced-cold-in-bin', 'growing-cold-control') {
+        'tile-flag-in-bin', 'tile-with-extra-bin', 'reduced-cold-tile', 'reduced-cold-in-bin', 'growing-cold-control',
+        'construction', 'construction-with-bin-scope', 'construction-with-bin-plan') {
         $record = @{
             schemaVersion = 1; state = 'armed'; attemptId = [Guid]::NewGuid().ToString('N'); nonce = ('a' * 64)
             hostProcessId = $process.Id; sessionId = $session; profileScope = 'shared-profile-smoke'
@@ -69,6 +70,13 @@ try {
         if ($trial -eq 'wrong-start') { $record.hostStartedMs-- }
         if ($trial -in 'bin-inventory', 'bin-with-smoke-approval') { $record.scenario = 'storage-bin-fixture' }
         if ($trial -eq 'bin-inventory') { $record.profileScope = 'shared-profile-storage-bin' }
+        if ($trial -like 'construction*') {
+            $record.scenario = 'construction-temperature-filter'
+            $record.profileScope = if ($trial -eq 'construction-with-bin-scope') { 'shared-profile-storage-bin' } else { 'shared-profile-construction' }
+            $record.constructionPlan = @{ comparisonId = 'c0ffee00000000000000000000000001'; enabled = $false; world = 0; cell = 137496;
+                coldId = 11; coldCell = 20; middleId = 12; middleCell = 21; hotId = 13; hotCell = 22; phaseSeconds = 45 }
+            if ($trial -eq 'construction-with-bin-plan') { $record.storageBinPlan = @{ cell = 137495 } }
+        }
         if ($trial -in 'ordinary-tile', 'tile-with-bin-approval', 'tile-flag-in-bin', 'tile-with-extra-bin') {
             $record.scenario = if ($trial -eq 'tile-flag-in-bin') { 'storage-bin-temperature-filter' } else { 'storage-tile-temperature-filter' }
             $record.profileScope = if ($trial -in 'tile-with-bin-approval', 'tile-flag-in-bin') { 'shared-profile-storage-bin' } else { 'shared-profile-storage-tile' }
@@ -92,7 +100,7 @@ try {
         }
         [IO.File]::WriteAllText([IO.Path]::Combine($folder.FullName, 'active-attempt.json'), ($record | ConvertTo-Json -Compress))
         $permit = $read.Invoke($null, [object[]]@($root))
-        if (($null -ne $permit) -ne ($trial -in 'matched', 'bin-inventory', 'two-bin', 'ordinary-tile', 'reduced-cold-tile')) { throw "Unexpected permit decision for $trial." }
+        if (($null -ne $permit) -ne ($trial -in 'matched', 'bin-inventory', 'two-bin', 'ordinary-tile', 'reduced-cold-tile', 'construction')) { throw "Unexpected permit decision for $trial." }
         if ($trial -eq 'wrong-owner-session') {
             $query = 'ProcessId=' + $foreign.ProcessId
             $stillLive = Get-CimInstance Win32_Process -Filter $query -Property ProcessId,SessionId,CreationDate

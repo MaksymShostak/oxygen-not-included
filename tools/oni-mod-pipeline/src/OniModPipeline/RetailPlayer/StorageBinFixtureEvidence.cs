@@ -7,6 +7,22 @@ internal static class StorageBinFixtureEvidence
 {
     internal const string Scenario = "storage-bin-fixture";
 
+    internal static JsonElement ReadVerified(string inventoryPath, RetailPlayerInputs inputs, SmokeWorkspace workspace)
+    {
+        var path = Path.GetFullPath(inventoryPath);
+        SmokeWorkspace.CheckPath(path);
+        using var lease = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var header = ModInstallation.ModInstaller.ReadJsonFile<JsonElement>(path);
+        string launch = SmokeEvidence.Text(header, "launchMode") ?? "";
+        var record = SmokeResultReader.Read(path, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, launch,
+            workspace.Scope == "isolated" ? "isolated" : "shared-profile-storage-bin", Scenario);
+        if (SmokeEvidence.Text(record, "status") is not ("passed" or "unavailable") || SmokeEvidence.Text(record, "phase") != "complete" ||
+            SmokeEvidence.Text(record, "observedGameSha256") != workspace.GameHash || SmokeEvidence.Text(record, "expectedProductSha256") != workspace.ProductHash ||
+            !record.GetProperty("workingCopyVerified").GetBoolean() || record.GetProperty("gameExitCode").GetInt32() != 0)
+            throw new InvalidDataException("Select a reconciled inventory for this exact game, product and fixture.");
+        return record;
+    }
+
     internal static SmokeVerdict Evaluate(JsonElement facts, int world, double lastTick)
     {
         double time = facts.GetProperty("time").GetDouble();
