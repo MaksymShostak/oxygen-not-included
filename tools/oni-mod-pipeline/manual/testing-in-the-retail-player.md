@@ -255,6 +255,12 @@ Use `test-in-game inspect-listing --candidate $candidate --candidate-digest $rel
 This verifies the actual UTF-8/CRLF listing and BBCode, blank lines, preview and external passing `ExactReleaseCandidate` row against this run, commit and digest.
 An authenticated Uploader paste-and-cancel remains an operator check.
 
+Use `test-in-game review-log-set --candidate-digest $releaseDigest --result @resultFiles --log @logFiles` for the maintained multi-process review.
+Supply the private logs in the same order as their result files. Include the bin, tile, both construction starts, side screen and save/reload.
+The output identifies distinct processes and reports marker lines, digest, diagnostics, missing roles and whether the log was captured at exit.
+A historical process without its terminal log evidence can still contribute its measured file facts.
+The result describes each process independently.
+
 Use `test-in-game review-log` with the exact `--result`, `--log`, `--scenario`, candidate/save hashes, profile scope and launch mode.
 The result contains the input digest, line positions and bounded diagnostic categories.
 A new fully marked process can qualify after its log matches the digest captured at exit.

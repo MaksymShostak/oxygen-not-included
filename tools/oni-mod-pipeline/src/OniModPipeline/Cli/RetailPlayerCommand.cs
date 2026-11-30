@@ -53,6 +53,31 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreateConstructionComparison());
         command.Subcommands.Add(CreateInspectResultCommand());
         command.Subcommands.Add(CreateLogReview());
+        command.Subcommands.Add(CreateLogSetReview());
+        return command;
+    }
+
+    private static Command CreateLogSetReview()
+    {
+        var command = new Command("review-log-set", "Verify individual gameplay process logs for a single candidate and list uncovered cases.");
+        var digest = new Option<string>("--candidate-digest") { Required = true };
+        var results = new Option<string[]>("--result") { Required = true, AllowMultipleArgumentsPerToken = true, Arity = ArgumentArity.OneOrMore };
+        var logs = new Option<string[]>("--log") { Required = true, AllowMultipleArgumentsPerToken = true, Arity = ArgumentArity.OneOrMore };
+        command.Options.Add(digest); command.Options.Add(results); command.Options.Add(logs);
+        command.SetAction(async (args, token) =>
+        {
+            try
+            {
+                var report = await GameplayLogSet.ReadAsync(args.GetValue(digest)!, args.GetValue(results)!, args.GetValue(logs)!, token).ConfigureAwait(false);
+                args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(report, StorageBinDelivery.Wire));
+                return report.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                args.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
         return command;
     }
 
