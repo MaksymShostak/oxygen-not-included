@@ -224,6 +224,7 @@ namespace OniPlayerTests
                 UnityEngine.Debug.LogWarning("[ONI Player Tests] bin setup " + ex.GetType().Name + ": " + ex.Message);
                 var reply = Envelope("bin-bounded");
                 reply["observations"] = new JObject { ["ready"] = false, ["cleanupFailed"] = binTrial != null && !binTrial.Detached,
+                    ["tileSetup"] = tileFixture?.Setup.DeepClone(),
                     ["reason"] = ex is InvalidOperationException ? ex.Message : "Native observer or fixture setup unavailable." };
                 phase = Phase.Quit;
                 pending = channel.ExchangeAsync(reply);

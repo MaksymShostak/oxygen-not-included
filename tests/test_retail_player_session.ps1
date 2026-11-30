@@ -84,7 +84,7 @@ try {
             $record.scenario = if ($isTile) { 'storage-tile-temperature-filter' } else { 'storage-bin-temperature-filter' }
             $record.profileScope = if ($isTile) { 'shared-profile-storage-tile' } else { 'shared-profile-storage-bin' }
             $afterKg = if ($trial -eq 'growing-cold-control') { 1200 } else { 200 }
-            $record.storageBinPlan = @{ isStorageTile = $isTile; tileEvidenceVersion = 2; coldControl = @{ beforeKg = 1000; afterKg = $afterKg } }
+            $record.storageBinPlan = @{ isStorageTile = $isTile; tileEvidenceVersion = 3; coldControl = @{ beforeKg = 1000; afterKg = $afterKg } }
         }
         if ($trial -eq 'wrong-owner-session') {
             $record.hostProcessId = $foreign.ProcessId

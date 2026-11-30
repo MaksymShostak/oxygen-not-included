@@ -57,7 +57,7 @@ internal static class SmokeResultReader
                     ?? throw new InvalidDataException("Missing independent bin plan.");
                 if (plan.AddFallback != (scenario == StorageBinFallback.Scenario) || plan.IsStorageTile != (scenario == StorageTileDelivery.Scenario))
                     throw new InvalidDataException("The trial's fixture effects differ from the selected scenario.");
-                if (plan.IsStorageTile && status == "passed" && plan.TileEvidenceVersion != 2)
+                if (plan.IsStorageTile && status == "passed" && plan.TileEvidenceVersion is not (2 or 3))
                     throw new InvalidDataException("A passing ordinary tile trial requires event-time material observations.");
                 if (!Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("Missing source inventory identity.");

@@ -38,6 +38,7 @@ namespace OniPlayerTests
             new[] { typeof(GameObject), typeof(bool), typeof(bool), typeof(bool), typeof(bool) });
         private DeliveryScope? delivering;
         private string phase = "bounded";
+        private int setupFetchCalls, setupStoreCalls;
         private double start;
         private bool coldDelivered, hotDelivered, hotRefused, forbidden, storing;
         private double? firstLoss;
@@ -63,6 +64,7 @@ namespace OniPlayerTests
             harmony = new Harmony("MaksymShostak.OniPlayerTests.bin." + attempt);
             storage = target; filter = ordinaryFilter; limits = component; limitType = type; ownsFixture = owns; this.copyFixture = copyFixture;
             this.tileFixture = tileFixture;
+            if (tileFixture != null) phase = "setup";
             if ((int?)plan["fallbackSourceId"] >= 0) alternateStorage = copyFixture?.Source.GetComponent<Storage>();
             ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
             world = Read(plan, "world"); binId = target.GetComponent<KPrefabID>().InstanceID; cell = Grid.PosToCell(target.gameObject);
@@ -159,11 +161,12 @@ namespace OniPlayerTests
                         throw new InvalidOperationException("The private tile no longer holds deliveries during pile preparation.");
                     tile.ReduceColdControl(adjustment, cold, world);
                 }
-                trial.start = Now;
+                if (tile == null) trial.start = Now;
                 type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
                 type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
                 if ((int)type.GetProperty("LowLimit")!.GetValue(limit) != low || (int)type.GetProperty("HighLimit")!.GetValue(limit) != high)
                     throw new InvalidOperationException("The building did not apply the bounded range.");
+                if (tile != null) { trial.start = Now; trial.phase = "bounded"; }
                 if (copy != null && !receiverFilter.ContainsTag(trial.ceramic))
                 {
                     var expectedTags = new HashSet<Tag>(receiverFilter.AcceptedTags) { trial.ceramic };
@@ -259,7 +262,9 @@ namespace OniPlayerTests
             try
             {
                 int root = t.Root(pickup);
-                if (root >= 0 && Live) __state = new Eligibility(root, pickup, destination);
+                if (root < 0 || !Live) return;
+                if (t.phase == "setup") { t.setupFetchCalls++; return; }
+                __state = new Eligibility(root, pickup, destination);
             }
             catch (Exception) { t.lost = true; }
         }
@@ -293,7 +298,7 @@ namespace OniPlayerTests
                 string key = e.Root + "/" + e.Before + "/" + e.After + "/" + __result + "/" + __runOriginal + "/" + (e.Kelvin >= t.high);
                 if (t.seenDecisions.Contains(key)) return;
                 var material = t.TileMaterial();
-                bool settled = SettledMaterial(material);
+                bool settled = t.SettledMaterial(material);
                 // A decision made during a switch is diagnostic only. Preserve the first equivalent
                 // evaluation after Ceramic settles, even if the raw native/product booleans are identical.
                 if (t.seenDecisions.Add(settled ? key : key + "/unsettled"))
@@ -453,6 +458,7 @@ namespace OniPlayerTests
             {
                 var e = go.GetComponent<PrimaryElement>(); var pickup = go.GetComponent<Pickupable>();
                 if (e == null || e.ElementID != SimHashes.Ceramic || pickup == null) return;
+                if (t.phase == "setup") { t.setupStoreCalls++; return; }
                 if (t.storing) { t.lost = true; return; }
                 t.storing = true;
                 bool paired = t.delivering != null && t.delivering.Chore.destination == __instance && ReferenceEquals(t.delivering.Taken, pickup) &&
@@ -488,7 +494,7 @@ namespace OniPlayerTests
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
                 if (__instance != t.storage) return;
                 if (t.phase == "bounded" && ((int)__state.Kelvin < t.low || (int)__state.Kelvin >= t.high)) t.forbidden = true;
-                if (job != null && job.Phase == t.phase && SettledMaterial(__state.TileMaterial))
+                if (job != null && job.Phase == t.phase && t.SettledMaterial(__state.TileMaterial))
                 {
                     if (__state.Source == t.coldId) t.coldDelivered = true;
                     if (__state.Source == t.hotId) t.hotDelivered = true;
@@ -497,10 +503,17 @@ namespace OniPlayerTests
             catch (Exception) { t.lost = true; }
         }
 
-        private JObject? TileMaterial() => tileFixture == null ? null : StorageTileFixture.Material(tileFixture.Building, ceramic);
+        private JObject? TileMaterial()
+        {
+            if (tileFixture == null) return null;
+            var material = StorageTileFixture.Material(tileFixture.Building, ceramic);
+            material["lowK"] = Bound("LowLimit"); material["highK"] = Bound("HighLimit");
+            return material;
+        }
 
-        private static bool SettledMaterial(JObject? material) => material == null ||
-            ((string?)material["targetTag"] == "Ceramic" && (bool?)material["pending"] == false && (bool?)material["acceptsCeramic"] == true &&
+        private bool SettledMaterial(JObject? material) => material == null ||
+            (phase != "setup" && (int?)material["lowK"] == low && (int?)material["highK"] == (phase == "bounded" ? high : 0) &&
+                (string?)material["targetTag"] == "Ceramic" && (bool?)material["pending"] == false && (bool?)material["acceptsCeramic"] == true &&
                 material["acceptedTags"] is JArray tags && tags.Count == 1 && (string?)tags[0] == "Ceramic");
 
         internal bool CanReport => lost || (phase == "bounded" && sweeps?.Lost == true) || forbidden || Now - start >= seconds ||
@@ -520,6 +533,7 @@ namespace OniPlayerTests
                 ["startTime"] = start, ["endTime"] = Math.Min(reported, deadline), ["reportedAt"] = reported,
                 ["copySettings"] = copyFixture?.Facts.DeepClone(), ["sweeps"] = phase == "bounded" && sweeps != null ? Segment(sweeps.Choices, false) : new JArray(),
                 ["tileSetup"] = tileFixture?.Setup.DeepClone(), ["tileState"] = tileFixture == null ? null : StorageTileFixture.Observe(tileFixture.Building, limitType, ceramic),
+                ["setupFetchCalls"] = setupFetchCalls, ["setupStoreCalls"] = setupStoreCalls,
                 ["sweepExamples"] = sweeps?.Examples.DeepClone(), ["pairedRanges"] = sweeps?.Paired ?? 0, ["offeredContexts"] = sweeps?.Contexts ?? 0,
                 ["chosenContexts"] = sweeps?.Selections ?? 0, ["assignments"] = sweeps?.Assignments ?? 0,
                 ["sweepRanges"] = sweeps?.Ranges ?? 0, ["firstBinRejections"] = sweeps?.RejectedFirst ?? 0,
@@ -534,12 +548,17 @@ namespace OniPlayerTests
         internal void Relax()
         {
             if (!ownsFixture() || phase != "bounded") throw new InvalidOperationException("The bounded bin is no longer selected.");
-            phase = "relaxed"; start = Now;
+            phase = tileFixture == null ? "relaxed" : "setup"; start = Now;
             firstLoss = null;
             hotDelivered = coldDelivered = hotRefused = forbidden = false;
             transfers = new JArray(); decisions = new JArray(); fallbackTransfers = new JArray(); seenDecisions.Clear();
             if (copyFixture == null) limitType.GetMethod("Disable", Type.EmptyTypes)!.Invoke(limits, null);
             else { sweeps!.Stop(); copyFixture.CopyDisabled(limitType); }
+            if (tileFixture != null)
+            {
+                if (Bound("LowLimit") != low || Bound("HighLimit") != 0) throw new InvalidOperationException("The tile did not clear its upper limit.");
+                start = Now; phase = "relaxed";
+            }
         }
 
         public void Dispose()

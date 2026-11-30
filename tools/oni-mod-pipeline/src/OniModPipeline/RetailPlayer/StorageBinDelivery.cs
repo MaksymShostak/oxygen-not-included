@@ -12,8 +12,8 @@ internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId
     internal void Validate()
     {
         if (World < 0 || (PlaceTile ? BinId != -1 || !IsStorageTile || !EnableCeramic : BinId < 0) || (IsStorageTile && AddFallback) ||
-            (TileEvidenceVersion != 0 && (!IsStorageTile || TileEvidenceVersion != 2)) ||
-            (ColdControl is { } mass && (!IsStorageTile || TileEvidenceVersion != 2 || !float.IsFinite(mass.BeforeKg) ||
+            (TileEvidenceVersion != 0 && (!IsStorageTile || TileEvidenceVersion is not (2 or 3))) ||
+            (ColdControl is { } mass && (!IsStorageTile || TileEvidenceVersion < 2 || !float.IsFinite(mass.BeforeKg) ||
                 !(mass.AfterKg > 0 && mass.AfterKg < mass.BeforeKg))) ||
             Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
             LowK < 0 || HighK > 10000 || HighK <= LowK || PhaseSeconds <= 0 ||
@@ -62,7 +62,7 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         var mass = ColdControlKg is { } requestedKg ? new ColdControlMass(cold.GetProperty("kg").GetSingle(), requestedKg) : null;
         var plan = new StorageBinPlan(world, target, Cell, cold.GetProperty("id").GetInt32(),
             cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
-            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1, IsStorageTile ? 2 : 0, mass);
+            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1, IsStorageTile ? 3 : 0, mass);
         plan.Validate();
         if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
             StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
@@ -114,14 +114,15 @@ internal static class StorageBinDelivery
             if (plan.UsesIntermediate && StorageBinFallback.CheckOriginalDeposits(plan, copy, bounded) is { Status: "failed" } forbidden)
                 return forbidden;
         }
-        var first = CheckPhase(receiverPlan, bounded, false, lastTick);
+        double depositedColdKg = 0;
+        var first = CheckPhase(receiverPlan, bounded, false, lastTick, ref depositedColdKg);
         if (first.Status is "failed" or "unavailable") return first;
         if (relaxed == null) return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
         if (plan.IsStorageTile && relaxed.Value.GetProperty("ready").GetBoolean() &&
             (!StorageTileDelivery.Matches(plan, relaxed.Value, lastTick) ||
              !JsonElement.DeepEquals(bounded.GetProperty("tileSetup"), relaxed.Value.GetProperty("tileSetup"))))
             return new("failed", "The relaxed Storage Tile differs from the settled bounded target.");
-        var second = CheckPhase(receiverPlan, relaxed.Value, true, bounded.GetProperty("startTime").GetDouble());
+        var second = CheckPhase(receiverPlan, relaxed.Value, true, bounded.GetProperty("startTime").GetDouble(), ref depositedColdKg);
         if (second.Status != "passed") return second;
         if (relaxed.Value.GetProperty("startTime").GetDouble() < bounded.GetProperty("endTime").GetDouble())
             return new("failed", "The relaxed trial overlaps the bounded evidence.");
@@ -145,7 +146,7 @@ internal static class StorageBinDelivery
             : first;
     }
 
-    private static SmokeVerdict CheckPhase(StorageBinPlan plan, JsonElement row, bool relaxed, double earliestAssignment)
+    private static SmokeVerdict CheckPhase(StorageBinPlan plan, JsonElement row, bool relaxed, double earliestAssignment, ref double depositedColdKg)
     {
         if (Flag(row, "cleanupFailed")) return new("failed", "The QA delivery observers did not detach.");
         if (!row.GetProperty("ready").GetBoolean())
@@ -160,6 +161,8 @@ internal static class StorageBinDelivery
             row.GetProperty("highK").GetInt32() != (relaxed ? 0 : plan.HighK) || !row.GetProperty("acceptsCeramic").GetBoolean())
             return new("failed", "The observed Storage Bin, effective filter or phase differs from the independent plan.");
         bool lost = row.GetProperty("lost").GetBoolean(), moved = false, refused = false;
+        double maximumColdKg = plan.ColdControl is { } prepared
+            ? prepared.AfterKg + Math.Max(0.001, prepared.AfterKg * 0.0001) : double.PositiveInfinity;
         foreach (var decision in row.GetProperty("decisions").EnumerateArray())
         {
             double time = decision.GetProperty("time").GetDouble(), k = decision.GetProperty("kelvin").GetDouble();
@@ -169,7 +172,7 @@ internal static class StorageBinDelivery
                 decision.TryGetProperty("afterProduct", out var product) && product.ValueKind == JsonValueKind.False &&
                 !decision.GetProperty("allowed").GetBoolean() &&
                 decision.GetProperty("binId").GetInt32() == plan.BinId && decision.GetProperty("cell").GetInt32() == plan.Cell &&
-                decision.GetProperty("world").GetInt32() == plan.World && StorageTileDelivery.ValidEventMaterial(plan, decision)) refused = true;
+                decision.GetProperty("world").GetInt32() == plan.World && StorageTileDelivery.ValidEventMaterial(plan, decision, relaxed)) refused = true;
         }
         foreach (var transfer in row.GetProperty("transfers").EnumerateArray())
         {
@@ -180,9 +183,12 @@ internal static class StorageBinDelivery
             double choreStart = transfer.GetProperty("choreStart").GetDouble();
             int source = transfer.GetProperty("source").GetInt32();
             if (!IsPhysicalDeposit(plan, transfer, phase, start, end, earliestAssignment)) { lost = true; continue; }
-            if (source == plan.ColdId && plan.ColdControl is { } prepared &&
-                transfer.GetProperty("kg").GetDouble() > prepared.AfterKg + Math.Max(0.001, prepared.AfterKg * 0.0001))
-                return new("failed", "A deposit attributed to the prepared cold pile exceeded its measured mass.");
+            if (source == plan.ColdId && plan.ColdControl != null)
+            {
+                double kg = transfer.GetProperty("kg").GetDouble();
+                if (kg > maximumColdKg) return new("failed", "A deposit attributed to the prepared cold pile exceeded its measured mass.");
+                depositedColdKg += kg;
+            }
             string? assignedPhase = SmokeEvidence.Text(transfer, "assignmentPhase") ?? SmokeEvidence.Text(transfer, "phase");
             if (assignedPhase != phase || choreStart < start)
             {
@@ -196,6 +202,9 @@ internal static class StorageBinDelivery
             if (completed <= start + plan.PhaseSeconds && source == (relaxed ? plan.HotId : plan.ColdId) &&
                 (relaxed ? !Allows(plan, k) : Allows(plan, k))) moved = true;
         }
+        // A legitimate removal and redelivery could repeat a split. The trial observes deposits only.
+        if (depositedColdKg > maximumColdKg)
+            return new("inconclusive", "The total deposited from the prepared cold pile exceeds its measured mass and requires evidence of removal and redelivery.");
         if (lost) return new("inconclusive", "An observation was lost or a ceramic transfer could not be attributed to its errand and mass delta.");
         if (!moved) return new("inconclusive", relaxed ? "No completed Duplicant delivery of the formerly excluded hot source was observed."
             : "No completed Duplicant delivery of the cold control was observed.");
@@ -208,7 +217,7 @@ internal static class StorageBinDelivery
         double before = transfer.GetProperty("beforeKg").GetDouble(), after = transfer.GetProperty("afterKg").GetDouble();
         double kg = transfer.GetProperty("kg").GetDouble(), k = transfer.GetProperty("kelvin").GetDouble();
         double choreStart = transfer.GetProperty("choreStart").GetDouble(), completed = transfer.GetProperty("time").GetDouble();
-        return Flag(transfer, "nativeTakeStore") && StorageTileDelivery.ValidEventMaterial(plan, transfer) && transfer.GetProperty("worker").GetInt32() >= 0 &&
+        return Flag(transfer, "nativeTakeStore") && StorageTileDelivery.ValidEventMaterial(plan, transfer, phase == "relaxed") && transfer.GetProperty("worker").GetInt32() >= 0 &&
             transfer.GetProperty("chore").GetInt32() >= 0 && transfer.GetProperty("cell").GetInt32() == plan.Cell &&
             transfer.GetProperty("item").GetInt32() >= 0 && SmokeEvidence.Text(transfer, "phase") == phase &&
             transfer.GetProperty("world").GetInt32() == plan.World && transfer.GetProperty("binId").GetInt32() == plan.BinId &&

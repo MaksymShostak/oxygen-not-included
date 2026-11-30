@@ -89,13 +89,32 @@ namespace OniPlayerTests
                 throw new InvalidOperationException("The cold pile or tile capacity differs from the measured preparation.");
             int id = source.KPrefabID.InstanceID;
             float kelvin = element.Temperature;
+            float reservedBefore = source.ReservedAmount, availableBefore = source.UnreservedFetchAmount;
+            var receipt = new JObject { ["status"] = "not-applied", ["source"] = id, ["world"] = world, ["cell"] = cell,
+                ["beforeKg"] = before, ["requestedKg"] = requested, ["afterKg"] = before, ["kelvin"] = kelvin, ["tileFreeKg"] = free,
+                ["reservedBefore"] = reservedBefore, ["unreservedBeforeKg"] = availableBefore, ["time"] = GameClock.Instance.GetTimeAsDouble() };
+            Setup["coldControl"] = receipt;
+            if (reservedBefore != 0 || availableBefore != before)
+                throw new InvalidOperationException($"Cold pile {id} has a native reservation or unavailable mass ({reservedBefore:R} reserved, {availableBefore:R} kg available of {before:R} kg).");
             // Fixture preparation only. ONI still creates every measured pickup and delivery.
-            element.Mass = requested;
-            if (element.Mass != requested || element.Temperature != kelvin || source.storage != null || source.KPrefabID.InstanceID != id ||
+            receipt["status"] = "attempted";
+            receipt["afterKg"] = JValue.CreateNull();
+            try { element.Mass = requested; }
+            finally
+            {
+                if (element != null) receipt["afterKg"] = element.Mass;
+                if (source != null)
+                {
+                    receipt["reservedAfter"] = source.ReservedAmount;
+                    receipt["unreservedAfterKg"] = source.UnreservedFetchAmount;
+                }
+            }
+            if (element == null || source == null || element.Mass != requested || element.Temperature != kelvin ||
+                source.ReservedAmount != 0 || source.UnreservedFetchAmount != requested ||
+                source.storage != null || source.KPrefabID.InstanceID != id ||
                 !StorageBinFixture.InWorld(source.gameObject, world, out int afterCell) || afterCell != cell)
                 throw new InvalidOperationException("The cold pile changed identity, temperature or position during preparation.");
-            Setup["coldControl"] = new JObject { ["source"] = id, ["world"] = world, ["cell"] = cell, ["beforeKg"] = before,
-                ["afterKg"] = element.Mass, ["kelvin"] = kelvin, ["tileFreeKg"] = free, ["time"] = GameClock.Instance.GetTimeAsDouble() };
+            receipt["status"] = "applied";
         }
 
         internal static JObject Observe(BuildingComplete building, Type limitType, Tag ceramic)

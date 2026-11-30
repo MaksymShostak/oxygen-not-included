@@ -45,8 +45,10 @@ internal static class StorageTileDelivery
             tile.GetProperty("cell").GetInt32() == plan.Cell && tile.GetProperty("hasLimit").GetBoolean() && Effective(tile, plan.TileEvidenceVersion >= 2);
     }
 
-    internal static bool ValidEventMaterial(StorageBinPlan plan, JsonElement observed) => plan.TileEvidenceVersion == 0 ||
-        (observed.TryGetProperty("tileMaterial", out var material) && material.ValueKind == JsonValueKind.Object && Effective(material, exactTags: true));
+    internal static bool ValidEventMaterial(StorageBinPlan plan, JsonElement observed, bool relaxed) => plan.TileEvidenceVersion == 0 ||
+        (observed.TryGetProperty("tileMaterial", out var material) && material.ValueKind == JsonValueKind.Object && Effective(material, exactTags: true) &&
+            (plan.TileEvidenceVersion < 3 || (material.TryGetProperty("lowK", out var low) && low.GetInt32() == plan.LowK &&
+                material.TryGetProperty("highK", out var high) && high.GetInt32() == (relaxed ? 0 : plan.HighK))));
 
     private static bool MatchesColdControl(StorageBinPlan plan, JsonElement setup, double settled, double start)
     {
@@ -54,7 +56,11 @@ internal static class StorageTileDelivery
         if (plan.ColdControl == null) return !recorded;
         if (!recorded || sample.ValueKind != JsonValueKind.Object) return false;
         double time = sample.GetProperty("time").GetDouble(), free = sample.GetProperty("tileFreeKg").GetDouble();
-        return sample.GetProperty("source").GetInt32() == plan.ColdId && sample.GetProperty("cell").GetInt32() == plan.ColdCell &&
+        bool unreserved = plan.TileEvidenceVersion < 3 || (SmokeEvidence.Text(sample, "status") == "applied" &&
+            sample.GetProperty("requestedKg").GetSingle() == plan.ColdControl.AfterKg && sample.GetProperty("reservedBefore").GetSingle() == 0 &&
+            sample.GetProperty("unreservedBeforeKg").GetSingle() == plan.ColdControl.BeforeKg && sample.GetProperty("reservedAfter").GetSingle() == 0 &&
+            sample.GetProperty("unreservedAfterKg").GetSingle() == plan.ColdControl.AfterKg);
+        return unreserved && sample.GetProperty("source").GetInt32() == plan.ColdId && sample.GetProperty("cell").GetInt32() == plan.ColdCell &&
             sample.GetProperty("world").GetInt32() == plan.World && StorageBinDelivery.Allows(plan, sample.GetProperty("kelvin").GetDouble()) &&
             sample.GetProperty("beforeKg").GetSingle() == plan.ColdControl.BeforeKg && sample.GetProperty("afterKg").GetSingle() == plan.ColdControl.AfterKg &&
             double.IsFinite(free) && free > plan.ColdControl.AfterKg && double.IsFinite(time) && time >= settled && time <= start;

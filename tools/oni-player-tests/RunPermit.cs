@@ -52,7 +52,7 @@ namespace OniPlayerTests
             var resize = binPlan?["coldControl"];
             if (resize != null && resize.Type != JTokenType.Null)
             {
-                if (scenario != tile || (int?)binPlan?["tileEvidenceVersion"] != 2 || !(resize is JObject masses)) return null;
+                if (scenario != tile || (int?)binPlan?["tileEvidenceVersion"] != 3 || !(resize is JObject masses)) return null;
                 bool Numeric(JToken? value) => value?.Type == JTokenType.Integer || value?.Type == JTokenType.Float;
                 if (!Numeric(masses["beforeKg"]) || !Numeric(masses["afterKg"])) return null;
                 double before = (double)masses["beforeKg"]!, after = (double)masses["afterKg"]!;
