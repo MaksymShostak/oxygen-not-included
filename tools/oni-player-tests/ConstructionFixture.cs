@@ -61,9 +61,12 @@ namespace OniPlayerTests
                 .Select(w => w.GetComponent<KPrefabID>().InstanceID).OrderBy(id => id).ToArray();
             if (workers.Length == 0) throw new InvalidOperationException("No living Duplicant in the fixture world.");
             Facts["workers"] = JArray.FromObject(workers);
-            var panel = PlanScreen.Instance?.ProductInfoScreen ?? throw new InvalidOperationException("The build menu is unavailable.");
-            // The same retail panel configuration establishes the product's blueprint defaults before TryPlace instantiates the site.
-            panel.ConfigureScreen(def);
+            var menu = PlanScreen.Instance ?? throw new InvalidOperationException("The build menu is unavailable.");
+            // This native entry opens the right category and instantiates the facade and material panels before configuration.
+            menu.CopyBuildingOrder(def, "DEFAULT_FACADE");
+            if (menu.ProductInfoScreen?.currentDef != def || menu.ProductInfoScreen.materialSelectionPanel == null)
+                throw new InvalidOperationException("The build menu did not select the Insulated Tile material panel.");
+            Facts["selectedBlueprint"] = menu.ProductInfoScreen.currentDef.PrefabID;
             var sources = new[] { "cold", "middle", "hot" }.Select(role => FixtureCeramicPile.Find((int)plan[role + "Id"]!, (int)plan[role + "Cell"]!, world)).ToArray();
             for (int i = 0; i < sources.Length; i++)
             {
@@ -113,5 +116,9 @@ namespace OniPlayerTests
             FetchComplete = true;
             Facts["fetchListCompleteTime"] = GameClock.Instance.GetTimeAsDouble();
         }
+
+        internal bool IsEffective(JObject site) => (bool?)site["constructable"] == true && (int?)site["siteId"] >= 0 &&
+            (int?)site["world"] == world && (int?)site["cell"] == cell && (string?)site["selectedTag"] == "Ceramic" &&
+            (float?)site["recipeKg"] == 400 && (int?)site["highK"] == (Enabled ? 318 : 0) && (!Enabled || (int?)site["lowK"] == 223);
     }
 }

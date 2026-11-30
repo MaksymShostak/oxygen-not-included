@@ -66,7 +66,8 @@ internal static class ConstructionDelivery
         if (!SettingsMatch(p, setup.GetProperty("settings"))) return new("inconclusive", "Saved and effective construction settings differ at placement.");
         int id = setup.GetProperty("site").GetProperty("siteId").GetInt32();
         double start = row.GetProperty("startTime").GetDouble(), end = row.GetProperty("endTime").GetDouble();
-        if (id < 0 || p.World != world || !double.IsFinite(start) || !double.IsFinite(end) || start < lastTick || end < start || end > start + p.PhaseSeconds ||
+        if (id < 0 || p.World != world || !double.IsFinite(lastTick) || !double.IsFinite(start) || !double.IsFinite(end) || start < lastTick || end < start || end > start + p.PhaseSeconds ||
+            SmokeEvidence.Text(setup, "selectedBlueprint") != "InsulationTile" || setup.GetProperty("initialSiteKg").GetDouble() != 0 ||
             !setup.GetProperty("nativeTryPlace").GetBoolean() || !Target(p, setup.GetProperty("site"), id))
             return new("failed", "The construction site, selected ingredient, inherited limits or observation window differs from the plan.");
         if (!Prepared(setup, p, lastTick, start))
@@ -74,18 +75,21 @@ internal static class ConstructionDelivery
         var target = new StorageBinPlan(p.World, id, p.Cell, p.ColdId, p.ColdCell, p.HotId, p.HotCell,
             ConstructionPlan.Minimum, ConstructionPlan.Maximum, p.PhaseSeconds, false);
         string phase = p.Enabled ? "bounded" : "relaxed";
+        var workers = setup.GetProperty("workers").EnumerateArray().Select(w => w.GetInt32()).ToHashSet();
+        var priority = setup.GetProperty("site").GetProperty("priority");
+        bool SameSite(JsonElement s) => Target(p, s, id) && JsonElement.DeepEquals(priority, s.GetProperty("priority"));
         bool refused = row.GetProperty("decisions").EnumerateArray().Any(d =>
             d.GetProperty("time").GetDouble() >= start && d.GetProperty("time").GetDouble() <= end &&
             d.GetProperty("source").GetInt32() == p.HotId && d.GetProperty("kelvin").GetDouble() >= ConstructionPlan.Maximum &&
             d.GetProperty("binId").GetInt32() == id && d.GetProperty("cell").GetInt32() == p.Cell && d.GetProperty("world").GetInt32() == p.World &&
             d.GetProperty("originalRan").GetBoolean() && d.GetProperty("beforeProduct").GetBoolean() && !d.GetProperty("afterProduct").GetBoolean() &&
-            !d.GetProperty("allowed").GetBoolean() && Target(p, d.GetProperty("constructionSite"), id));
+            !d.GetProperty("allowed").GetBoolean() && SameSite(d.GetProperty("constructionSite")));
         bool lost = row.GetProperty("lost").GetBoolean();
         double cold = 0, middle = 0, hot = 0;
         foreach (var t in row.GetProperty("transfers").EnumerateArray())
         {
             if (!StorageBinDelivery.IsPhysicalDeposit(target, t, phase, start, end, start) || SmokeEvidence.Text(t, "assignmentPhase") != phase ||
-                !Target(p, t.GetProperty("constructionSite"), id)) { lost = true; continue; }
+                !workers.Contains(t.GetProperty("worker").GetInt32()) || !SameSite(t.GetProperty("constructionSite"))) { lost = true; continue; }
             int source = t.GetProperty("source").GetInt32();
             double k = t.GetProperty("kelvin").GetDouble(), kg = t.GetProperty("kg").GetDouble();
             if (p.Enabled && !Allowed(k)) return new("failed", "A Duplicant delivered out-of-range ceramic to the temperature-limited construction site.");
@@ -96,7 +100,7 @@ internal static class ConstructionDelivery
         }
         if (lost || cold > 100.01 || middle > 100.01 || hot > 1000.01 || cold + middle + hot > 400.04)
             return new("inconclusive", "The construction supplies could not be reconciled to their marked piles and site demand.");
-        if (p.Enabled && cold + middle > 0 && refused)
+        if (p.Enabled && end >= start + p.PhaseSeconds && cold + middle > 0 && refused)
             return new("passed", "A Duplicant supplied allowed ceramic and the product rejected the otherwise eligible hot source at the blueprint.");
         if (!p.Enabled && hot > 0)
             return new("passed", "A Duplicant delivered ceramic from the designated hot source to the ordinary construction site.");
@@ -142,8 +146,10 @@ internal static class ConstructionDelivery
             return new("inconclusive", "Both independent construction arms must complete with their required controls.");
         var a = enabled.GetProperty("construction").GetProperty("setup").GetProperty("site");
         var b = disabled.GetProperty("construction").GetProperty("setup").GetProperty("site");
-        if (!JsonElement.DeepEquals(a.GetProperty("priority"), b.GetProperty("priority")))
-            throw new InvalidDataException("Different native blueprint priorities.");
+        if (!JsonElement.DeepEquals(a.GetProperty("priority"), b.GetProperty("priority")) ||
+            !JsonElement.DeepEquals(enabled.GetProperty("construction").GetProperty("setup").GetProperty("workers"),
+                disabled.GetProperty("construction").GetProperty("setup").GetProperty("workers")))
+            throw new InvalidDataException("Different native blueprint priorities or fixture Duplicants.");
         return new("passed", "The enabled construction limit admitted an in-range delivery and rejected the hot source. A second process delivered that hot source with the option off.");
     }
 }

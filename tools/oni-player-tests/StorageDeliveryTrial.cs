@@ -96,6 +96,7 @@ namespace OniPlayerTests
                 trial.phase = "setup";
                 trial.Install();
                 trial.Add(typeof(Constructable), "OnFetchListComplete", Type.EmptyTypes, null, nameof(AfterConstructionFetch));
+                fixture.Facts["initialSiteKg"] = fixture.Storage.GetMassAvailable(SimHashes.Ceramic);
                 trial.start = Now;
                 trial.phase = fixture.Enabled ? "bounded" : "relaxed";
                 return trial;
@@ -318,13 +319,14 @@ namespace OniPlayerTests
                 string key = e.Root + "/" + e.Before + "/" + e.After + "/" + __result + "/" + __runOriginal + "/" + (e.Kelvin >= t.high);
                 if (t.seenDecisions.Contains(key)) return;
                 var material = t.TileMaterial();
-                bool settled = t.SettledMaterial(material);
+                var site = t.construction?.ObserveSite();
+                bool settled = t.SettledMaterial(material) && (t.construction == null || t.construction.IsEffective(site!));
                 // A decision made during a switch is diagnostic only. Preserve the first equivalent
                 // evaluation after Ceramic settles, even if the raw native/product booleans are identical.
                 if (t.seenDecisions.Add(settled ? key : key + "/unsettled"))
                     t.decisions.Add(new JObject { ["source"] = e.Root, ["kelvin"] = e.Kelvin, ["binId"] = e.Bin, ["world"] = e.World,
                         ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After, ["allowed"] = __result,
-                        ["tileMaterial"] = material, ["constructionSite"] = t.construction?.ObserveSite(), ["originalRan"] = __runOriginal, ["time"] = Now });
+                        ["tileMaterial"] = material, ["constructionSite"] = site, ["originalRan"] = __runOriginal, ["time"] = Now });
                 if (settled && e.Root == t.hotId && __runOriginal && e.Before && !e.After && !__result && (int)e.Kelvin >= t.high)
                     t.hotRefused = true;
             }

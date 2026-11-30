@@ -20,6 +20,7 @@ public sealed class ConstructionDeliveryTests
     [Arguments(true, "wrong-recipe", "failed")]
     [Arguments(true, "reserved-pile", "failed")]
     [Arguments(false, "completion-only", "inconclusive")]
+    [Arguments(true, "short-window", "inconclusive")]
     public async Task Evaluate_RequiresEffectiveStartupAndAttributedConstructionSupply(bool enabled, string trial, string expected)
     {
         var p = Plan(enabled);
@@ -37,8 +38,8 @@ public sealed class ConstructionDeliveryTests
             kelvin = hot ? 336 : 253, choreStart = 100, time = 110, constructionSite = trial == "other-blueprint" ? site with { siteId = 51 } : site };
         var decision = new { time = 102, source = 13, kelvin = 336, binId = 50, world = 0, cell = 40, originalRan = true,
             beforeProduct = true, afterProduct = false, allowed = false, constructionSite = site };
-        var row = JsonSerializer.SerializeToElement(new { ready = true, lost = false, startTime = 99, endTime = 120,
-            setup = new { nativeTryPlace = true, settings, site, workers = new[] { 25 }, piles, fetchListCompleteTime = 109 },
+        var row = JsonSerializer.SerializeToElement(new { ready = true, lost = false, startTime = 99, endTime = enabled && trial != "short-window" ? 144 : 120,
+            setup = new { nativeTryPlace = true, selectedBlueprint = "InsulationTile", initialSiteKg = 0, settings, site, workers = new[] { 25 }, piles, fetchListCompleteTime = 109 },
             decisions = trial == "no-refusal" || !enabled ? [] : new[] { decision }, transfers = trial == "completion-only" ? [] : new[] { move } });
         var result = ConstructionDelivery.Evaluate(p, JsonSerializer.SerializeToElement(settings), row, 0, 97);
         await Assert.That(result.Status).IsEqualTo(expected);
@@ -62,7 +63,7 @@ public sealed class ConstructionDeliveryTests
                 observedGameSha256 = "game", expectedCompanionSha256 = "qa", expectedProductSha256 = "product", launchMode = "unattended",
                 playerMode = "windowed", profileScope = "isolated", activeMods = enabled && trial == "different-loadout" ? new[] { "other" } : ["same"],
                 activeDlc = new[] { "base" }, status = "passed",
-                construction = new { setup = new { site = new { priority = trial == "different-priority" && !enabled ? 9 : 5 } } } }, StorageBinDelivery.Wire);
+                construction = new { setup = new { site = new { priority = trial == "different-priority" && !enabled ? 9 : 5 }, workers = new[] { 25 } } } }, StorageBinDelivery.Wire);
         }
         bool paired;
         try { paired = ConstructionDelivery.Compare(Arm(true), Arm(false)).Status == "passed"; }
