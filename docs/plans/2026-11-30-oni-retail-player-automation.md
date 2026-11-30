@@ -1,0 +1,388 @@
+# Automated gameplay qualification in the retail Oxygen Not Included player
+
+**Maintainer-approved implementation baseline, 30 November 2026.**
+Run the exact Delivery Temperature Limit (Supercooled) DLL in a disposable colony, let ONI schedule the work, and establish from game state what the Duplicants actually did.
+The first useful result is one Storage Bin accepting one stack, refusing another and accepting the formerly excluded stack when its limit is relaxed.
+A small test-only companion selects a known save, drives the ordinary game actions and records observations.
+A maintainer-side runner identifies the game process and evaluates the evidence.
+Screenshots, desktop automation and physical keyboard injection are outside this design.
+
+## Baseline and decisions
+
+The inspected ONI repository commit is `f3b5f5531930318f7311573f578cf4a571bdccfc`.
+Candidate `2026.11.30`, run `20261130T075326.6271699Z-fc2f4a5ad08d8239`, has content digest `26e619e0f002f5d248c3b0a2e80c6de6568ec2ab61ef02334d4a59c59ca374c9`.
+Its required TRX recorded 1,036 passing tests.
+The product static ID is `MaksymShostak.DeliveryTemperatureLimit` and the candidate DLL's SHA-256 is `21e79afca878df6a10c978eee2ed74ef461ff30e6b06d97ba8d10793bb008bfc`.
+Its readiness is `awaiting-acceptance`.
+Its single installation receipt already belongs to the operator's Local installation.
+These are reference facts for this plan.
+A new run must resolve the candidate explicitly.
+Of the eight declared checks, five have observable simulation, persistence or log outcomes, two involve the live UI and one involves the authenticated Uploader.
+The live support-report case adds coverage of the behavior changed in this release.
+[Acceptance profile](../../mods/delivery-temperature-limit-supercooled/oni-mod-pipeline.toml) · [Existing release procedure](../../tools/oni-mod-pipeline/manual/preparing-releases.md) · [Hardening baseline](2026-11-29-oni-hardening-implementation-plan.md)
+
+| Decision                    | Direction and consequence                                                                                                                                                                                                                                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DEC-001 · Release authority | Add an explicitly invoked qualification capability. Retain all eight existing human checks, their write-once recorder and the account holder's publication decision. Automated observations may accompany a handoff. Changing which evidence can satisfy readiness requires a separate accepted release-policy change. |
+| DEC-002 · Runtime           | Start with the licensed Windows U60 player in windowed mode on a disposable account or VM with a display and the required DLC. Prefer unattended launch after provisioning. If Steam needs a person to open ONI, support and label that run `operator-started`. Qualify headless simulation separately.                |
+| DEC-003 · Ownership         | Install the companion under its own static ID, directory and output root in the isolated QA profile. Ship the exact product DLL and its existing runtime inventory. Keep scenario-driving code, fixtures and evidence outside Workshop content.                                                                        |
+| DEC-004 · Observation       | Use independent fixture expectations, actual game transfers, restored state, frame progression and external result validation. The companion may set up the scene but cannot perform the delivery it claims a Duplicant made.                                                                                          |
+| DEC-005 · Fixtures          | The maintainer supplies a private, rights-cleared, nonpersonal pre-U60 QA save with known provenance and recorded limits. The project owns a reproducible current-build recipe. Identify originals by hash and game/DLC version, keep them private and use fresh copies for each trial.                                |
+| DEC-006 · Output            | Bind every attempt to the exact loaded candidate, companion, game, fixture, mode and process. A retry has its own attempt identity. Publish the terminal result outside the candidate only after reconciliation.                                                                                                       |
+
+On 30 November 2026 the maintainer confirmed the launch fallback in DEC-002 and the legacy fixture source in DEC-005.
+The ongoing FastTrack policy already permits standalone U60 evidence.
+A configuration-specific claim still needs paired observations for that exact DLL and settings.
+[Accepted FastTrack policy](2026-11-25-oni-u60-mod-compatibility.md#accepted-fasttrack-release-policy)
+
+## HISEW route and evidence boundary
+
+**R2 implementation route.**
+Running code in a licensed game process can write saves and preferences, load another mod, or produce evidence that influences a release.
+The important risks are touching player data, confusing a QA copy with the receipted installation, and passing a scenario whose normal path never ran.
+The maintainer owns the baseline and the release decision.
+An implementer owns the runner and companion.
+An independent verifier inspects the frozen change and reruns decisive cases on an authorized QA host.
+The planning procedure was read from the sibling HISEW checkout at `ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2`.
+The maintainer accepted this plan as the Git baseline on 30 November 2026.
+HISEW Store registration remains pending because the launcher was unavailable during planning.
+[HISEW planning](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/skills/hadden-industries-plan-software-change/SKILL.md) · [Engineering principles](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/method/engineering-principles.md) · [Risk routes](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/method/risk-routes.md) · [Engine invocation](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/method/engine-invocation.md)
+
+The current `test` command invokes the declared C# test projects.
+Existing cases exercise Klei assembly contracts, a real Harmony registry and the bound support writer.
+They remain fast sources of failure localization.
+Their results establish their own exercised boundaries.
+Read-only inspection of installed Windows changelist `764025` found a public `LoadScreen.DoLoad(string)` calling the save selection and scene-load path, a public `GameScheduler.ScheduleNextGameTick`, `ChoreDriver.SetChore`, `Storage.Store`, `Storage.GetMassAvailable`, and `PrimaryElement.Temperature`.
+The installed `Assembly-CSharp.dll` SHA-256 was `96b192e45e044aa591e7143bbe1126d685dd1a195db7ba1632fdf4abd8fe3036`.
+The player uses Unity `6000.3.17f1`.
+Those observations justify the first experiment.
+No retail session or gameplay scenario was executed to prepare this plan.
+[Pipeline test runner](../../tools/oni-mod-pipeline/src/OniModPipeline/ModTest/AutomatedTestRunner.cs) · [Installed fetch contracts](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledKleiFetchPatchTests.cs) · [Bound reporting test](../../mods/delivery-temperature-limit-supercooled/Tests/SupportReporting/BoundSupportReportFileTests.cs)
+
+## What each check must prove
+
+| Requirement and existing check                           | Acceptance criterion                                                                                                                                                                                  | Adverse observation                                                                                                                          | Slice                           |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| REQ-001 · Isolated launch and exact candidate            | AC-001 The result records the launch mode. The intended mod loads in the isolated profile, the companion loads the selected colony, and the simulation advances.                                      | QA-001 A wrong root, duplicate mod, stale result or stalled scene prevents a pass. An operator-started run cannot qualify unattended launch. | SLICE-001                       |
+| REQ-002 · `storage-bin-temperature-filter`               | AC-002 A Duplicant delivers eligible mass to the marked bin. The excluded material is deliverable after the range is relaxed.                                                                         | QA-002 A forbidden transfer fails. An idle or unreachable control is inconclusive.                                                           | SLICE-002                       |
+| REQ-003 · `storage-tile-rocket-temperature-filter`       | AC-003 Real errands obey the marked tile's range in the designated rocket interior.                                                                                                                   | QA-003 A transfer in a parent world or another craft cannot satisfy the interior result.                                                     | SLICE-003                       |
+| REQ-004 · `construction-temperature-filter`              | AC-004 The real construction site exhibits the expected change across two effective startup configurations.                                                                                           | QA-004 An unsaved option, stale process or unreachable blueprint cannot supply the comparison.                                               | SLICE-004                       |
+| REQ-005 · `save-load-temperature-limits`                 | AC-005 On first U60 load, the legacy bin and tile match their producer-recorded limits. Distinct limits and their delivery effects survive native save, colony switching and reload on both fixtures. | QA-005 A stale reference or wrong-generation save invalidates either run. Missing provenance or a mismatched hash prevents a legacy pass.    | SLICE-005                       |
+| REQ-006 · `temperature-side-screen-editing`              | AC-006 The live panel commits high-first edits, clears the fields and keeps advancing frames.                                                                                                         | QA-006 Invalid drafts, wrong units, uncommitted values or a stalled UI are visible in the result.                                            | SLICE-006                       |
+| REQ-007 · `temperature-side-screen-keyboard`             | AC-007 A real game action reaches the camera outside editing, is consumed while editing, and reaches the camera again after focus release.                                                            | QA-007 A frozen camera, a boundary-clamped camera or a direct handler invocation cannot certify input routing.                               | SLICE-006                       |
+| REQ-008 · `delivery-temperature-log-review`              | AC-008 The correct log interval contains initialization, scenario activity and completion, with a disposition for relevant exceptions.                                                                | QA-008 A stale, partial or silent log or a missing completion marker prevents a clean verdict.                                               | SLICE-001, SLICE-007            |
+| REQ-009 · Live support reporting                         | AC-009 Local files, visible report status and captured issue-form callback agree across standard and extended requests.                                                                               | QA-009 Implicit log access, stale summaries, double handoff or private content in the URL fails the case.                                    | SLICE-007                       |
+| REQ-010 · `workshop-description-uploader-line-structure` | AC-010 Existing file-level checks establish the prepared listing representation. The operator retains the authenticated paste-and-cancel observation.                                                 | QA-010 Passing a byte check never supplies an Uploader observation or publication record.                                                    | SLICE-008                       |
+| REQ-011 · Modes, evidence and recovery                   | AC-011 The maintainer can distinguish observed gameplay, partial input coverage, an unavailable mode and a completed human check.                                                                     | QA-011 Interrupted, mismatched or incomplete evidence cannot be promoted by retry or reuse.                                                  | SLICE-001, SLICE-008, SLICE-009 |
+
+## Architecture, reuse and custody
+
+**Host.**
+Extend the maintainer CLI with one explicit entry point, provisionally `test-in-game`.
+Its proposed inputs are an exact candidate directory, an approved isolated QA profile, an identified fixture or suite, and a fresh external results directory.
+The existing `test` command and ordinary hosted jobs keep their current behavior.
+Accept fixed, versioned scenario IDs.
+A user-supplied command, script or remote control endpoint has no role here.
+Use the current `CandidateLayout`, profile and manifest readers, content hashing and diagnostics.
+Factor the already-used read-only portion of `ModInstaller.LoadCandidateAsync` if sharing it is necessary.
+Exercise its normal installer caller and the new reader with a wrong digest and a linked evidence root.
+Both must refuse before staging or launching.
+The candidate's `workshop-content` is the authoritative source for the QA copy.
+Rehash that copy and record its separate path.
+Do not invoke a second candidate installation or write a formal receipt for the QA copy.
+A later release using a different formally receipted destination needs its own prepared candidate and first install.
+[CLI owner](../../tools/oni-mod-pipeline/src/OniModPipeline/Cli/CliApplication.cs) · [Install and candidate reading](../../tools/oni-mod-pipeline/src/OniModPipeline/ModInstallation/ModInstaller.cs) · [Readiness and inventory](../../tools/oni-mod-pipeline/src/OniModPipeline/ReleaseCandidates/ReleaseCandidateVerifier.cs)
+
+**Player.**
+Build a separate local QA companion, tentatively under `tools/oni-player-tests/`, outside the production mod's SDK compile tree.
+Start with the product's `netstandard2.1` target, its installed game references and the native `KMod.UserMod2` lifecycle.
+Use the game's Harmony only where an event or external-boundary observer is needed.
+Prefer native events and read-only state.
+Limit any test patch to exact verified members and the run's lifetime.
+Preserve the game's return values, errand ordering, other mods' hooks and shutdown behavior.
+A companion failure terminates its observations.
+Keep the production assembly byte-identical to the candidate and off the companion's private dependency list as a second loadable copy.
+Compare the staged candidate inventory with the post-prepare `ExactReleaseCandidate` result.
+Build, hash and identify the companion separately.
+Prove a companion-free run still loads the same product.
+Recheck `tools/ci/codeql_build.py`, which enumerates tracked C# projects, and the locked build/test selections when adding a project.
+[Mod lifecycle](../../mods/delivery-temperature-limit-supercooled/Source/DeliveryTemperatureLimitMod.cs) · [Runtime project](../../mods/delivery-temperature-limit-supercooled/Source/DeliveryTemperatureLimit.csproj) · [Dependency ownership](../development-dependencies.md) · [Build enumeration](../../tools/ci/codeql_build.py)
+
+**Selection.**
+The repository already uses TUnit `1.86.6` with Microsoft.Testing.Platform for its `net10.0` test projects.
+Reuse them for runner contracts, simulated failures and package verification.
+Unity Test Framework's command-line workflow takes a Unity project and target platform and can build a test player.
+This repository contains a mod and the delivered game has its own startup and simulation.
+A new Unity project would test a different player.
+The applicable Unity and Harmony versions are those in the selected ONI build.
+The residual custom work is the small companion, the host's run lifecycle and scenario-specific observations.
+No new third-party test framework is selected.
+Use licensed local game content, reference assemblies and DLC.
+Public fixture or third-party redistribution would require separately established rights.
+[Unity Test Framework command line](https://docs.unity3d.com/Packages/com.unity.test-framework@1.4/manual/reference-command-line.html) · [Unity 6.3 player arguments](https://docs.unity.com/en-us/engine/6000.3/manual/unity-editor/command-line-arguments/player) · [Klei mod guidelines](https://support.klei.com/hc/en-us/articles/27787028069012-General-Mod-and-UGC-Guidelines) · [HISEW software selection](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/method/software-selection.md)
+
+**Run evidence.**
+Give the isolated process a local, bounded request with a new run ID, attempt ID and nonce.
+Treat the nonce as a freshness check.
+The runner independently measures candidate and fixture bytes and evaluates raw observations against its versioned scenario expectations.
+The companion reports actual loaded static ID, module identity and measured DLL location/hash, game build and DLCs, active mod identities and effective options.
+Capture the actual profile roots and reject duplicate product implementations.
+Reconcile the loaded bytes with the verified QA copy and the immutable source manifest.
+When a formal installation receipt exists, record its separate target and digest locally.
+A newly prepared candidate can undergo this QA run before its formal installation.
+Record how ONI started (`unattended` or `operator-started`) separately from the player mode (windowed or batch).
+Use a versioned, test-owned result with per-scenario expectations, controls, measured values and units, world and object roles, tick/frame ranges, completion and reason.
+`passed` requires every relevant prerequisite, observation and control.
+A wrong observed outcome or relevant runtime exception is `failed`.
+A stalled control, lost observation or ambiguous attribution is `inconclusive`.
+Unsupported modes and missing fixtures are `unavailable`.
+Record cancellation explicitly.
+Only a new fully reconciled attempt can pass.
+Keep partial output under the owning run.
+Publish one create-new terminal result under the external output root, indexed by candidate digest and run ID.
+Refuse stale, duplicate, wrong-mode, wrong-fixture, truncated or unknown-version results.
+Retries start with fresh input copies and preserve earlier outcomes.
+Keep raw QA logs local, and retain bounded redacted facts in the shareable result.
+Never attach fixture saves, logs or diagnostics automatically.
+[Support privacy contract](../../SUPPORT.md) · [Repository trust boundaries](../../SECURITY.md) · [Candidate evidence contract](../../tools/oni-mod-pipeline/manual/preparing-releases.md#inspect-the-candidate-before-installation)
+
+## Implementation slices
+
+### SLICE-001. Boot a known isolated colony and return one observed result
+
+**REQ-001, REQ-008, REQ-011 · DEC-001–006.**
+Start with an operator-provisioned disposable Windows account or VM, licensed ONI and required DLC, and a solitary run lock for that profile.
+Before launching, establish that OS Documents, the game's Klei root, local and cloud save destinations, enabled-mod and preference storage, Unity persistent data and log destinations are isolated from the normal player.
+Ensure Steam Cloud cannot sync the fixture into a personal or shared account.
+The pipeline's `--user-data-directory` selects pipeline paths.
+Static game inspection found that ONI resolves Klei data through the Windows Documents known folder and Unity supplies independent persistent-data and console-log paths.
+If isolation cannot be established in advance, stop before starting the player.
+In the isolated player, check the effective roots again before saving, staging reports or advancing a scenario.
+Use one allowed candidate copy and one companion in different mod directories, match actual loaded identities, and refuse an ambiguous subscribed/Dev/Local duplicate.
+A local package test does not establish Workshop loader behavior.
+
+First demonstrate a normal windowed boot from a clean profile, an identity handshake, explicit loading of the named copy, a real advancing game tick and a terminal result followed by owned shutdown.
+Probe the main-menu load path through `LoadScreen.DoLoad(string)`, observe scene readiness and schedule two readings of `GameClock.GetTimeAsDouble` on separate simulation ticks.
+An intervening frame alone cannot establish that the simulation advanced.
+A save header or DLC mismatch may open a native dialog.
+A menu callback, an exit code or a stale result file alone cannot pass the smoke.
+Select only the fixture path bound to the request.
+If Steam starts a different process, require verified process, start time and nonce association before granting lifecycle control.
+Without that association, leave the unrelated process alone and report the blocker.
+Prove a good run twice, a deliberately mismatched fixture hash, a second launcher competing for the same profile, a wrong loaded DLL and a premature process exit.
+Demonstrate that the normal player's roots and the release directories receive no QA writes using the isolation boundary and the test process's write destinations.
+If Steam needs a person to open ONI, the runner completes isolation checks and prepares an `operator-started` request before the operator opens the game.
+From fixture selection through the verdict, the same companion and runner execute the scenario automatically.
+If an unattended attempt preceded the fallback, preserve its outcome and use a new attempt ID for the operator-started run.
+Prove that the result reader reports each launch mode accurately.
+[Pipeline path options](../../tools/oni-mod-pipeline/src/OniModPipeline/Cli/CommandOptions.cs) · [Environment discovery](../../tools/oni-mod-pipeline/src/OniModPipeline/EnvironmentDiscovery/EnvironmentDiscoveryService.cs) · [Existing process runner](../../tools/oni-mod-pipeline/src/OniModPipeline/Processes/ExternalProcessRunner.cs)
+
+### SLICE-002. Prove the Storage Bin rule with an actual Duplicant
+
+**REQ-002, REQ-008 · DEC-003–006.**
+Ship the first complete gameplay case before building the remaining scenario machinery.
+Use an identified QA colony with a reachable, available Duplicant, a valid destination, ordinary storage filters and priorities, and separate stacks of the same element.
+Record source and destination mass, temperature at the decision/transfer, world, configured inclusive lower and exclusive upper bounds, and the started and completed errand.
+Use the committed fixture expectation as the independent oracle.
+Account for splitting, merging and temperature drift.
+The mod truncates to whole Kelvin before comparing, and an upper limit of zero disables filtering.
+For example, a bin accepting `[280, 310) K` should accept a stable 295 K stack.
+A stable 335 K stack should go elsewhere or stay out while progress is observed.
+In an equivalent trial, relax the range and observe the same formerly excluded material delivered to that bin.
+A timeout without the working control cannot pass.
+Add exact-boundary values once the measured temperatures are stable.
+Extend this fixture with a forbidden first destination and a compatible fallback for the same tag, an ordinary sweep designation, and a native Copy Settings action.
+Candidate observation points in U60 include `ChoreDriver.SetChore`, `FetchAreaChore.StatesInstance.Delivery.Complete` and storage changes on the designated destination.
+Correlate the worker, source stack or split, destination and mass delta across these events.
+Use `Clearable.MarkForClear` and `CopyBuildingSettings.ApplyCopy` as candidate game routes for the sweep designation and settings copy.
+Check the receiving building's independent range and subsequent errands, then repeat with disabled limits.
+Let ONI generate, pick up and transfer the material.
+Directly calling `Storage.Store`, forcing a chore or consulting the mod's own eligibility predicate would invalidate the gameplay proof.
+[Temperature semantics](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureConstraints/DeliveryTemperatureConstraint.cs) · [Independent reference cases](../../mods/delivery-temperature-limit-supercooled/Tests/ReferenceTemperatureModels/ReferenceTemperatureEligibilityModel.cs) · [Fetch and copy acceptance](2026-11-25-oni-u60-mod-compatibility.md)
+
+### SLICE-003. Verify a Storage Tile in a particular rocket interior
+
+**REQ-003 · DEC-004, DEC-005.**
+Register the fixture's craft, interior Storage Tile, sources, Duplicant and competing destination.
+Confirm the grid world of the tile, its interior status and its association with that craft.
+On U60, compare `Grid.WorldIdx` for the tile cell, `WorldContainer.IsModuleInterior` and the world returned by the designated craft's `CraftModuleInterface.GetInteriorWorld`.
+Capture the actual world and destination on the completed transfer.
+An identically configured parent-world tile is a negative control.
+A missing expansion, ineffective loadout or dormant interior yields `unavailable` or `inconclusive` with the reason.
+Compare accepted and refused materials, then relax the tile's limit for the positive reversal as in SLICE-002.
+Use native world identity and storage contents.
+A matching prefab name or parent-world ID alone is insufficient.
+Reacquire objects on each load and keep subscriptions scoped to the active colony generation.
+[World topology](../../mods/delivery-temperature-limit-supercooled/Source/WorldParentTopology/WorldParentTopologyCatalog.cs) · [Rocket scenario](../../mods/delivery-temperature-limit-supercooled/oni-mod-pipeline.toml)
+
+### SLICE-004. Compare construction delivery across two real starts
+
+**REQ-004 · DEC-002, DEC-004, DEC-005.**
+Start two separate player processes from equivalent copies of the same fixture with construction temperature limits on and off.
+Capture effective startup settings from the loaded mod.
+Place the blueprint through the ordinary build flow, allow a Duplicant to supply it and observe the material and mass reaching the site.
+Probe `BuildingDef.TryPlace` as the placement route and `Constructable.OnFetchListComplete` as a completion signal to correlate with the actual supply transfers.
+Construction completion by itself loses the distinction between material sources.
+With the option on, prove an accepted material is delivered and the rejected material stays out.
+With it off, prove the previously rejected material reaches the equivalent site.
+Control for filters, construction priority, reachability, available duplicant and material tag.
+A settings edit still pending restart leaves the comparison inconclusive.
+Keep both process results under one comparison identity with distinct run IDs.
+[Construction settings](../../mods/delivery-temperature-limit-supercooled/Source/DeliveryTemperatureLimitOptions.cs) · [Blueprint and material owner](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/ConstructionMaterialTemperatureLimit.cs) · [Restart contract](../../mods/delivery-temperature-limit-supercooled/Source/Options/OptionsEditSession.cs)
+
+### SLICE-005. Round-trip saved settings and reject stale colony state
+
+**REQ-005 · DEC-004–006.**
+Maintain the project's current-build fixture recipe and a description of the maintainer-supplied historical colony.
+Record each fixture's producer game and mod versions, input digest, DLCs, world-local cells, building roles, starting limits and expected reachable material.
+For the current fixture, record the colony seed, generation settings and the steps from a new game to the first native checkpoint.
+Rebuild it on the named game version and verify roles and controls before freezing its bytes for a run.
+For the legacy trial, verify the maintainer's private pre-U60 QA save against its recorded SHA-256 before making the run copy.
+If the save or its provenance is missing, record the legacy case as `unavailable` and continue with the current-build fixture.
+Reject a mismatched hash before launch and preserve the expected and observed digests in the local result.
+On its first U60 load, compare the legacy colony's saved limits with values recorded by its producer before assigning any new ones.
+Give a bin and a rocket Storage Tile different bounds.
+Save through the retail save flow into a run-owned output.
+Wait for successful save completion and record its identity.
+Return to the main menu, enter a distinguishable second colony and load the exact saved copy.
+Resolve buildings afresh by serialized game identity where available, prefab, world and cell.
+Verify the serialized `KPrefabID.InstanceID` on U60 and use the independent fixture roles to disambiguate objects across loads.
+Unity's transient instance ID cannot establish persistence.
+Observe both limits and real subsequent deliveries.
+Require evidence of a new session generation and check that old callbacks or values cannot satisfy it.
+Include a disabled limit and the native Copy Settings behavior in a relevant fixture.
+Run the current and pre-U60 cases separately.
+Preserve originals read-only, compare their hashes after the trial, and keep all autosaves and native save previews in the disposable environment.
+Stock ONI may create its own timelapse preview during save.
+The test uses state and file evidence and never collects or judges images.
+[Persisted bounds](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/TemperatureLimit.cs) · [Session shutdown](../../mods/delivery-temperature-limit-supercooled/Source/KleiImplementationAdapters/DeliveryTemperatureGameSessionShutdownPatches.cs) · [Legacy and current observation contract](../../tools/oni-mod-pipeline/manual/preparing-releases.md#perform-every-human-acceptance-check)
+
+### SLICE-006. Exercise live side-screen editing and keyboard routing
+
+**REQ-006, REQ-007 · DEC-002, DEC-004.**
+Use a windowed QA player.
+Start with an eligible building whose limits are disabled, open its live side screen and record the EventSystem selection, TMP field focus, displayed units and values, and persisted limits.
+Enter the upper bound first, edit both fields, commit, and exercise the clearing behavior.
+Verify both fields and the target's disabled state, subsequent ordinary delivery and continued frame progress.
+Exercise an invalid or cancelled draft and verify the prior committed state survives.
+Distinguish the live text-edit route, the panel's Clear button and a physical Delete key.
+If the retail input stack cannot deliver a programmatic Delete through the real text-edit route, cover the available paths and retain a partial result for the original Delete gesture.
+Setting component fields, calling the setters or invoking an isolated listener does not establish the complete UI scenario.
+
+Start with a stationary camera away from its bounds and a mapped game action that visibly changes its numeric position or target outside editing.
+Queue that action through Klei's input controller with the field focused and observe event consumption and camera state.
+Probe `KInputController.QueueControllerEvent` and normal dispatch for matched press and release events.
+End editing, wait for the real end-of-frame capture release and repeat the same action.
+Require an open-panel/unfocused control and a closed-panel control.
+Log the input layer and actual movement.
+Physical keyboard layout, OS focus, visual layout and native IME behavior remain separate human observations where relevant.
+[Widget and field callbacks](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitUserInterface/TemperatureLimitWidget.cs) · [Capture and release](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitUserInterface/TemperatureLimitInputScreen.cs) · [Existing UI contracts](../../mods/delivery-temperature-limit-supercooled/Tests/DeliveryTemperatureAssemblyContracts/TemperatureLimitInputScreenContractTests.cs)
+
+### SLICE-007. Correlate logs and test the live support-report dialog
+
+**REQ-008, REQ-009 · DEC-003, DEC-004, DEC-006.**
+From the first boot, correlate the actual player's log interval with the run ID, initialization, candidate activation, scenario progress, relevant Harmony/Unity/mod diagnostics and terminal marker.
+Detect log rotation, missing intervals, exceptions, disabled gameplay and missing heartbeats.
+A previously healthy session, a silent startup or a truncated excerpt cannot prove a clean session.
+Tie every interval to its own process.
+Preserve the relationship between the main windowed session and the separate construction restart.
+Run the bin, rocket, enabled-construction, editing and save/load scenarios in one windowed player process for the declared log-review sequence, then collect the matching disabled-construction process separately.
+When enforcement or its UI disables itself, retain the actual `DTL-GAMEPLAY-DISABLED` or `DTL-UI-DISABLED` event and observe the warning count and restart behavior.
+
+Open the real Options dialog in the isolated player.
+With the default log choice, activate local report creation and observe zero product log-opener calls and zero browser callbacks.
+Parse the created JSON from the actual QA report directory and match its fresh report ID and visible status.
+The runner may independently read its own session log.
+With explicit log inclusion, use a wholly synthetic QA log marker, the real serializer and the real writer.
+Match included/unavailable/shortened status and redaction facts to the saved bytes and rendered UI.
+For Continue to GitHub, capture the final game-side browser handoff locally and decode the fixed-form URL.
+Assert exactly one callback containing only the new summary, a matching ID and the saved shortening fact when applicable.
+A failed creation must never reuse an earlier callback or report.
+Exercise a missing log and a bounded shortening fixture separately.
+Reuse the current consent and URL owners.
+Prove the intercept is limited to the last external browser boundary before exercising Continue.
+If that boundary cannot be captured safely, run local creation only and label the live handoff unverified.
+Keep the bound desktop test as separate evidence of final serialization trimming.
+Do not change the shipping privacy limits or cause a browser, upload, public issue or telemetry request.
+[Options dialog](../../mods/delivery-temperature-limit-supercooled/Source/Options/DeliveryTemperatureOptionsDialog.cs) · [Session and handoff](../../mods/delivery-temperature-limit-supercooled/Source/SupportReporting/Core/SupportReportSession.cs) · [Player presenter](../../mods/delivery-temperature-limit-supercooled/Source/SupportReporting/KleiIntegration/SupportReportPlayerPresenter.cs) · [Reporting limits](../../mods/delivery-temperature-limit-supercooled/Source/SupportReporting/Core/SupportReportLimits.cs)
+
+### SLICE-008. Deliver the maintainer workflow and preserve the Uploader boundary
+
+**REQ-008, REQ-010, REQ-011 · DEC-001, DEC-006.**
+Document one candidate-to-result example, rerun of a single scenario and diagnosis of an incomplete run.
+Read back the external result and show the candidate digest, fixture identity, launch mode, player mode, controls, skipped or unavailable scenarios and observed outcomes.
+The game host and controller must agree on the terminal identity before a pass is printed.
+Verify repeated or interrupted invocations cannot overwrite a completed result, an installation receipt, or files owned by the player.
+Reuse the existing listing renderer, exact-candidate row and verifier to check encoding, canonical CRLF, blank lines, BBCode structure, preview and link to the candidate digest.
+The authenticated Notepad-to-Uploader paste, displayed line structure, cancellation and recorded app versions remain with the operator.
+Rehearse with all updates disabled under the existing manual contract.
+An external gameplay report never populates `acceptance-test-results.json`, grants `ready-for-upload` or records a publication.
+[Listing renderer tests](../../tools/oni-mod-pipeline/tests/OniModPipeline.Tests/WorkshopListing/ListingTextRendererTests.cs) · [Interactive recorder](../../tools/oni-mod-pipeline/src/OniModPipeline/ReleaseCandidates/AcceptanceRecorder.cs) · [Uploader rehearsal](../../tools/oni-mod-pipeline/manual/preparing-releases.md#verify-the-windows-uploader-text-representation)
+
+### SLICE-009. Determine the headless and compatibility coverage actually available
+
+**REQ-011 · DEC-002, DEC-006.**
+After a passing windowed fixture, try the same approved simulation case on the same build, mod and DLC set in a separate isolated batch-mode run.
+Check bootstrap, scene readiness, advancing ticks, positive deliveries, logs and graceful shutdown.
+If testing `-nographics`, qualify log capture in that mode explicitly.
+Keep windowed UI and keyboard observations in their original mode.
+A matching simulation result qualifies only the named case and platform.
+If Steam, rendering initialization, logging or frame behavior blocks the experiment, retain windowed coverage and record the narrower outcome.
+Use the standalone, FastTrack-absent configuration for the initial suite.
+A later FastTrack claim reuses the same copied colony for absent/present runs with the exact optional DLL, distinguishable settings and patch owners.
+A different DLC combination, platform or game update requires its own scoped observations.
+Ordinary CI can continue checking the controller and evidence-contract fixtures without a game installation.
+[Unity player modes](https://docs.unity.com/en-us/engine/6000.3/manual/unity-editor/command-line-arguments/player) · [Existing compatibility criteria](2026-11-25-oni-u60-mod-compatibility.md#slice-005-replace-the-fasttrack-fixture-and-qualify-the-released-beta)
+
+## Execution order, resource limits and recovery
+
+The host/companion integrator owns the local request and result contract and the first isolated run.
+SLICE-001 precedes live work.
+SLICE-002 proves the end-to-end delivery oracle.
+The rocket, construction, reload, UI and support cases can then develop against independent fixture copies.
+Changes to shared observers or result interpretation go through their single owner.
+SLICE-008 integrates the cases for a maintainer.
+SLICE-009 depends on a reproducible windowed baseline.
+Missing legacy provenance blocks the legacy row only.
+Missing browser interception blocks the Continue row only.
+
+Use bounded simulation ticks for opportunity-to-deliver and a separate monotonic wall-clock watchdog for startup, stalled frames, save completion and shutdown.
+Choose evidence-based defaults from repeated good runs and a known fault on the slowest supported QA host before using thresholds in verdicts.
+Record effective deadlines, time scale, elapsed ticks and last known phase.
+Capture only marked objects and relevant transfer/focus events.
+A growing colony must not induce a whole-world scan on each frame.
+Bound retained event samples and raw log retention independently.
+If required evidence is lost, report the loss and invalidate the affected case.
+Compare companion presence with a passive or companion-free control to detect changed errand ordering or timing.
+[HISEW resource governance](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/method/resource-governance.md) · [Architecture and performance](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/method/architecture-and-performance.md)
+
+On cancellation, request graceful shutdown from the identified test session.
+After the configured grace period, stop only a process tree whose ownership was proved.
+A Steam-mediated process or an operator-started session with uncertain ownership needs operator recovery.
+Keep a crash or timeout record with its last heartbeat.
+On resume reconcile the prior attempt, release the QA profile lock only after its process has ended, and start the retry from fresh fixture copies.
+Remove only run-owned staging, log copies and scenario output subject to the selected retention policy.
+A failed containment check prevents further writes or automatic cleanup at the disputed path.
+The source fixtures, real Local install and immutable candidate remain independently verifiable.
+
+Use the established development commands for their original purposes, including `npm run test:pipeline`, `python -m unittest discover -s tests -p "test_*.py"` and `oni-mod-pipeline test --mod mods/delivery-temperature-limit-supercooled`.
+Add controller tests around process/clock/OS handoffs, companion behavior tests around native boundary events and a separate licensed-host smoke run.
+A passing host unit suite or a fabricated JSON fixture cannot replace the real-player result.
+At final handoff independently inspect the frozen implementation and evidence, including a known wrong transfer, wrong candidate, bad fixture and a positive control.
+Assess filesystem containment, launching authority, log privacy and accidental distribution with the applicable native security reviewer once authorized.
+Retain actual scope, results and platform gaps.
+[Maintained commands](../../package.json) · [Development testing](../../tools/oni-mod-pipeline/manual/building-testing-and-installing-mods.md) · [HISEW verification](https://github.com/Hadden-Industries/software-engineering-workflow/blob/ae24571dd0bd6bb2cdb80a52c804715ba7a2e0a2/method/verification-procedures.md)
+
+**Rollout and reassessment.**
+Start with one local maintainer and one checked fixture.
+Enable each additional scenario after a reproducible positive control and an adverse observation.
+Stop on unexpected writes, external communication, wrong loaded bytes, unavailable DLC represented as a pass, contradictory delivery observations or a runner that can change release evidence.
+Reassess the launch strategy if an OS/account boundary fails, the game changes the save or input path, or a helper would need a new production hook or network authority.
+Reassess release policy separately if the maintainer later wants automated results to carry formal acceptance credit.
+Rollback consists of ending owned runs and disabling/removing the companion in the QA profile.
+Preserve prior reports with their schema/version and scope.
+This design requires no game save migration or backfill.
+
+The new companion project and its ONI metadata, any project/lock/CI wiring and any profile or policy amendments are future configuration proposals.
+Obtain the repository's required approval for the exact file and setting, effect and smallest edit before changing them.
+No persistent User or Machine environment change or global player setting is part of this plan.
