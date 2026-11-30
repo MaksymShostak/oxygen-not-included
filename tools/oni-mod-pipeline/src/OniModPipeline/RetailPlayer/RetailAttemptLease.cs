@@ -49,10 +49,10 @@ internal sealed class RetailAttemptLease : IDisposable
         return Guid.TryParseExact(prior, "N", out _) ? prior : throw new InvalidDataException("Invalid prior QA attempt ID.");
     }
 
-    internal void Arm(string attempt, string nonce, Process host, DateTime expires, string scope) =>
+    internal void Arm(string attempt, string nonce, Process host, DateTime expires, string scope, string scenario = "smoke") =>
         Publish(new { schemaVersion = 1, state = "armed", attemptId = attempt, nonce,
             hostProcessId = host.Id, hostStartedMs = new DateTimeOffset(host.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(),
-            sessionId = host.SessionId, deadlineUtc = expires, profileScope = scope });
+            sessionId = host.SessionId, deadlineUtc = expires, profileScope = scope, scenario });
 
     internal void RequireRecovery(string attempt) => Publish(new { schemaVersion = 1, state = "recovery", attemptId = attempt });
 

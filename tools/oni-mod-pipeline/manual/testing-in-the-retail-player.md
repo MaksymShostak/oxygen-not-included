@@ -96,6 +96,18 @@ The report records the launch mode separately from the profile used.
 
 ## Read the result
 
+### Inspect a Storage Bin fixture
+
+Use `test-in-game inspect-bin-fixture` with the same explicit candidate, save, game, companion and results arguments.
+Select `--isolated-profile` or, with explicit Storage Bin authorization, `--shared-profile-storage-bin`.
+The command records the active world, living Duplicants, bins with ceramic enabled and free capacity, and the masses, temperatures and identities of loose ceramic at the two temperature extremes.
+It takes this inventory once before the QA load pause is released.
+If a prerequisite is missing, its result names it.
+A successful inventory qualifies the fixture for a delivery trial.
+Use `--scenario storage-bin-fixture` and the corresponding profile scope for inventory readback.
+
+### Inspect the smoke record
+
 The runner prints the path to `<results>/<candidate-digest>/<attempt-id>/result.json`.
 Check the source candidate, fixture and companion identities, the observed process and build, the launch and profile modes, both simulation times and the two log markers.
 Use the expected fixture and scope to read back the recorded outcome on a machine without the game.

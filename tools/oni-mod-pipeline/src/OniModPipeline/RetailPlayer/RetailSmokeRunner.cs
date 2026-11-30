@@ -15,13 +15,14 @@ internal static class RetailSmokeRunner
 {
     internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string? runtimeSha, string companion,
         string companionSha, string results, bool shared, string? provision, string launch, int seconds, string? confirmedAttempt, TextWriter output,
-        TextWriter error, CancellationToken cancellation)
+        TextWriter error, CancellationToken cancellation, string scenario = "smoke")
     {
         if (launch is not ("unattended" or "operator-started") || seconds <= 0 || seconds > uint.MaxValue / 1000)
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision);
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario)) throw new ArgumentException("Unknown retail scenario.");
+        var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision, scenario);
         RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
         string logPath = launch == "operator-started"
@@ -47,7 +48,7 @@ internal static class RetailSmokeRunner
         var armed = DateTime.UtcNow;
         Process? peer = null;
         DateTime? peerStartedUtc = null;
-        JsonElement? identity = null, ticks = null;
+        JsonElement? identity = null, ticks = null, binInventory = null;
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
@@ -62,7 +63,7 @@ internal static class RetailSmokeRunner
             WindowsPlayerInventory.RequireClosed(self);
             var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources);
             launchPlan.CheckRunningClient(self.SessionId);
-            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope);
+            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario);
             if (launch == "unattended")
             {
                 provider = "steam";
@@ -79,7 +80,7 @@ internal static class RetailSmokeRunner
             peerStartedUtc = peer.StartTime.ToUniversalTime();
             phase = "identity";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "identify", attemptId = attempt, nonce,
-                hostProcessId = self.Id, deadlineUtc = armed.AddSeconds(seconds), profileScope = workspace.Scope }, token);
+                hostProcessId = self.Id, deadlineUtc = armed.AddSeconds(seconds), profileScope = workspace.Scope, scenario }, token);
             identity = await pipe.ReceiveAsync(attempt, nonce, "identity", token);
             await WritePrivateRecordAsync(workspace.PrivateDirectory, "identity.json", identity.Value, token);
             var expected = new SmokeRuntimeIdentity(workspace.GameHash, workspace.KleiRoot, workspace.PersistentData,
@@ -94,6 +95,15 @@ internal static class RetailSmokeRunner
             await WritePrivateRecordAsync(workspace.PrivateDirectory, "ticks.json", ticks.Value, token);
             verdict = SmokeEvidence.EvaluateTicks(ticks.Value, workspace.FixtureCopy, inputs.Fixture.Sha256);
             conflictingColony = !SmokeEvidence.SamePath(SmokeEvidence.Text(ticks.Value, "loadedPath"), workspace.FixtureCopy);
+            if (verdict.Status == "passed" && scenario == StorageBinFixtureEvidence.Scenario)
+            {
+                phase = "storage-bin-inventory";
+                await pipe.SendAsync(new { schemaVersion = 1, kind = "inspect-bin-fixture", attemptId = attempt, nonce }, token);
+                var inventory = await pipe.ReceiveAsync(attempt, nonce, "bin-fixture", token);
+                await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-fixture.json", inventory, token);
+                binInventory = inventory.GetProperty("facts").Clone();
+                verdict = StorageBinFixtureEvidence.Evaluate(binInventory.Value, ticks.Value.GetProperty("firstWorld").GetInt32());
+            }
             phase = "shutdown";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "quit", attemptId = attempt, nonce }, token);
             var terminal = await pipe.ReceiveAsync(attempt, nonce, "quitting-fixture", token);
@@ -151,7 +161,7 @@ internal static class RetailSmokeRunner
         {
             var final = new
             {
-                schemaVersion = 1, runId = run, attemptId = attempt, scenario = "smoke", profileScope = workspace.Scope,
+                schemaVersion = 1, runId = run, attemptId = attempt, scenario, profileScope = workspace.Scope,
                 launchMode = launch, launchProvider = provider, playerMode = "windowed", candidateRunId = inputs.Candidate.Layout.RunId,
                 candidateDigest = inputs.Candidate.ContentDigest, fixtureSha256 = inputs.Fixture.Sha256,
                 buildProvenanceSha256 = inputs.Candidate.PreparedProvenanceSha256,
@@ -166,7 +176,7 @@ internal static class RetailSmokeRunner
                 observedDisplayMode = Field(identity, "displayMode"), firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
                 terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
-                status = verdict.Status, reason = verdict.Reason
+                storageBinFixture = binInventory, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");
             string temporary = Path.Combine(workspace.ResultDirectory, "result.partial");

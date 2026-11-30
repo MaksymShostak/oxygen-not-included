@@ -7,7 +7,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Read back one external smoke record under its candidate and attempt identities.</summary>
 internal static class SmokeResultReader
 {
-    internal static JsonElement Read(string path, string candidate, string fixture, string launch, string scope)
+    internal static JsonElement Read(string path, string candidate, string fixture, string launch, string scope, string scenario = "smoke")
     {
         path = Path.GetFullPath(path);
         SmokeWorkspace.CheckPath(path);
@@ -22,12 +22,14 @@ internal static class SmokeResultReader
         if (record.ValueKind != JsonValueKind.Object || record.EnumerateObject().Any(p => !names.Add(p.Name)))
             throw new InvalidDataException("The smoke record must be an object with unique fields.");
         string? status = SmokeEvidence.Text(record, "status");
-        if (record.GetProperty("schemaVersion").GetInt32() != 1 || SmokeEvidence.Text(record, "scenario") != "smoke" ||
+        string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : "shared-profile-storage-bin";
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario) ||
+            record.GetProperty("schemaVersion").GetInt32() != 1 || SmokeEvidence.Text(record, "scenario") != scenario ||
             SmokeEvidence.Text(record, "attemptId") != attemptDirectory.Name ||
             !Guid.TryParseExact(SmokeEvidence.Text(record, "runId"), "N", out _) ||
             !string.Equals(SmokeEvidence.Text(record, "candidateDigest"), candidate, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(SmokeEvidence.Text(record, "fixtureSha256"), fixture, StringComparison.OrdinalIgnoreCase) ||
-            launch is not ("unattended" or "operator-started") || scope is not ("shared-profile-smoke" or "isolated") ||
+            launch is not ("unattended" or "operator-started") || (scope != "isolated" && scope != sharedScope) ||
             SmokeEvidence.Text(record, "launchMode") != launch || SmokeEvidence.Text(record, "profileScope") != scope ||
             SmokeEvidence.Text(record, "playerMode") != "windowed" || string.IsNullOrWhiteSpace(SmokeEvidence.Text(record, "reason")) ||
             status is not ("passed" or "failed" or "inconclusive" or "cancelled" or "unavailable"))
@@ -38,6 +40,9 @@ internal static class SmokeResultReader
             string? reference = SmokeEvidence.Text(record, "candidateBuildReferenceSha256");
             string? selection = SmokeEvidence.Text(record, "runtimeSelection"), provider = SmokeEvidence.Text(record, "launchProvider");
             SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
+            if (scenario == StorageBinFixtureEvidence.Scenario &&
+                StorageBinFixtureEvidence.Evaluate(record.GetProperty("storageBinFixture"), record.GetProperty("firstWorld").GetInt32()).Status != "passed")
+                throw new InvalidDataException("The recorded Storage Bin fixture lacks the required native prerequisites.");
             if (!IsHash(reference) || !IsHash(SmokeEvidence.Text(record, "buildProvenanceSha256")) ||
                 !CandidateLayout.IsCanonicalRunId(SmokeEvidence.Text(record, "candidateRunId")) ||
                 selection is not ("candidate-reference" or "explicit-compatibility") ||

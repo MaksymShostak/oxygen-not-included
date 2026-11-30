@@ -34,19 +34,19 @@ internal sealed class SmokeWorkspace
 
     [SupportedOSPlatform("windows")]
     internal SmokeWorkspace(RetailPlayerInputs inputs, string gameDirectory, string? expectedRuntimeSha, string companionBundle,
-        string resultRoot, string attempt, bool shared, string? isolatedProfile)
+        string resultRoot, string attempt, bool shared, string? isolatedProfile, string scenario = "smoke")
     {
         this.inputs = inputs;
         this.companionBundle = Path.GetFullPath(companionBundle);
         if (shared == (isolatedProfile != null))
-            throw new InvalidDataException("Select exactly one of --shared-profile-smoke or --isolated-profile.");
+            throw new InvalidDataException("Select either the explicit shared opt-in for this case or --isolated-profile.");
         var source = inputs.Candidate;
         if (source.Layout.StaticId != ProductId || source.Provenance.ManagedDirectoryName != "DeliveryTemperatureLimit")
             throw new InvalidDataException("The smoke scenario requires the Delivery Temperature Limit candidate.");
         ProductHash = source.RuntimeFiles.Single(f => f.RelativePath == "DeliveryTemperatureLimit.dll").Sha256;
         BuildReferenceHash = source.Provenance.GameReferences.Single(f => f.Path.EndsWith("/Assembly-CSharp.dll", StringComparison.Ordinal)).Sha256;
         GameHash = expectedRuntimeSha?.ToLowerInvariant() ?? BuildReferenceHash;
-        Scope = shared ? "shared-profile-smoke" : "isolated";
+        Scope = shared ? (scenario == "smoke" ? "shared-profile-smoke" : "shared-profile-storage-bin") : "isolated";
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -114,7 +114,7 @@ internal sealed class SmokeWorkspace
         companionInventory = companion;
         CheckPath(ProductDirectory);
         CheckPath(CompanionDirectory);
-        if (Directory.Exists(ProductDirectory) || Scope == "shared-profile-smoke")
+        if (Directory.Exists(ProductDirectory) || Scope != "isolated")
             await VerifyProductAsync(token);
         if (Directory.Exists(CompanionDirectory)) await VerifyTreeAsync(CompanionDirectory, companion, null, token);
 
@@ -155,7 +155,7 @@ internal sealed class SmokeWorkspace
 
     internal Task VerifyProductAsync(CancellationToken token)
     {
-        var marker = Scope == "shared-profile-smoke" || File.Exists(Path.Combine(ProductDirectory, ModInstaller.OwnershipMarkerFileName))
+        var marker = Scope != "isolated" || File.Exists(Path.Combine(ProductDirectory, ModInstaller.OwnershipMarkerFileName))
             ? new OwnershipMarker(1, ProductId, "DeliveryTemperatureLimit", inputs.Candidate.ContentDigest) : null;
         return VerifyTreeAsync(ProductDirectory, inputs.Candidate.RuntimeFiles, marker, token);
     }

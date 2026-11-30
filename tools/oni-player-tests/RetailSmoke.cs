@@ -30,6 +30,8 @@ namespace OniPlayerTests
         private readonly SmokeSamplingStart samplingStart = new SmokeSamplingStart();
         private FixtureLoadControls? loadControls;
         private Game? sampledGame;
+        private JObject? binFixture;
+        private bool sentBinFixture;
         private GameClock? sampledClock;
         private GameScheduler? sampledScheduler;
         private float nextSamplingCheck;
@@ -84,7 +86,7 @@ namespace OniPlayerTests
             if (phase == Phase.Identify)
             {
                 if (kind != "identify" || id != permit.Attempt || challenge != permit.Nonce ||
-                    (string?)message["profileScope"] != permit.Scope)
+                    (string?)message["profileScope"] != permit.Scope || ((string?)message["scenario"] ?? "smoke") != permit.Scenario)
                     throw new InvalidDataException("Invalid QA identity request.");
                 attempt = id;
                 nonce = challenge;
@@ -108,6 +110,15 @@ namespace OniPlayerTests
                 fixturePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "MaksymShostak", "OniPlayerTests", "attempts", attempt, "colony.sav");
                 phase = Phase.Menu;
+            }
+            else if (kind == "inspect-bin-fixture" && phase == Phase.Quit && permit.Scenario == "storage-bin-fixture" &&
+                !sentBinFixture && binFixture != null)
+            {
+                VerifySampleSource();
+                var reply = Envelope("bin-fixture");
+                reply["facts"] = binFixture;
+                sentBinFixture = true;
+                pending = channel.ExchangeAsync(reply);
             }
             else if (kind == "quit" && phase == Phase.Quit)
             {
@@ -180,6 +191,12 @@ namespace OniPlayerTests
             else VerifyActiveFixture();
             loadControls!.AcknowledgeCompanionNotice();
             bool started = game.GameStarted();
+            if (started && binFixture == null && permit.Scenario == "storage-bin-fixture")
+            {
+                var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
+                var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
+                binFixture = StorageBinFixture.Capture(assembly, ClusterManager.Instance.activeWorldId);
+            }
             bool paused = speed.IsPaused;
             string? modal = started && paused ? FixtureLoadControls.ActiveModal() : null;
             var decision = samplingStart.Evaluate(started, paused, modal != null, loadControls.OwnsLoadPause(speed));

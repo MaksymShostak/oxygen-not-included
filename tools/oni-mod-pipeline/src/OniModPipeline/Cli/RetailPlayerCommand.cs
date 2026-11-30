@@ -39,7 +39,8 @@ internal static class RetailPlayerCommand
             }
         });
         command.Subcommands.Add(inspect);
-        command.Subcommands.Add(CreateSmokeCommand());
+        command.Subcommands.Add(CreatePlayerCommand("smoke"));
+        command.Subcommands.Add(CreatePlayerCommand(StorageBinFixtureEvidence.Scenario));
         command.Subcommands.Add(CreateInspectResultCommand());
         return command;
     }
@@ -51,14 +52,15 @@ internal static class RetailPlayerCommand
         var candidate = new Option<string>("--candidate-digest") { Required = true };
         var fixture = new Option<string>("--fixture-sha256") { Required = true };
         var launch = new Option<string>("--launch-mode") { Required = true };
-        var scope = new Option<string>("--profile-scope") { Required = true, Description = "isolated or shared-profile-smoke." };
-        foreach (Option option in new Option[] { file, candidate, fixture, launch, scope }) inspect.Options.Add(option);
+        var scope = new Option<string>("--profile-scope") { Required = true, Description = "Expected isolated or case-specific shared profile scope." };
+        var scenario = new Option<string>("--scenario") { DefaultValueFactory = _ => "smoke", Description = "Expected retail scenario." };
+        foreach (Option option in new Option[] { file, candidate, fixture, launch, scope, scenario }) inspect.Options.Add(option);
         inspect.SetAction(result =>
         {
             try
             {
                 var record = SmokeResultReader.Read(result.GetValue(file)!, result.GetValue(candidate)!,
-                    result.GetValue(fixture)!, result.GetValue(launch)!, result.GetValue(scope)!);
+                    result.GetValue(fixture)!, result.GetValue(launch)!, result.GetValue(scope)!, result.GetValue(scenario)!);
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(record));
                 return SmokeEvidence.Text(record, "status") == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
             }
@@ -71,16 +73,19 @@ internal static class RetailPlayerCommand
         return inspect;
     }
 
-    private static Command CreateSmokeCommand()
+    private static Command CreatePlayerCommand(string scenario)
     {
-        var smoke = new Command("smoke", "Load one QA copy in the windowed retail player and observe advancing simulation.");
+        bool inventory = scenario == StorageBinFixtureEvidence.Scenario;
+        var smoke = inventory ? new Command("inspect-bin-fixture", "Inspect the native bins, loose ceramic and Duplicants in a named QA colony.")
+            : new Command("smoke", "Load one QA copy in the windowed retail player and observe advancing simulation.");
         var inputs = new InputOptions(smoke);
         var game = new Option<string>("--game-directory") { Required = true, Description = "Licensed Windows ONI installation." };
         var runtimeSha = new Option<string?>("--runtime-assembly-sha256") { Description = "Independent Assembly-CSharp.dll SHA-256 for a separate compatibility trial. Defaults to the candidate build reference." };
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
-        var shared = new Option<bool>("--shared-profile-smoke") { Description = "Use the current player's profile for the windowed smoke only." };
+        var shared = new Option<bool>(inventory ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
+            { Description = "Opt in to this specific case on the current player's profile." };
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
         var timeout = new Option<int>("--timeout-seconds") { Required = true, Description = "Wall-clock watchdog for this trial." };
@@ -99,7 +104,7 @@ internal static class RetailPlayerCommand
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,
-                    result.InvocationConfiguration.Error, token).ConfigureAwait(false);
+                    result.InvocationConfiguration.Error, token, scenario).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsInputError(ex) || ex is InvalidOperationException or KeyNotFoundException)
             {
