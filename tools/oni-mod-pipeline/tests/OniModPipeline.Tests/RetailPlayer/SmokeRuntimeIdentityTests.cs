@@ -52,6 +52,14 @@ public sealed class SmokeRuntimeIdentityTests
             }
         });
         if (trial == "match") expected.Verify(identity, 22);
+        else if (trial == "fullscreen")
+        {
+            string message = "";
+            try { expected.Verify(identity, 22); }
+            catch (InvalidDataException ex) { message = ex.Message; }
+            await Assert.That(message).Contains("Options > Graphics");
+            await Assert.That(message).Contains("Fullscreen");
+        }
         else await Assert.That(() => expected.Verify(identity, 22)).Throws<InvalidDataException>();
     }
 }

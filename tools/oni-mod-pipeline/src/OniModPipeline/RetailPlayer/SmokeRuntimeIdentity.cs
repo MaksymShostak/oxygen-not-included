@@ -12,13 +12,14 @@ internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, st
     internal void Verify(JsonElement frame, int pid)
     {
         if (frame.GetProperty("processId").GetInt32() != pid || frame.GetProperty("batch").GetBoolean() ||
-            SmokeEvidence.Text(frame, "displayMode") != "Windowed" ||
             frame.GetProperty("gameBuild").GetInt32() < 764025 || SmokeEvidence.Text(frame, "gameSha256") != GameHash ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "kleiRoot"), KleiRoot) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "modsRoot"), Path.Combine(KleiRoot, "mods")) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "persistentData"), PersistentData) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "logPath"), LogPath))
             throw new InvalidDataException("The observed player, game build, profile roots or log destination differ from the request.");
+        if (SmokeEvidence.Text(frame, "displayMode") != "Windowed")
+            throw new InvalidDataException("ONI did not report Windowed display mode. Open Options > Graphics, clear Fullscreen and select Apply before retrying.");
         VerifyLoadout(frame, Isolated);
         var modules = frame.GetProperty("modules").EnumerateArray().ToArray();
         if (modules.Length != 2 ||
