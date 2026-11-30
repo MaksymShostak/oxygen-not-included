@@ -21,6 +21,7 @@ internal static class RetailSmokeRunner
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var workspace = new SmokeWorkspace(inputs, game, companion, results, attempt, shared, provision);
+        RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
         using var pipe = new SmokePipe("OniPlayerTests.v1." + self.SessionId);
         string profileRoot = Path.GetDirectoryName(Path.GetDirectoryName(workspace.PrivateDirectory))!;
@@ -55,6 +56,8 @@ internal static class RetailSmokeRunner
         SmokeWorkspace.CheckPath(logPath);
         try
         {
+            // Provisioning may take time. Check the same native startup choices again immediately before launch.
+            RetailStartup.Verify(game, workspace.KleiRoot);
             if (launch == "unattended")
             {
                 var start = new ProcessStartInfo(workspace.PlayerExecutable)

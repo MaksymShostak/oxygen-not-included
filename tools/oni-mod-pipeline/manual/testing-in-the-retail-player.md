@@ -37,6 +37,8 @@ In a shared profile it verifies the existing managed product installation.
 For first-time discovery, place the three companion files under a new `mods/Local/OniPlayerTests` directory, then enable the companion and exact Local product through ONI's Mods screen.
 Disable any competing Delivery Temperature Limit implementation and leave Fast Track disabled for the standalone test.
 Close ONI before arming the runner.
+The runner checks ONI's preferences and game settings for automatic resume, scripted save loading and automatic world generation before launch.
+Resolve a pending startup operation in ONI before retrying.
 The QA companion stays idle when there is no local runner waiting at startup.
 
 ## Run the smoke
