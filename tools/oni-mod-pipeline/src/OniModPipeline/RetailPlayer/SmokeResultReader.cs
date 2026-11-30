@@ -66,7 +66,10 @@ internal static class SmokeResultReader
                 JsonElement? plan = trial ? record.GetProperty("binPlan") : null;
                 baseline.MatchInputs(runtime ?? "", SmokeEvidence.Text(record, "expectedProductSha256") ?? "", SmokeEvidence.Text(record, "expectedCompanionSha256") ?? "", plan);
                 baseline.MatchPlayer(record);
-                if (status == "passed" && (SmokeEvidence.Text(record.GetProperty("sessionLog"), "status") != "passed" ||
+                if (!baseline.IsDifferentProcess(record.GetProperty("processId").GetInt32(), record.GetProperty("processStartedUtc").GetDateTimeOffset()))
+                    throw new InvalidDataException("The batch and windowed evidence identify the same game process.");
+                if (status == "passed" && (!BatchQualification.CompleteLog(record.GetProperty("sessionLog"), scenario) ||
+                    SmokeEvidence.Text(record.GetProperty("sessionLog"), "sha256") == baseline.LogSha256 ||
                     record.GetProperty("gameExitCode").GetInt32() != 0 || !record.GetProperty("workingCopyVerified").GetBoolean() || !record.GetProperty("observersDetached").GetBoolean()))
                     throw new InvalidDataException("A batch pass requires its own complete log, unchanged input and clean shutdown.");
             }
@@ -157,7 +160,9 @@ internal static class SmokeResultReader
                 (selection == "candidate-reference" && reference != runtime) ||
                 provider != (launch == "unattended" ? "steam" : "operator") ||
                 !BatchQualification.MatchesGraphics(playerMode, record.TryGetProperty("observedBatch", out var observedBatch) && observedBatch.ValueKind == JsonValueKind.True,
-                    SmokeEvidence.Text(record, "graphicsDevice"), SmokeEvidence.Text(record, "observedDisplayMode")) ||
+                    SmokeEvidence.Text(record, "graphicsDevice"), SmokeEvidence.Text(record, "observedDisplayMode"),
+                    record.TryGetProperty("batchSwitch", out var batchFlag) && batchFlag.ValueKind == JsonValueKind.True,
+                    record.TryGetProperty("noGraphicsSwitch", out var graphicsFlag) && graphicsFlag.ValueKind == JsonValueKind.True) ||
                 record.GetProperty("processStartedUtc").GetDateTimeOffset() < record.GetProperty("armedUtc").GetDateTimeOffset() ||
                 record.GetProperty("watchdogSeconds").GetInt32() <= 0 || record.GetProperty("elapsedSeconds").GetDouble() < 0)
                 throw new InvalidDataException("The recorded pass does not identify a consistent candidate, runtime, process and launch mode.");

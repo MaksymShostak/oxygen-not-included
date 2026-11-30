@@ -14,7 +14,18 @@ public sealed class BatchQualificationTests
     [Arguments("batch-nographics", true, "Direct3D11", false)]
     [Arguments("windowed", true, "Null", false)]
     public async Task NativeGraphics_MustAgreeWithSelectedMode(string mode, bool batch, string device, bool expected) =>
-        await Assert.That(BatchQualification.MatchesGraphics(mode, batch, device, "Windowed")).IsEqualTo(expected);
+        await Assert.That(BatchQualification.MatchesGraphics(mode, batch, device, "Windowed", mode != "windowed", mode == "batch-nographics")).IsEqualTo(expected);
+
+    [Test]
+    public async Task SwitchesAndLog_CannotBeInferredFromAClaimedPass()
+    {
+        await Assert.That(BatchQualification.MatchesGraphics("batch", true, "Null", "Windowed", true, true)).IsFalse();
+        await Assert.That(BatchQualification.MatchesGraphics("batch-nographics", true, "Null", "Windowed", true, false)).IsFalse();
+        await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(new { status = "passed" }), "smoke")).IsFalse();
+        var log = new SessionLogReview.Evidence("passed", "test", new string('a',64), 1000, 20, 2, 4, 6, 9, 8, 9, 16, false, 0, []);
+        await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire), "smoke")).IsTrue();
+        await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(log with { QuitLine = 5 }, StorageBinDelivery.Wire), "smoke")).IsFalse();
+    }
 
     [Test]
     [Arguments(true, "unattended", "smoke")]
@@ -27,7 +38,9 @@ public sealed class BatchQualificationTests
     public async Task BeforeLoading_RequiresMatchingNativeLoadoutAndMarkedFixture()
     {
         JsonElement plan = JsonSerializer.SerializeToElement(new { cell = 12 });
-        var baseline = new BatchQualification("control", "bytes", "log", 764961, "runtime", "product", "qa", ["test", "product"], ["base", "dlc"], plan);
+        var baseline = new BatchQualification("control", "bytes", "log", 764961, "runtime", "product", "qa", ["test", "product"], ["base", "dlc"], plan, 14, DateTimeOffset.UnixEpoch);
+        await Assert.That(baseline.IsDifferentProcess(14, DateTimeOffset.UnixEpoch)).IsFalse();
+        await Assert.That(baseline.IsDifferentProcess(14, DateTimeOffset.UnixEpoch.AddDays(1))).IsTrue();
         baseline.MatchInputs("runtime", "product", "qa", plan);
         baseline.MatchPlayer(JsonSerializer.SerializeToElement(new { gameBuild = 764961, activeMods = new[] { "test", "product" }, activeDlc = new[] { "dlc", "base" } }));
         await Assert.That(() => baseline.MatchInputs("runtime", "product", "other", plan)).Throws<InvalidDataException>();

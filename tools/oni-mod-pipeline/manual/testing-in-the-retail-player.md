@@ -191,6 +191,7 @@ A physical deposit with unknown pile origin can count toward the native recipe m
 
 ### Compare batch mode with the windowed player
 
+Enable the candidate and QA companion as the only two mods for this standalone comparison.
 On the disposable account, first obtain a passing windowed `smoke` or `storage-bin` result with a complete session log.
 Repeat that command with the same candidate, game, companion, fixture and role selection, adding `--windowed-baseline <result.json>`.
 The runner launches Steam with `-batchmode` and verifies the native batch flag, build, DLC and ordered loadout before it opens the private fixture.

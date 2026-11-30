@@ -495,6 +495,9 @@ namespace OniPlayerTests
             reply["persistentData"] = Application.persistentDataPath;
             reply["logPath"] = Application.consoleLogPath;
             reply["batch"] = Application.isBatchMode;
+            var args = Environment.GetCommandLineArgs();
+            reply["batchSwitch"] = args.Contains("-batchmode", StringComparer.OrdinalIgnoreCase);
+            reply["noGraphicsSwitch"] = args.Contains("-nographics", StringComparer.OrdinalIgnoreCase);
             if (permit.PlayerMode != "windowed") reply["graphicsDevice"] = SystemInfo.graphicsDeviceType.ToString();
             reply["displayMode"] = Screen.fullScreenMode.ToString();
             reply["activeDlc"] = JArray.FromObject(DlcManager.GetActiveDLCIds());

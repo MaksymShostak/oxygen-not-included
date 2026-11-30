@@ -118,6 +118,8 @@ internal static class RetailSmokeRunner
                 workspace.CompanionDirectory, workspace.CompanionHash, playerMode);
             expected.Verify(identity.Value, peer.Id);
             control?.MatchPlayer(identity.Value);
+            if (control != null && !control.IsDifferentProcess(peer.Id, peerStartedUtc.Value))
+                throw new InvalidDataException("The selected batch player is the windowed control process.");
             fixtureAuthorized = true;
             phase = "fixture-load-and-ticks";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "load-fixture", attemptId = attempt, nonce,
@@ -243,8 +245,8 @@ internal static class RetailSmokeRunner
                 verdict = assessment.Combined;
             }
             var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, token);
-            observedLogMarkers = log.HasTickPair && (control == null || log.Status == "passed");
             logReview = JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire);
+            observedLogMarkers = log.HasTickPair && (control == null || (BatchQualification.CompleteLog(logReview.Value, scenario) && control.LogSha256 != log.Sha256));
             verdict = StorageBinDelivery.Reconcile(verdict, exitCode.Value, workingCopyVerified.Value, observedLogMarkers, observersDetached.Value);
             phase = "complete";
         }
@@ -294,6 +296,7 @@ internal static class RetailSmokeRunner
                 gameBuild = Field(identity, "gameBuild"), activeDlc = Field(identity, "activeDlc"),
                 activeMods = Field(identity, "activeMods"), steamCloudEnabled = Field(identity, "steamCloudEnabled"),
                 observedDisplayMode = Field(identity, "displayMode"), observedBatch = Field(identity, "batch"), graphicsDevice = Field(identity, "graphicsDevice"),
+                batchSwitch = Field(identity, "batchSwitch"), noGraphicsSwitch = Field(identity, "noGraphicsSwitch"),
                 firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
                 terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
