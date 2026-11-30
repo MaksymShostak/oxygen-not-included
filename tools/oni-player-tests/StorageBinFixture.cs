@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace OniPlayerTests
 {
-    /// <summary>Read native fixture roles once, before the QA load pause is released.</summary>
+    /// <summary>Read native roles at explicit fixture boundaries without enumerating the world every frame.</summary>
     internal static class StorageBinFixture
     {
         internal static JObject Capture(Assembly product, int world)
@@ -17,12 +17,23 @@ namespace OniPlayerTests
             var ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
             var examples = new JArray();
             JObject? selected = null;
-            int bins = 0, eligible = 0;
+            var otherStorage = new JArray();
+            int bins = 0, eligible = 0, allWorldBins = 0, allWorldBuildings = 0;
             foreach (var building in Components.BuildingCompletes.Items)
             {
-                if (building == null || !building.gameObject.activeInHierarchy || !InWorld(building.gameObject, world, out int cell)) continue;
+                if (building == null || !building.gameObject.activeInHierarchy || building.Def == null) continue;
+                allWorldBuildings++;
                 var key = building.GetComponent<KPrefabID>();
-                if (key == null || key.PrefabTag.Name != StorageLockerConfig.ID) continue;
+                string definition = building.Def.PrefabID;
+                bool standard = definition == StorageLockerConfig.ID;
+                if (standard) allWorldBins++;
+                if (key == null || !InWorld(building.gameObject, world, out int cell)) continue;
+                if (!standard)
+                {
+                    if (otherStorage.Count < 8 && building.GetComponent<StorageLocker>() != null)
+                        otherStorage.Add(new JObject { ["definition"] = definition, ["cell"] = cell, ["id"] = key.InstanceID });
+                    continue;
+                }
                 bins++;
                 var storage = building.GetComponent<Storage>();
                 var locker = building.GetComponent<StorageLocker>();
@@ -32,6 +43,7 @@ namespace OniPlayerTests
                 float free = storage == null || locker == null ? 0 : Mathf.Max(0,
                     Mathf.Min(storage.RemainingCapacity(), locker.UserMaxCapacity - storage.MassStored()));
                 var facts = new JObject { ["id"] = key.InstanceID, ["cell"] = cell, ["world"] = world,
+                    ["definition"] = definition, ["prefabTag"] = key.PrefabTag.Name,
                     ["acceptsCeramic"] = accepts, ["hasLimit"] = limit != null, ["freeKg"] = free,
                     ["sweepOnly"] = storage != null && storage.GetOnlyFetchMarkedItems(),
                     ["ceramicKg"] = storage == null ? 0 : storage.GetMassAvailable(SimHashes.Ceramic),
@@ -41,9 +53,13 @@ namespace OniPlayerTests
                 if (accepts && limit != null && free > 0 && key.InstanceID >= 0) { selected = facts; eligible++; }
             }
 
-            int workers = 0;
+            int workers = 0, allWorkers = 0;
             foreach (var minion in Components.LiveMinionIdentities.Items)
-                if (minion != null && minion.gameObject.activeInHierarchy && InWorld(minion.gameObject, world, out _)) workers++;
+            {
+                if (minion == null || !minion.gameObject.activeInHierarchy) continue;
+                allWorkers++;
+                if (InWorld(minion.gameObject, world, out _)) workers++;
+            }
 
             int sources = 0;
             double totalKg = 0;
@@ -65,6 +81,8 @@ namespace OniPlayerTests
                 { hot = item; hotK = kelvin; }
             }
             return new JObject { ["world"] = world, ["time"] = GameClock.Instance.GetTimeAsDouble(), ["liveDuplicants"] = workers,
+                ["allWorldLiveDuplicants"] = allWorkers, ["allWorldStandardBins"] = allWorldBins,
+                ["allWorldCompletedBuildings"] = allWorldBuildings, ["otherStorageExamples"] = otherStorage,
                 ["bins"] = bins, ["eligibleBins"] = eligible, ["binExamples"] = examples,
                 ["eligibleBin"] = eligible == 1 ? (JToken?)selected : JValue.CreateNull(),
                 ["looseCeramicStacks"] = sources, ["looseCeramicKg"] = totalKg,

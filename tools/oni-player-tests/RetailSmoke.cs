@@ -116,7 +116,8 @@ namespace OniPlayerTests
             {
                 VerifySampleSource();
                 var reply = Envelope("bin-fixture");
-                reply["facts"] = binFixture;
+                reply["beforePlay"] = binFixture;
+                reply["facts"] = ReadBinFixture();
                 sentBinFixture = true;
                 pending = channel.ExchangeAsync(reply);
             }
@@ -192,11 +193,7 @@ namespace OniPlayerTests
             loadControls!.AcknowledgeCompanionNotice();
             bool started = game.GameStarted();
             if (started && binFixture == null && permit.Scenario == "storage-bin-fixture")
-            {
-                var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
-                var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
-                binFixture = StorageBinFixture.Capture(assembly, ClusterManager.Instance.activeWorldId);
-            }
+                binFixture = ReadBinFixture();
             bool paused = speed.IsPaused;
             string? modal = started && paused ? FixtureLoadControls.ActiveModal() : null;
             var decision = samplingStart.Evaluate(started, paused, modal != null, loadControls.OwnsLoadPause(speed));
@@ -225,6 +222,13 @@ namespace OniPlayerTests
             phase = Phase.Sampling;
             nextPendingReport = Time.realtimeSinceStartup + 5;
             scheduler.ScheduleNextGameTick("QA smoke first observation", FirstTick);
+        }
+
+        private JObject ReadBinFixture()
+        {
+            var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
+            var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
+            return StorageBinFixture.Capture(assembly, ClusterManager.Instance.activeWorldId);
         }
 
         private void VerifySampleSource()
