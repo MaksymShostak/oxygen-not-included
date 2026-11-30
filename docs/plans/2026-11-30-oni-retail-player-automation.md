@@ -301,6 +301,9 @@ The second deposit was traced to its Duplicant and errand.
 The first errand had already started when the observers attached.
 The native 1,000 kg capacity was full when the limit was cleared.
 Attempt `2bdada0183944960b9540803d4cd737d` therefore records an inconclusive reversal.
+
+For the rerun the maintainer authorized reducing only the measured 1,000 kg cold ceramic pile at cell 137487 to 200 kg in a fresh private Blueprints copy.
+Verify the mass before and after preparation and the available capacity at the same tile before opening the bounded range.
 Subsequent trials hold both sources out during material selection until the errand observers are attached and record the effective material at each qualifying refusal and deposit.
 [Prefab eligibility](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/TemperatureLimitedDeliveryTargetPrefabConfigurator.cs) · [Release acceptance profile](../../mods/delivery-temperature-limit-supercooled/oni-mod-pipeline.toml)
 

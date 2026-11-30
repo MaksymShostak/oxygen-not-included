@@ -151,6 +151,9 @@ oni-mod-pipeline test-in-game storage-tile --candidate $candidate --candidate-di
 ```
 
 For an existing tile, choose its measured cell and omit `--place-if-missing`.
+When the cold pile would fill the tile, `--cold-control-kg 200` reduces that measured loose ceramic pile to 200 kg in the private working colony before ONI can assign the measured deliveries.
+The runner records the original and prepared masses, source identity and available tile capacity.
+Omit the option for a fixture that already has room for both controls.
 The companion invokes the material selector used by ONI's tile side screen.
 It waits for the ordinary filter to accept Ceramic and the pending switch to finish before measuring errands.
 The same tile must receive the cold source, refuse the otherwise eligible hot source and then receive that hot source with the upper limit cleared.

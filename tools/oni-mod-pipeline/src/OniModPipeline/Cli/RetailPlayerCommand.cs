@@ -103,7 +103,12 @@ internal static class RetailPlayerCommand
         var basis = new Option<string>("--inventory-result") { Required = true, Description = "Previously verified inventory for this fixture and game." };
         var cell = new Option<int>(tile ? "--tile-cell" : "--bin-cell") { Required = true };
         var placeTile = new Option<bool>("--place-if-missing") { Description = "Permit placing one tile at the measured free cell if the source inventory observed no tiles." };
-        if (tile) smoke.Options.Add(placeTile);
+        var coldControlKg = new Option<float?>("--cold-control-kg") { Description = "Reduce only the measured cold ceramic pile to this mass in the working copy before the tile trial." };
+        if (tile)
+        {
+            smoke.Options.Add(placeTile);
+            smoke.Options.Add(coldControlKg);
+        }
         var low = new Option<int>("--minimum-kelvin") { Required = true };
         var high = new Option<int>("--below-kelvin") { Required = true };
         var seconds = new Option<int>("--phase-seconds") { Required = true, Description = "Maximum simulation seconds per trial phase." };
@@ -125,7 +130,7 @@ internal static class RetailPlayerCommand
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
                 var selection = trial ? new StorageBinSelection(result.GetValue(basis)!, result.GetValue(cell), result.GetValue(low),
                     result.GetValue(high), result.GetValue(seconds), result.GetValue(ceramic), fallback, fallback && result.GetValue(intermediate),
-                    tile, tile && result.GetValue(placeTile)) : null;
+                    tile, tile && result.GetValue(placeTile), tile ? result.GetValue(coldControlKg) : null) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

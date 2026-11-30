@@ -58,7 +58,7 @@ try {
     if ($null -eq $foreign) { throw 'The owner-session control requires a readable live process in another Windows session.' }
     foreach ($trial in 'matched', 'wrong-session', 'wrong-start', 'wrong-owner-session', 'bin-inventory', 'bin-with-smoke-approval',
         'two-bin', 'two-bin-with-one-bin-approval', 'extra-placement-in-one-bin', 'ordinary-tile', 'tile-with-bin-approval',
-        'tile-flag-in-bin', 'tile-with-extra-bin') {
+        'tile-flag-in-bin', 'tile-with-extra-bin', 'reduced-cold-tile', 'reduced-cold-in-bin', 'growing-cold-control') {
         $record = @{
             schemaVersion = 1; state = 'armed'; attemptId = [Guid]::NewGuid().ToString('N'); nonce = ('a' * 64)
             hostProcessId = $process.Id; sessionId = $session; profileScope = 'shared-profile-smoke'
@@ -79,13 +79,20 @@ try {
             $record.profileScope = if ($trial -eq 'two-bin') { 'shared-profile-storage-bin-fallback' } else { 'shared-profile-storage-bin' }
             $record.storageBinPlan = @{ addFallback = $true; cell = 137495 }
         }
+        if ($trial -in 'reduced-cold-tile', 'reduced-cold-in-bin', 'growing-cold-control') {
+            $isTile = $trial -ne 'reduced-cold-in-bin'
+            $record.scenario = if ($isTile) { 'storage-tile-temperature-filter' } else { 'storage-bin-temperature-filter' }
+            $record.profileScope = if ($isTile) { 'shared-profile-storage-tile' } else { 'shared-profile-storage-bin' }
+            $afterKg = if ($trial -eq 'growing-cold-control') { 1200 } else { 200 }
+            $record.storageBinPlan = @{ isStorageTile = $isTile; tileEvidenceVersion = 2; coldControl = @{ beforeKg = 1000; afterKg = $afterKg } }
+        }
         if ($trial -eq 'wrong-owner-session') {
             $record.hostProcessId = $foreign.ProcessId
             $record.hostStartedMs = [DateTimeOffset]::new($foreign.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()
         }
         [IO.File]::WriteAllText([IO.Path]::Combine($folder.FullName, 'active-attempt.json'), ($record | ConvertTo-Json -Compress))
         $permit = $read.Invoke($null, [object[]]@($root))
-        if (($null -ne $permit) -ne ($trial -in 'matched', 'bin-inventory', 'two-bin', 'ordinary-tile')) { throw "Unexpected permit decision for $trial." }
+        if (($null -ne $permit) -ne ($trial -in 'matched', 'bin-inventory', 'two-bin', 'ordinary-tile', 'reduced-cold-tile')) { throw "Unexpected permit decision for $trial." }
         if ($trial -eq 'wrong-owner-session') {
             $query = 'ProcessId=' + $foreign.ProcessId
             $stillLive = Get-CimInstance Win32_Process -Filter $query -Property ProcessId,SessionId,CreationDate

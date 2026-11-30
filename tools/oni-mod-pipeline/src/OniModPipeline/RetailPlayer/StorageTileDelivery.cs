@@ -2,6 +2,9 @@ using System.Text.Json;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
+/// <summary>Source mass from the earlier fixture inventory and the requested smaller cold control.</summary>
+internal sealed record ColdControlMass(float BeforeKg, float AfterKg);
+
 /// <summary>Bind the ordinary tile and its settled single-material filter independently of the temperature rule.</summary>
 internal static class StorageTileDelivery
 {
@@ -37,12 +40,25 @@ internal static class StorageTileDelivery
                 (plan.EnableCeramic && setup.GetProperty("initiallyPendingCeramic").GetBoolean())) &&
             (plan.TileEvidenceVersion == 0 || (setup.GetProperty("setupLowK").GetInt32() == 1 && setup.GetProperty("setupHighK").GetInt32() == 1)) &&
             double.IsFinite(settled) && settled >= earliest && settled <= phase.GetProperty("startTime").GetDouble() &&
+            MatchesColdControl(plan, setup, settled, phase.GetProperty("startTime").GetDouble()) &&
             SmokeEvidence.Text(tile, "definition") == "StorageTile" && tile.GetProperty("world").GetInt32() == plan.World &&
             tile.GetProperty("cell").GetInt32() == plan.Cell && tile.GetProperty("hasLimit").GetBoolean() && Effective(tile, plan.TileEvidenceVersion >= 2);
     }
 
     internal static bool ValidEventMaterial(StorageBinPlan plan, JsonElement observed) => plan.TileEvidenceVersion == 0 ||
         (observed.TryGetProperty("tileMaterial", out var material) && material.ValueKind == JsonValueKind.Object && Effective(material, exactTags: true));
+
+    private static bool MatchesColdControl(StorageBinPlan plan, JsonElement setup, double settled, double start)
+    {
+        bool recorded = setup.TryGetProperty("coldControl", out var sample) && sample.ValueKind != JsonValueKind.Null;
+        if (plan.ColdControl == null) return !recorded;
+        if (!recorded || sample.ValueKind != JsonValueKind.Object) return false;
+        double time = sample.GetProperty("time").GetDouble(), free = sample.GetProperty("tileFreeKg").GetDouble();
+        return sample.GetProperty("source").GetInt32() == plan.ColdId && sample.GetProperty("cell").GetInt32() == plan.ColdCell &&
+            sample.GetProperty("world").GetInt32() == plan.World && StorageBinDelivery.Allows(plan, sample.GetProperty("kelvin").GetDouble()) &&
+            sample.GetProperty("beforeKg").GetSingle() == plan.ColdControl.BeforeKg && sample.GetProperty("afterKg").GetSingle() == plan.ColdControl.AfterKg &&
+            double.IsFinite(free) && free > plan.ColdControl.AfterKg && double.IsFinite(time) && time >= settled && time <= start;
+    }
 
     private static bool Effective(JsonElement tile, bool exactTags) => SmokeEvidence.Text(tile, "targetTag") == "Ceramic" &&
         !tile.GetProperty("pending").GetBoolean() && tile.GetProperty("acceptsCeramic").GetBoolean() &&

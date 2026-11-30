@@ -21,23 +21,40 @@ public sealed class StorageTileDeliveryTests
     [Arguments("extra-tag", "failed")]
     [Arguments("pending-at-deposit", "inconclusive")]
     [Arguments("pending-at-refusal", "inconclusive")]
+    [Arguments("unrequested-resize", "failed")]
+    [Arguments("resize-valid", "passed")]
+    [Arguments("resize-missing", "failed")]
+    [Arguments("resize-wrong-source", "failed")]
+    [Arguments("resize-wrong-starting-mass", "failed")]
+    [Arguments("resize-wrong-final-mass", "failed")]
+    [Arguments("resize-no-headroom", "failed")]
+    [Arguments("resize-after-start", "failed")]
+    [Arguments("resize-oversized-deposit", "failed")]
     public async Task Evaluate_RequiresSettledCeramicAndRealDeliveriesOnTheSameTile(string trial, string expected)
     {
         bool created = trial is "new" or "invalid-site";
         var plan = new StorageBinPlan(0, created ? -1 : 40, 301, 11, 298, 12, 299, 250, 295, 90, true,
             IsStorageTile: true, PlaceTile: created, TileEvidenceVersion: 2);
+        bool resized = trial.StartsWith("resize-", StringComparison.Ordinal);
+        if (resized) plan = plan with { ColdControl = new ColdControlMass(1000, 200) };
         JsonElement Row(bool relaxed)
         {
             int id = relaxed && trial == "different-receiver" ? 41 : 40;
             int world = trial == "wrong-world" ? 1 : 0, cell = trial == "wrong-cell" ? 310 : 301;
+            var resize = (resized || trial == "unrequested-resize") && trial != "resize-missing" ? new {
+                source = trial == "resize-wrong-source" ? 12 : 11, world = 0, cell = 298,
+                beforeKg = trial == "resize-wrong-starting-mass" ? 900 : 1000, afterKg = trial == "resize-wrong-final-mass" ? 300 : 200,
+                tileFreeKg = trial == "resize-no-headroom" ? 200 : 1000, kelvin = 253.2, time = trial == "resize-after-start" ? 102 : 99 } : null;
             var setup = new { id, created, siteVerified = created && trial != "invalid-site", initiallyPendingCeramic = false,
-                initialEffective = !created, selectionRequested = created, setupLowK = 1, setupHighK = 1, settledTime = trial == "before-settlement" ? 105 : 99 };
+                initialEffective = !created, selectionRequested = created, setupLowK = 1, setupHighK = 1,
+                settledTime = trial == "before-settlement" ? 105 : 99, coldControl = resize };
             var tile = new { definition = trial == "wrong-prefab" ? "StorageLocker" : "StorageTile", id, cell, world, hasLimit = true,
                 pending = trial == "pending-switch", targetTag = "Ceramic", acceptsCeramic = true,
                 acceptedTags = trial == "extra-tag" ? new[] { "Ceramic", "SandStone" } : ["Ceramic"] };
             object Material(bool pending) => new { pending, targetTag = "Ceramic", acceptsCeramic = true, acceptedTags = new[] { "Ceramic" } };
+            int kg = !relaxed && trial == "resize-oversized-deposit" ? 800 : 200;
             var delivery = new { source = relaxed ? 12 : 11, item = 88, kelvin = relaxed || trial == "forbidden-deposit" ? 336 : 253,
-                kg = 200, beforeKg = 0, afterKg = 200, worker = 71, chore = 89, choreStart = relaxed ? 111 : 101,
+                kg, beforeKg = 0, afterKg = kg, worker = 71, chore = 89, choreStart = relaxed ? 111 : 101,
                 time = relaxed ? 115 : 106, nativeTakeStore = true, phase = relaxed ? "relaxed" : "bounded", binId = id, cell, world,
                 tileMaterial = Material(trial == "pending-at-deposit") };
             return JsonSerializer.SerializeToElement(new { ready = true, lost = false, phase = delivery.phase, binId = id, cell, world,

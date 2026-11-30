@@ -153,6 +153,12 @@ namespace OniPlayerTests
                         : new BinSweepTrace(receiverStore, store, trial.Root, intermediateId, product);
                     trial.sweeps.Install(trial.harmony, trial.hooks);
                 }
+                if (tile != null && plan["coldControl"] is JObject adjustment)
+                {
+                    if (!owns() || trial.Bound("LowLimit") != 1 || trial.Bound("HighLimit") != 1)
+                        throw new InvalidOperationException("The private tile no longer holds deliveries during pile preparation.");
+                    tile.ReduceColdControl(adjustment, cold, world);
+                }
                 trial.start = Now;
                 type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
                 type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });

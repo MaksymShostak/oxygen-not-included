@@ -5,7 +5,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Independent roles and whole-Kelvin thresholds fixed before starting a delivery trial.</summary>
 internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
     int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false, int FallbackSourceId = -1, int FallbackSourceCell = -1,
-    bool IsStorageTile = false, bool PlaceTile = false, int TileEvidenceVersion = 0)
+    bool IsStorageTile = false, bool PlaceTile = false, int TileEvidenceVersion = 0, ColdControlMass? ColdControl = null)
 {
     internal bool UsesIntermediate => FallbackSourceId >= 0;
 
@@ -13,6 +13,8 @@ internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId
     {
         if (World < 0 || (PlaceTile ? BinId != -1 || !IsStorageTile || !EnableCeramic : BinId < 0) || (IsStorageTile && AddFallback) ||
             (TileEvidenceVersion != 0 && (!IsStorageTile || TileEvidenceVersion != 2)) ||
+            (ColdControl is { } mass && (!IsStorageTile || TileEvidenceVersion != 2 || !float.IsFinite(mass.BeforeKg) ||
+                !(mass.AfterKg > 0 && mass.AfterKg < mass.BeforeKg))) ||
             Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
             LowK < 0 || HighK > 10000 || HighK <= LowK || PhaseSeconds <= 0 ||
             (UsesIntermediate ? !AddFallback || FallbackSourceCell < 0 || FallbackSourceId == ColdId || FallbackSourceId == HotId
@@ -22,7 +24,7 @@ internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId
 }
 
 internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic,
-    bool AddFallback = false, bool UseIntermediate = false, bool IsStorageTile = false, bool AllowTilePlacement = false)
+    bool AddFallback = false, bool UseIntermediate = false, bool IsStorageTile = false, bool AllowTilePlacement = false, float? ColdControlKg = null)
 {
     internal (StorageBinPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
     {
@@ -57,9 +59,10 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
             intermediateId = candidates[0].GetProperty("id").GetInt32();
             intermediateCell = candidates[0].GetProperty("cell").GetInt32();
         }
+        var mass = ColdControlKg is { } requestedKg ? new ColdControlMass(cold.GetProperty("kg").GetSingle(), requestedKg) : null;
         var plan = new StorageBinPlan(world, target, Cell, cold.GetProperty("id").GetInt32(),
             cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
-            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1, IsStorageTile ? 2 : 0);
+            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1, IsStorageTile ? 2 : 0, mass);
         plan.Validate();
         if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
             StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
@@ -177,6 +180,9 @@ internal static class StorageBinDelivery
             double choreStart = transfer.GetProperty("choreStart").GetDouble();
             int source = transfer.GetProperty("source").GetInt32();
             if (!IsPhysicalDeposit(plan, transfer, phase, start, end, earliestAssignment)) { lost = true; continue; }
+            if (source == plan.ColdId && plan.ColdControl is { } prepared &&
+                transfer.GetProperty("kg").GetDouble() > prepared.AfterKg + Math.Max(0.001, prepared.AfterKg * 0.0001))
+                return new("failed", "A deposit attributed to the prepared cold pile exceeded its measured mass.");
             string? assignedPhase = SmokeEvidence.Text(transfer, "assignmentPhase") ?? SmokeEvidence.Text(transfer, "phase");
             if (assignedPhase != phase || choreStart < start)
             {

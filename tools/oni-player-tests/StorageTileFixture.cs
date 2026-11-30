@@ -75,6 +75,29 @@ namespace OniPlayerTests
             return true;
         }
 
+        /// <summary>Reduce the verified loose source once while the tile's empty interval still holds all delivery jobs.</summary>
+        internal void ReduceColdControl(JObject adjustment, Pickupable source, int world)
+        {
+            var element = source.GetComponent<PrimaryElement>();
+            var tile = Building.gameObject.GetSMI<StorageTile.Instance>();
+            var storage = Building.GetComponent<Storage>();
+            float requested = (float)adjustment["afterKg"]!, before = element.Mass;
+            float free = Mathf.Min(storage.RemainingCapacity(), tile.UserMaxCapacity - tile.AmountStored);
+            if (Setup["coldControl"] != null || source.storage != null || element.ElementID != SimHashes.Ceramic ||
+                !StorageBinFixture.InWorld(source.gameObject, world, out int cell) || before != (float)adjustment["beforeKg"]! ||
+                !(requested > 0 && requested < before && requested < free))
+                throw new InvalidOperationException("The cold pile or tile capacity differs from the measured preparation.");
+            int id = source.KPrefabID.InstanceID;
+            float kelvin = element.Temperature;
+            // Fixture preparation only. ONI still creates every measured pickup and delivery.
+            element.Mass = requested;
+            if (element.Mass != requested || element.Temperature != kelvin || source.storage != null || source.KPrefabID.InstanceID != id ||
+                !StorageBinFixture.InWorld(source.gameObject, world, out int afterCell) || afterCell != cell)
+                throw new InvalidOperationException("The cold pile changed identity, temperature or position during preparation.");
+            Setup["coldControl"] = new JObject { ["source"] = id, ["world"] = world, ["cell"] = cell, ["beforeKg"] = before,
+                ["afterKg"] = element.Mass, ["kelvin"] = kelvin, ["tileFreeKg"] = free, ["time"] = GameClock.Instance.GetTimeAsDouble() };
+        }
+
         internal static JObject Observe(BuildingComplete building, Type limitType, Tag ceramic)
         {
             var tile = building.gameObject.GetSMI<StorageTile.Instance>();

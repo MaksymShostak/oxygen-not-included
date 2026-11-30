@@ -49,6 +49,15 @@ namespace OniPlayerTests
             if ((scenario == "storage-bin-temperature-filter" || scenario == fallback || scenario == tile) != (binPlan != null) ||
                 (scenario == fallback) != ((bool?)binPlan?["addFallback"] == true) ||
                 (scenario == tile) != ((bool?)binPlan?["isStorageTile"] == true) || (scenario != tile && (bool?)binPlan?["placeTile"] == true)) return null;
+            var resize = binPlan?["coldControl"];
+            if (resize != null && resize.Type != JTokenType.Null)
+            {
+                if (scenario != tile || (int?)binPlan?["tileEvidenceVersion"] != 2 || !(resize is JObject masses)) return null;
+                bool Numeric(JToken? value) => value?.Type == JTokenType.Integer || value?.Type == JTokenType.Float;
+                if (!Numeric(masses["beforeKg"]) || !Numeric(masses["afterKg"])) return null;
+                double before = (double)masses["beforeKg"]!, after = (double)masses["afterKg"]!;
+                if (!(after > 0 && after < before && before <= float.MaxValue)) return null;
+            }
             string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
                 "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
