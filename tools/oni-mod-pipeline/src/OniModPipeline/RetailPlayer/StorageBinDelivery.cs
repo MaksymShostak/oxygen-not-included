@@ -202,8 +202,9 @@ internal static class StorageBinDelivery
             if (completed <= start + plan.PhaseSeconds && source == (relaxed ? plan.HotId : plan.ColdId) &&
                 (relaxed ? !Allows(plan, k) : Allows(plan, k))) moved = true;
         }
+        // Version 2 recorded individual transfers only. New trials also reconcile the shared pile budget.
         // A legitimate removal and redelivery could repeat a split. The trial observes deposits only.
-        if (depositedColdKg > maximumColdKg)
+        if (plan.TileEvidenceVersion >= 3 && depositedColdKg > maximumColdKg)
             return new("inconclusive", "The total deposited from the prepared cold pile exceeds its measured mass and requires evidence of removal and redelivery.");
         if (lost) return new("inconclusive", "An observation was lost or a ceramic transfer could not be attributed to its errand and mass delta.");
         if (!moved) return new("inconclusive", relaxed ? "No completed Duplicant delivery of the formerly excluded hot source was observed."

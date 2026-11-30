@@ -36,6 +36,7 @@ public sealed class StorageTileDeliveryTests
     [Arguments("resize-reserved-before", "failed")]
     [Arguments("resize-reserved-after", "failed")]
     [Arguments("resize-legacy-version", "passed")]
+    [Arguments("resize-legacy-excess-splits", "passed")]
     [Arguments("resize-attempt-incomplete", "failed")]
     [Arguments("resize-setup-range-at-refusal", "inconclusive")]
     [Arguments("resize-wrong-range-at-deposit", "inconclusive")]
@@ -43,7 +44,7 @@ public sealed class StorageTileDeliveryTests
     {
         bool created = trial is "new" or "invalid-site";
         var plan = new StorageBinPlan(0, created ? -1 : 40, 301, 11, 298, 12, 299, 250, 295, 90, true,
-            IsStorageTile: true, PlaceTile: created, TileEvidenceVersion: trial == "resize-legacy-version" ? 2 : 3);
+            IsStorageTile: true, PlaceTile: created, TileEvidenceVersion: trial.StartsWith("resize-legacy", StringComparison.Ordinal) ? 2 : 3);
         bool resized = trial.StartsWith("resize-", StringComparison.Ordinal);
         if (resized) plan = plan with { ColdControl = new ColdControlMass(1000, 200) };
         JsonElement Row(bool relaxed)
@@ -71,7 +72,7 @@ public sealed class StorageTileDeliveryTests
                 time = relaxed ? 115 : 106, nativeTakeStore = true, phase = relaxed ? "relaxed" : "bounded", binId = id, cell, world,
                 tileMaterial = Material(trial == "pending-at-deposit", trial == "resize-wrong-range-at-deposit") };
             var transfers = relaxed && trial == "missing-hot-delivery" ? [] : new[] { delivery };
-            if (!relaxed && trial is "resize-exact-splits" or "resize-excess-splits")
+            if (!relaxed && trial is "resize-exact-splits" or "resize-excess-splits" or "resize-legacy-excess-splits")
             {
                 int splitKg = trial == "resize-exact-splits" ? 100 : 150;
                 transfers = [delivery with { kg = splitKg, afterKg = splitKg },
