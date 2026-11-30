@@ -18,6 +18,25 @@ Record this attempt as shared-profile smoke evidence.
 It can demonstrate loading the named fixture and advancing the simulation.
 Isolation, the rest of the gameplay suite and the release acceptance checks retain their original evidence requirements.
 
+### Implementation checkpoint on 30 November 2026
+
+Commit `5d928731` contains the SLICE-001 host and companion and the external smoke-result reader from SLICE-008.
+The signed build compiled all five C# projects against the pinned build 764025 references.
+All 559 pipeline tests passed, including rejection of stalled simulation, a different colony or runtime, conflicting Steam installations, and incomplete shutdown evidence.
+Static review covered the host, companion, file boundaries and evidence decisions.
+
+Steam updated the local retail player to build 764961.
+ONI discovered both Local mod IDs during startup.
+The direct discovery launch exited after Steam initialization timed out.
+The runner now launches this installation through its registered Steam client and records the selected runtime separately from the candidate's build reference.
+On 764961 the mod regression suite recorded 947 passes, 86 skips and one failure in the reference-version assertion.
+That assertion passed against the pinned 764025 reference set.
+
+The next live observation is loading a named disposable save and recording two advancing simulation ticks.
+SLICE-001 still needs this observation and the isolated-profile controls.
+Storage delivery, rocket and construction behavior, persistence, UI, reporting and headless qualification remain open.
+[Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
+
 ### Release reference
 
 The inspected ONI repository commit is `f3b5f5531930318f7311573f578cf4a571bdccfc`.
