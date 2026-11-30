@@ -32,9 +32,23 @@ The runner now launches this installation through its registered Steam client an
 On 764961 the mod regression suite recorded 947 passes, 86 skips and one failure in the reference-version assertion.
 That assertion passed against the pinned 764025 reference set.
 
-The next live observation is loading a named disposable save and recording two advancing simulation ticks.
-SLICE-001 still needs this observation and the isolated-profile controls.
-Storage delivery, rocket and construction behavior, persistence, UI, reporting and headless qualification remain open.
+The first shared-profile launches exposed two unsupported retail Mono identity APIs, a fullscreen preference and a save-time mod difference.
+The runner and separate QA companion now authenticate the Windows peer using its native session, PID, creation time and token user.
+The companion acknowledges only Klei's unmodified one-button notice for its own new Local entry and preserves other pause owners.
+
+On build 764961 the verified candidate and companion at `77edbfc` passed two unattended windowed runs of the Blueprints fixture.
+Fresh working copies with SHA-256 `ea9ab313f735b85a0f48825a7385a5cbf84d673d7c998c068b958d52e60f0059` advanced from 60.9998 to 62.1331 and 62.0665 simulation seconds in world 0.
+Both runs confirmed the active fixture during shutdown, exited normally and passed external readback.
+This qualifies the shared-profile smoke on that build.
+SLICE-001's isolated-profile controls and the release acceptance checks remain open.
+
+### Shared-profile Storage Bin amendment
+
+The maintainer authorized the Storage Bin delivery trial on this Windows account using fresh private copies of the same Blueprints save.
+The trial can adjust the fixture's building temperature limits or sweep designations.
+Keep the original save, the managed product and formal release evidence separate from the trial's working data and results.
+The scope of this amendment ends at the Storage Bin trial.
+Rocket, construction, save/reload, UI, support reporting and headless qualification retain their original requirements.
 [Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
 
 ### Release reference
