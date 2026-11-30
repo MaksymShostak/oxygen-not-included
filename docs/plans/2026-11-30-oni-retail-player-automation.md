@@ -60,7 +60,8 @@ Record the actual tile and world.
 The separate human release check explicitly covers a rocket-interior tile.
 The maintainer subsequently approved two shared-profile construction arms in separate fresh Blueprints copies, as specified under SLICE-004.
 The maintainer also authorized combined live editing, keyboard routing and subsequent Ceramic supply on the original standard bin in a fresh private Blueprints copy.
-Native saving, support reporting and headless qualification retain their original profile requirements.
+The maintainer authorized native saving on this account using private copies of `Proto 321.sav` and Blueprints and the verified one-button saved-mod advisory.
+Support reporting and headless qualification retain their original profile requirements unless separately approved.
 [Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
 
 ### Storage Bin results on retail build 764961
@@ -364,7 +365,29 @@ Its legacy building-limit migration case is unavailable.
 The current 7.39 fixture has 57 groups, one standard bin and one Smart Storage Bin, with disabled temperature limits in both serialized components.
 Both files report the same colony identity.
 Use `inspect-save-fixture` to check a replacement save's producer-recorded identities and bounds before launching a player.
-A native round trip still requires a private save environment and a distinguishable second colony.
+The maintainer then supplied `Proto 321.sav`, SHA-256 `82b88c189ec2e59b93b772a3f1213ac72b268e195d3d3df33a686965a9d8743b`.
+This distinct cycle-320 colony was written by build 679336 in format 7.36.
+It contains 99 standard bins, two Smart Storage Bins and 12 Storage Tiles.
+The bins have producer-written limit components; the old tiles have no stored limit component.
+
+The first native write on this account also refreshed the existing `RetiredColonies/Proto/Proto.json` through ONI's normal summary writer.
+No image in that history showed a creation or modification during the attempt.
+The return to the menu raised a native `Game.StopBE` exception.
+The run retained a verified private checkpoint but did not complete.
+Later runs use the native pause screen and safe-save controls, wait for the private preview writer, and route the summary and timelapse writers to the attempt's private history tree.
+
+| Private input                   | Native attempt                     | Result                                                                                                                                                                                                              |
+| ------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Current build 764961 checkpoint | `595c729b8d29461b8a0995f5f7e53bc0` | The bin retained `[247, 317) K` and the rocket tile retained `[281, 325) K` after two real main menus and the intervening Blueprints colony.                                                                        |
+| Original legacy build 679336    | `5ad365ebc44040de9f2ca2716042a7d4` | The original bin restored `[0, 303) K` and the previously unconfigured rocket tile initialized disabled. The saved and reloaded checkpoint retained the new bin range `[245, 315) K` and tile range `[283, 323) K`. |
+
+Both runs observed product session generations 1, 2 and 3, rescanned the saved targets by native identity, and verified the independent checkpoint bytes, disabled control, original inputs and normal exit.
+The designated tile was in interior world 9 of craft 8180788.
+The 45-second post-reload delivery control remained inconclusive.
+The selected bin had no accepted material tags, and the full rocket tile had no Duplicant in its world.
+The successful legacy retry confirmed private history protection through process quit and its captured log passed independent review.
+The normal Proto summary retained the hash measured after the initial native write.
+
 Maintain the project's current-build fixture recipe and a description of the maintainer-supplied historical colony.
 Record each fixture's producer game and mod versions, input digest, DLCs, world-local cells, building roles, starting limits and expected reachable material.
 For the current fixture, record the colony seed, generation settings and the steps from a new game to the first native checkpoint.

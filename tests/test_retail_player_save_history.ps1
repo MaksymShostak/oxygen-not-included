@@ -46,4 +46,13 @@ try { $null = $route.Invoke($null, $null) } catch {
     if ($_.Exception.GetBaseException().Message -like '*no longer owns*') { $inactiveRefused = $true } else { throw }
 }
 if (!$inactiveRefused) { throw 'An inactive route supplied a history path.' }
+$owned = $type.GetMethod('OwnedHistory', $flags)
+foreach ($row in @(
+    @($true,$true,$false,$false,$true),
+    @($false,$true,$true,$false,$true),
+    @($false,$false,$false,$true,$true),
+    @($false,$true,$false,$true,$false),
+    @($false,$false,$false,$false,$false))) {
+    if ($owned.Invoke($null, [object[]]$row[0..3]) -ne $row[4]) { throw 'An empty save path claimed a different colony or lost its owned teardown.' }
+}
 'Both installed native history writers have exactly three root reads. The redirect rejects other layouts and inactive calls.'

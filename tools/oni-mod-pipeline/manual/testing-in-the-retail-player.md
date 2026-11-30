@@ -206,11 +206,33 @@ Add `--reassess` to apply current evaluator rules to that record without another
 oni-mod-pipeline test-in-game inspect-save-fixture --fixture $qaSave --fixture-sha256 $saveDigest
 ```
 
-The read-only inspector supports native save formats 7.38 and 7.39.
+The read-only inspector supports native save formats 7.36, 7.38 and 7.39.
 It checks the SHA-256, reads the producer's serialization schemas and reports stored bin and tile identities, positions and temperature bounds.
 Two files with the same colony identity hash are checkpoints of the same colony.
 Missing or indistinguishable bin and tile limits leave the persistence fixture unavailable.
+An older save with known bin limits and a tile that predates tile-limit serialization can separately establish preservation of the bin and disabled initialization of the tile.
 The live save/reload case must still establish the designated world, session change and subsequent deliveries.
+
+Use `test-in-game save-reload` with the smoke inputs, `--fixture-kind legacy` or `current`, a producer-marked `--bin-id`, `--intervening-save`, `--intervening-sha256` and a post-reload `--phase-seconds` budget.
+The intervening save must represent a different colony.
+Allow enough wall-clock time for loading the source, visiting both main menus and loading two more scenes.
+The native checkpoint is `checkpoint.sav` in the private attempt folder.
+The runner independently reads its serialized bounds, then separately reports first load, round trip and actual deliveries.
+For explicitly authorized shared use, select `--shared-profile-save-reload`.
+The QA process protects retirement summaries and timelapses for owned worlds and leaves native save previews in the private output.
+The optional `--acknowledge-saved-mod-notice` applies only to original non-actionable saved-mod differences captured from the verified private load.
+
+### Recheck listing and log evidence offline
+
+Use `test-in-game inspect-listing --candidate $candidate --candidate-digest $releaseDigest --exact-candidate-trx $trx --trx-sha256 $trxHash`.
+This verifies the actual UTF-8/CRLF listing and BBCode, blank lines, preview and external passing `ExactReleaseCandidate` row against this run, commit and digest.
+An authenticated Uploader paste-and-cancel remains an operator check.
+
+Use `test-in-game review-log` with the exact `--result`, `--log`, `--scenario`, candidate/save hashes, profile scope and launch mode.
+The result contains the input digest, line positions and bounded diagnostic categories.
+A new fully marked process can qualify after its log matches the digest captured at exit.
+Older records without a shutdown digest can still be inspected for diagnostic content.
+They cannot establish a process-bound clean interval retrospectively.
 
 ### Inspect the smoke record
 

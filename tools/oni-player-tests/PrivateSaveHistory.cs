@@ -21,6 +21,7 @@ namespace OniPlayerTests
         private readonly string root, directory, checkpoint;
         private readonly int mainThread;
         private Game? ownedGame;
+        private SaveGame? ownedSave;
         private int reads;
 
         private PrivateSaveHistory(string checkpoint, string attempt)
@@ -103,12 +104,19 @@ namespace OniPlayerTests
             if (Thread.CurrentThread.ManagedThreadId != scope.mainThread) throw new InvalidOperationException("The native history writer left the verified game thread.");
             string selected = SaveLoader.GetActiveSaveFilePath();
             var game = Game.Instance;
-            if (!string.IsNullOrWhiteSpace(selected) && scope.OwnsPath(selected)) scope.ownedGame = game;
-            else if (!string.IsNullOrWhiteSpace(selected) && game != null && !ReferenceEquals(scope.ownedGame, game)) return Util.RootFolder();
+            var save = SaveGame.Instance;
+            bool exactPath = !string.IsNullOrWhiteSpace(selected) && scope.OwnsPath(selected);
+            if (!OwnedHistory(exactPath, game != null, game != null && ReferenceEquals(scope.ownedGame, game),
+                save != null && ReferenceEquals(scope.ownedSave, save))) return Util.RootFolder();
+            if (exactPath) { scope.ownedGame = game; scope.ownedSave = save; }
             VerifyNames();
             SaveReloadFixture.RequireOrdinaryPath(scope.root);
             Interlocked.Increment(ref scope.reads);
             return scope.root;
         }
+
+        // World generation clears the selected filename. An unassigned path alone never identifies an owned game.
+        internal static bool OwnedHistory(bool exactPath, bool gamePresent, bool previousGame, bool previousSave) =>
+            exactPath || (gamePresent ? previousGame : previousSave);
     }
 }
