@@ -219,8 +219,9 @@ internal sealed class ModInstaller : IModInstaller
         CandidateInstallSource source;
         try
         {
-            source = await LoadCandidateAsync(
+            source = await ReadCandidateSourceAsync(
                 candidateDirectory,
+                contentHasher,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -704,8 +705,10 @@ internal sealed class ModInstaller : IModInstaller
         return diagnostics;
     }
 
-    private async Task<CandidateInstallSource> LoadCandidateAsync(
+    /// <summary>Verify source bytes without installing anything or accessing an installation receipt.</summary>
+    internal static async Task<CandidateInstallSource> ReadCandidateSourceAsync(
         string candidateDirectory,
+        ContentHasher contentHasher,
         CancellationToken cancellationToken)
     {
         var layout = CandidateLayout.FromCandidateDirectory(candidateDirectory);
@@ -1474,13 +1477,13 @@ internal sealed class ModInstaller : IModInstaller
         OperationResult<TInput> result) =>
         new(default, result.Diagnostics, result.ExitCode);
 
-    private sealed record RuntimeFileIdentity(
+    internal sealed record RuntimeFileIdentity(
         string RelativePath,
         long ByteLength,
         string Sha256,
         string? SourcePath);
 
-    private sealed record CandidateInstallSource(
+    internal sealed record CandidateInstallSource(
         CandidateLayout Layout,
         BuildProvenance Provenance,
         string ContentDigest,

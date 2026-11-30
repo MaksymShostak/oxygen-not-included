@@ -37,6 +37,7 @@ internal static class CliApplication
         rootCommand.Subcommands.Add(CreateSyncBuildFloorCommand(services));
         rootCommand.Subcommands.Add(CreateBuildCommand(services));
         rootCommand.Subcommands.Add(CreateTestCommand(services));
+        rootCommand.Subcommands.Add(RetailPlayerCommand.Create());
         rootCommand.Subcommands.Add(CreatePrepareReleaseCommand(services));
         rootCommand.Subcommands.Add(CreateInstallCommand(services));
         rootCommand.Subcommands.Add(CreateRecordAcceptanceCommand(services));
