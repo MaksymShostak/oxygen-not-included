@@ -287,6 +287,8 @@ Record the tile's prefab, serialized identity and cell.
 Storage Tiles have a dedicated prefab registration path and a single-material selector.
 The game may create a Duplicant errand to apply a changed selection.
 Wait for the native target tag and ordinary filter to agree on Ceramic, with no pending switch.
+Hold deliveries during material selection until the errand observers are attached.
+Record the effective material and limits at each qualifying refusal and deposit.
 Reuse the Storage Bin trial's measured cold deposit, product-attributed hot refusal and subsequent delivery of that hot source after relaxation.
 Track the actual Duplicant, item or split, destination and mass increase for both deliveries.
 A full tile cannot establish a reversal.
@@ -303,8 +305,19 @@ The native 1,000 kg capacity was full when the limit was cleared.
 Attempt `2bdada0183944960b9540803d4cd737d` therefore records an inconclusive reversal.
 
 For the rerun the maintainer authorized reducing only the measured 1,000 kg cold ceramic pile at cell 137487 to 200 kg in a fresh private Blueprints copy.
-Verify the mass before and after preparation and the available capacity at the same tile before opening the bounded range.
-Subsequent trials hold both sources out during material selection until the errand observers are attached and record the effective material at each qualifying refusal and deposit.
+Attempt `6f40ecae29be4921824425d7fad4ba8e` passed on retail build 764961 with candidate `2026.11.30`.
+The tile at cell 137496 received 200 kg from the cold pile at 253.33 K with `[250, 295) K` active, leaving 800 kg free.
+The mod rejected the 336.63 K pile after the native pickup check accepted it.
+Once the upper limit was cleared, the same Duplicant delivered 600 kg from that hot source at 336.57 K. The tile's stored mass rose from 200 to 800 kg.
+
+Confirmation `b971765a95ed4f32af7b62ad6ca5f23e` passed on another fresh copy with the QA companion and runner at `72476e6`.
+ONI reported no reservation on the cold pile before or after preparation.
+Its available mass changed from 1,000 to 200 kg.
+A Duplicant delivered 200 kg at 253.31 K. The ordinary tile rejected the 336.63 K source while its actual limits were 250 K inclusive and 295 K exclusive.
+After the limit was cleared, another Duplicant delivered 800 kg from that source at 336.57 K, filling the remaining capacity.
+External readback at `c131ed2` reproduced both passes and the original full tile's inconclusive verdict.
+Both game processes exited normally, and the original save SHA-256 matched the input digest after the runs.
+All 647 pipeline tests passed on that reader revision.
 [Prefab eligibility](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/TemperatureLimitedDeliveryTargetPrefabConfigurator.cs) · [Release acceptance profile](../../mods/delivery-temperature-limit-supercooled/oni-mod-pipeline.toml)
 
 ### SLICE-004. Compare construction delivery across two real starts
