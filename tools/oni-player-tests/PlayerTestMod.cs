@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using HarmonyLib;
@@ -18,12 +17,11 @@ namespace OniPlayerTests
             if (Application.platform != RuntimePlatform.WindowsPlayer) return;
 
             NamedPipeClientStream? pipe = null;
-            RunPermit? permit;
+            RunPermit? permit = null;
             try
             {
                 // An ordinary launch has no listening runner. It must create no game object or file.
-                using var process = Process.GetCurrentProcess();
-                permit = RunPermit.Read(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), process.SessionId);
+                permit = RunPermit.Read(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
                 if (permit == null) return;
                 pipe = new NamedPipeClientStream(".", "OniPlayerTests.v1." + permit.Attempt,
                     PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -35,6 +33,8 @@ namespace OniPlayerTests
                 ex is FormatException || ex is OverflowException || ex is InvalidCastException)
             {
                 pipe?.Dispose();
+                if (permit != null)
+                    UnityEngine.Debug.LogWarning("[ONI Player Tests] authorized pipe connection failed: " + ex.GetType().Name);
                 return;
             }
 

@@ -3,6 +3,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Newtonsoft.Json.Linq;
 
 namespace OniPlayerTests
@@ -19,7 +20,7 @@ namespace OniPlayerTests
         private RunPermit(string attempt, string nonce, string scope, int pid, System.DateTime deadline)
         { Attempt = attempt; Nonce = nonce; Scope = scope; HostId = pid; DeadlineUtc = deadline; }
 
-        internal static RunPermit? Read(string accountLocalData, int sessionId)
+        internal static RunPermit? Read(string accountLocalData)
         {
             if (string.IsNullOrWhiteSpace(accountLocalData) || !Path.IsPathRooted(accountLocalData)) return null;
             string path = Path.Combine(accountLocalData, "MaksymShostak", "OniPlayerTests", "active-attempt.json");
@@ -30,8 +31,11 @@ namespace OniPlayerTests
             if (file.Length <= 0 || file.Length > 4096) return null;
             using var reader = new StreamReader(file);
             var auth = JObject.Parse(reader.ReadToEnd());
-            if ((int?)auth["schemaVersion"] != 1 || (string?)auth["state"] != "armed" || (int?)auth["sessionId"] != sessionId)
+            if ((int?)auth["schemaVersion"] != 1 || (string?)auth["state"] != "armed")
                 return null;
+            int? session = (int?)auth["sessionId"];
+            using var player = Process.GetCurrentProcess();
+            if (!session.HasValue || session.Value < 0 || !InSession(player.Id, session.Value)) return null;
             string id = (string?)auth["attemptId"] ?? "", nonce = (string?)auth["nonce"] ?? "", scope = (string?)auth["profileScope"] ?? "";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();
@@ -39,8 +43,17 @@ namespace OniPlayerTests
                 (scope != "isolated" && scope != "shared-profile-smoke") || pid <= 0 || deadline <= System.DateTime.UtcNow) return null;
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
-            if (owner.HasExited || owner.SessionId != sessionId || (long?)auth["hostStartedMs"] != startMs) return null;
+            if (owner.HasExited || !InSession(owner.Id, session.Value) || (long?)auth["hostStartedMs"] != startMs) return null;
             return new RunPermit(id, nonce, scope, pid, deadline);
         }
+
+        // The Windows retail Mono Process.SessionId getter returns zero for every process.
+        // Ask Windows about both PIDs so a different desktop session still cannot arm the companion.
+        private static bool InSession(int pid, int expected) =>
+            ProcessIdToSessionId((uint)pid, out uint actual) && actual == (uint)expected;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
     }
 }
