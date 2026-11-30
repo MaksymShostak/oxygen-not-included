@@ -1,0 +1,51 @@
+using System.Text.Json;
+using MaksymShostak.OniModPipeline.Cli;
+using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.Cli;
+
+namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
+
+public sealed class BatchQualificationTests
+{
+    [Test]
+    [Arguments("batch", true, "Direct3D11", true)]
+    [Arguments("batch", false, "Direct3D11", false)]
+    [Arguments("batch-nographics", true, "Null", true)]
+    [Arguments("batch-nographics", true, "Direct3D11", false)]
+    [Arguments("windowed", true, "Null", false)]
+    public async Task NativeGraphics_MustAgreeWithSelectedMode(string mode, bool batch, string device, bool expected) =>
+        await Assert.That(BatchQualification.MatchesGraphics(mode, batch, device, "Windowed")).IsEqualTo(expected);
+
+    [Test]
+    [Arguments(true, "unattended", "smoke")]
+    [Arguments(false, "operator-started", "smoke")]
+    [Arguments(false, "unattended", "temperature-side-screen")]
+    public async Task BatchAdmission_RefusesUnsupportedProfileLaunchOrScenario(bool shared, string launch, string scenario) =>
+        await Assert.That(() => BatchQualification.SelectMode("windowed-result", false, shared, launch, scenario)).Throws<InvalidDataException>();
+
+    [Test]
+    public async Task BeforeLoading_RequiresMatchingNativeLoadoutAndMarkedFixture()
+    {
+        JsonElement plan = JsonSerializer.SerializeToElement(new { cell = 12 });
+        var baseline = new BatchQualification("control", "bytes", "log", 764961, "runtime", "product", "qa", ["test", "product"], ["base", "dlc"], plan);
+        baseline.MatchInputs("runtime", "product", "qa", plan);
+        baseline.MatchPlayer(JsonSerializer.SerializeToElement(new { gameBuild = 764961, activeMods = new[] { "test", "product" }, activeDlc = new[] { "dlc", "base" } }));
+        await Assert.That(() => baseline.MatchInputs("runtime", "product", "other", plan)).Throws<InvalidDataException>();
+        await Assert.That(() => baseline.MatchInputs("runtime", "product", "qa", JsonSerializer.SerializeToElement(new { cell = 19 }))).Throws<InvalidDataException>();
+        await Assert.That(() => baseline.MatchPlayer(JsonSerializer.SerializeToElement(new { gameBuild = 764962, activeMods = new[] { "test", "product" }, activeDlc = new[] { "dlc", "base" } }))).Throws<InvalidDataException>();
+        await Assert.That(() => baseline.MatchPlayer(JsonSerializer.SerializeToElement(new { gameBuild = 764961, activeMods = new[] { "product", "test" }, activeDlc = new[] { "dlc", "base" } }))).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    [Arguments("smoke", true)]
+    [Arguments("storage-bin", true)]
+    [Arguments("side-screen", false)]
+    [Arguments("support-report", false)]
+    public async Task BatchExperiment_OffersOnlySimulationWithAWindowedControl(string command, bool simulation)
+    {
+        var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(), ["test-in-game", command, "--help"]);
+        await Assert.That(result.ExitCode).IsEqualTo(0);
+        await Assert.That(result.StandardOutput.Contains("--windowed-baseline", StringComparison.Ordinal)).IsEqualTo(simulation);
+        await Assert.That(result.StandardOutput.Contains("--no-graphics", StringComparison.Ordinal)).IsEqualTo(simulation);
+    }
+}

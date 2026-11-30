@@ -222,7 +222,8 @@ namespace OniPlayerTests
             if (phase == Phase.Identify)
             {
                 if (kind != "identify" || id != permit.Attempt || challenge != permit.Nonce ||
-                    (string?)message["profileScope"] != permit.Scope || ((string?)message["scenario"] ?? "smoke") != permit.Scenario)
+                    (string?)message["profileScope"] != permit.Scope || ((string?)message["scenario"] ?? "smoke") != permit.Scenario ||
+                    ((string?)message["playerMode"] ?? "windowed") != permit.PlayerMode)
                     throw new InvalidDataException("Invalid QA identity request.");
                 attempt = id;
                 nonce = challenge;
@@ -485,6 +486,7 @@ namespace OniPlayerTests
             reply["persistentData"] = Application.persistentDataPath;
             reply["logPath"] = Application.consoleLogPath;
             reply["batch"] = Application.isBatchMode;
+            if (permit.PlayerMode != "windowed") reply["graphicsDevice"] = SystemInfo.graphicsDeviceType.ToString();
             reply["displayMode"] = Screen.fullScreenMode.ToString();
             reply["activeDlc"] = JArray.FromObject(DlcManager.GetActiveDLCIds());
             reply["steamCloudEnabled"] = checkCloud ? SteamCloudEnabled() : JValue.CreateNull();

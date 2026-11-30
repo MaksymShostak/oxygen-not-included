@@ -7,7 +7,8 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Read back one external smoke record under its candidate and attempt identities.</summary>
 internal static class SmokeResultReader
 {
-    internal static JsonElement Read(string path, string candidate, string fixture, string launch, string scope, string scenario = "smoke")
+    internal static JsonElement Read(string path, string candidate, string fixture, string launch, string scope, string scenario = "smoke",
+        string playerMode = "windowed", string? windowedBaseline = null)
     {
         path = Path.GetFullPath(path);
         SmokeWorkspace.CheckPath(path);
@@ -26,6 +27,8 @@ internal static class SmokeResultReader
         bool ui = scenario == SideScreenEvidence.Scenario;
         bool save = scenario == SaveReloadEvidence.Scenario;
         bool support = scenario == SupportDialogEvidence.Scenario;
+        string admittedMode = BatchQualification.SelectMode(windowedBaseline, playerMode == "batch-nographics", scope != "isolated", launch, scenario);
+        if (admittedMode != playerMode) throw new InvalidDataException("A batch result requires its exact player mode and independent windowed baseline.");
         string sharedScope = support ? "shared-profile-support" : save ? "shared-profile-save-reload" : ui ? "shared-profile-ui" : construction ? "shared-profile-construction" : scenario == "smoke" ? "shared-profile-smoke" : scenario == StorageTileDelivery.Scenario ? "shared-profile-storage-tile" : scenario == StorageBinFallback.Scenario ?
             "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
         bool trial = scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario;
@@ -37,9 +40,13 @@ internal static class SmokeResultReader
             !string.Equals(SmokeEvidence.Text(record, "fixtureSha256"), fixture, StringComparison.OrdinalIgnoreCase) ||
             launch is not ("unattended" or "operator-started") || (scope != "isolated" && scope != sharedScope) ||
             SmokeEvidence.Text(record, "launchMode") != launch || SmokeEvidence.Text(record, "profileScope") != scope ||
-            SmokeEvidence.Text(record, "playerMode") != "windowed" || string.IsNullOrWhiteSpace(SmokeEvidence.Text(record, "reason")) ||
+            SmokeEvidence.Text(record, "playerMode") != playerMode || string.IsNullOrWhiteSpace(SmokeEvidence.Text(record, "reason")) ||
             status is not ("passed" or "failed" or "inconclusive" or "cancelled" or "unavailable"))
             throw new InvalidDataException("The external smoke record has an unsupported schema, scope, identity or outcome.");
+        var baseline = windowedBaseline == null ? null : BatchQualification.Read(windowedBaseline, candidate, fixture, scenario);
+        if (baseline != null && (baseline.AttemptId == attemptDirectory.Name ||
+            !JsonElement.DeepEquals(record.GetProperty("windowedControl"), JsonSerializer.SerializeToElement(baseline))))
+            throw new InvalidDataException("The selected windowed run and recorded batch control differ.");
         bool completeTrial = trial && SmokeEvidence.Text(record, "phase") == "complete" &&
             record.TryGetProperty("bounded", out var trialData) && trialData.ValueKind == JsonValueKind.Object;
         bool completeConstruction = construction && SmokeEvidence.Text(record, "phase") == "complete" &&
@@ -54,6 +61,15 @@ internal static class SmokeResultReader
             string? reference = SmokeEvidence.Text(record, "candidateBuildReferenceSha256");
             string? selection = SmokeEvidence.Text(record, "runtimeSelection"), provider = SmokeEvidence.Text(record, "launchProvider");
             SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
+            if (baseline != null)
+            {
+                JsonElement? plan = trial ? record.GetProperty("binPlan") : null;
+                baseline.MatchInputs(runtime ?? "", SmokeEvidence.Text(record, "expectedProductSha256") ?? "", SmokeEvidence.Text(record, "expectedCompanionSha256") ?? "", plan);
+                baseline.MatchPlayer(record);
+                if (status == "passed" && (SmokeEvidence.Text(record.GetProperty("sessionLog"), "status") != "passed" ||
+                    record.GetProperty("gameExitCode").GetInt32() != 0 || !record.GetProperty("workingCopyVerified").GetBoolean() || !record.GetProperty("observersDetached").GetBoolean()))
+                    throw new InvalidDataException("A batch pass requires its own complete log, unchanged input and clean shutdown.");
+            }
             if (support)
             {
                 if (!completeSupport) throw new InvalidDataException("A passing support result needs its private dialog observations.");
@@ -140,7 +156,8 @@ internal static class SmokeResultReader
                 selection is not ("candidate-reference" or "explicit-compatibility") ||
                 (selection == "candidate-reference" && reference != runtime) ||
                 provider != (launch == "unattended" ? "steam" : "operator") ||
-                SmokeEvidence.Text(record, "observedDisplayMode") != "Windowed" ||
+                !BatchQualification.MatchesGraphics(playerMode, record.TryGetProperty("observedBatch", out var observedBatch) && observedBatch.ValueKind == JsonValueKind.True,
+                    SmokeEvidence.Text(record, "graphicsDevice"), SmokeEvidence.Text(record, "observedDisplayMode")) ||
                 record.GetProperty("processStartedUtc").GetDateTimeOffset() < record.GetProperty("armedUtc").GetDateTimeOffset() ||
                 record.GetProperty("watchdogSeconds").GetInt32() <= 0 || record.GetProperty("elapsedSeconds").GetDouble() < 0)
                 throw new InvalidDataException("The recorded pass does not identify a consistent candidate, runtime, process and launch mode.");

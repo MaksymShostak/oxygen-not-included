@@ -16,12 +16,14 @@ internal static class RetailSmokeRunner
     internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string? runtimeSha, string companion,
         string companionSha, string results, bool shared, string? provision, string launch, int seconds, string? confirmedAttempt, TextWriter output,
         TextWriter error, CancellationToken cancellation, string scenario = "smoke", StorageBinSelection? selection = null, ConstructionSelection? construction = null,
-        SaveReloadSelection? persistence = null)
+        SaveReloadSelection? persistence = null, string? windowedBaseline = null, bool noGraphics = false)
     {
         if (launch is not ("unattended" or "operator-started") || seconds <= 0 || seconds > uint.MaxValue / 1000)
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        string playerMode = BatchQualification.SelectMode(windowedBaseline, noGraphics, shared, launch, scenario);
+        var control = windowedBaseline == null ? null : BatchQualification.Read(windowedBaseline, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, scenario);
         bool ui = scenario == SideScreenEvidence.Scenario;
         if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario or SaveReloadEvidence.Scenario or SupportDialogEvidence.Scenario) ||
             (scenario == SaveReloadEvidence.Scenario) != (persistence != null) ||
@@ -34,6 +36,7 @@ internal static class RetailSmokeRunner
         var selected = selection?.Read(inputs, workspace);
         var plan = selected?.Plan;
         JsonElement? planJson = plan == null ? null : JsonSerializer.SerializeToElement(plan, StorageBinDelivery.Wire);
+        control?.MatchInputs(workspace.GameHash, workspace.ProductHash, companionSha, planJson);
         var build = construction?.Read(inputs, workspace);
         JsonElement? constructionPlan = build == null ? null : JsonSerializer.SerializeToElement(build.Value.Plan, StorageBinDelivery.Wire);
         var saved = persistence?.Read(inputs, cancellation);
@@ -44,7 +47,7 @@ internal static class RetailSmokeRunner
             ? Path.Combine(workspace.PersistentData, "Player.log") : Path.Combine(workspace.PrivateDirectory, "Player.log");
         SmokeWorkspace.CheckPath(logPath);
         var installedSources = GameInstallationCandidateSource.CreateDefault();
-        RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources).CheckRunningClient(self.SessionId);
+        RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources, playerMode).CheckRunningClient(self.SessionId);
         using var pipe = new SmokePipe("OniPlayerTests.v1." + attempt);
         string profileRoot = Path.GetDirectoryName(Path.GetDirectoryName(workspace.PrivateDirectory))!;
         SmokeWorkspace.CheckPath(profileRoot);
@@ -88,9 +91,9 @@ internal static class RetailSmokeRunner
             // Provisioning may take time. Check the same native startup choices again immediately before launch.
             RetailStartup.Verify(game, workspace.KleiRoot);
             WindowsPlayerInventory.RequireClosed(self);
-            var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources);
+            var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources, playerMode);
             launchPlan.CheckRunningClient(self.SessionId);
-            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario, planJson, constructionPlan, savePlan);
+            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario, planJson, constructionPlan, savePlan, playerMode);
             if (launch == "unattended")
             {
                 provider = "steam";
@@ -107,13 +110,14 @@ internal static class RetailSmokeRunner
             peerStartedUtc = peer.StartTime.ToUniversalTime();
             phase = "identity";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "identify", attemptId = attempt, nonce,
-                hostProcessId = self.Id, deadlineUtc = armed.AddSeconds(seconds), profileScope = workspace.Scope, scenario }, token);
+                hostProcessId = self.Id, deadlineUtc = armed.AddSeconds(seconds), profileScope = workspace.Scope, scenario, playerMode }, token);
             identity = await pipe.ReceiveAsync(attempt, nonce, "identity", token);
             await WritePrivateRecordAsync(workspace.PrivateDirectory, "identity.json", identity.Value, token);
             var expected = new SmokeRuntimeIdentity(workspace.GameHash, workspace.KleiRoot, workspace.PersistentData,
                 logPath, workspace.Scope == "isolated", workspace.ProductDirectory, workspace.ProductHash,
-                workspace.CompanionDirectory, workspace.CompanionHash);
+                workspace.CompanionDirectory, workspace.CompanionHash, playerMode);
             expected.Verify(identity.Value, peer.Id);
+            control?.MatchPlayer(identity.Value);
             fixtureAuthorized = true;
             phase = "fixture-load-and-ticks";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "load-fixture", attemptId = attempt, nonce,
@@ -239,7 +243,7 @@ internal static class RetailSmokeRunner
                 verdict = assessment.Combined;
             }
             var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, token);
-            observedLogMarkers = log.HasTickPair;
+            observedLogMarkers = log.HasTickPair && (control == null || log.Status == "passed");
             logReview = JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire);
             verdict = StorageBinDelivery.Reconcile(verdict, exitCode.Value, workingCopyVerified.Value, observedLogMarkers, observersDetached.Value);
             phase = "complete";
@@ -278,7 +282,7 @@ internal static class RetailSmokeRunner
             var final = new
             {
                 schemaVersion = 1, runId = run, attemptId = attempt, scenario, profileScope = workspace.Scope,
-                launchMode = launch, launchProvider = provider, playerMode = "windowed", candidateRunId = inputs.Candidate.Layout.RunId,
+                launchMode = launch, launchProvider = provider, playerMode, windowedControl = control, candidateRunId = inputs.Candidate.Layout.RunId,
                 candidateDigest = inputs.Candidate.ContentDigest, fixtureSha256 = inputs.Fixture.Sha256,
                 buildProvenanceSha256 = inputs.Candidate.PreparedProvenanceSha256,
                 expectedProductSha256 = workspace.ProductHash, expectedCompanionSha256 = workspace.CompanionHash,
@@ -289,7 +293,8 @@ internal static class RetailSmokeRunner
                 elapsedSeconds = clock.Elapsed.TotalSeconds, watchdogSeconds = seconds, phase,
                 gameBuild = Field(identity, "gameBuild"), activeDlc = Field(identity, "activeDlc"),
                 activeMods = Field(identity, "activeMods"), steamCloudEnabled = Field(identity, "steamCloudEnabled"),
-                observedDisplayMode = Field(identity, "displayMode"), firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
+                observedDisplayMode = Field(identity, "displayMode"), observedBatch = Field(identity, "batch"), graphicsDevice = Field(identity, "graphicsDevice"),
+                firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
                 terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
                 gameExitCode = exitCode, workingCopyVerified, observersDetached, deliveryStatus = deliveryControls?.Status, deliveryReason = deliveryControls?.Reason,

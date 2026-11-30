@@ -7,19 +7,20 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Reconciles native loader observations with the independent host paths, assemblies and profile.</summary>
 internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, string PersistentData,
     string LogPath, bool Isolated, string ProductDirectory, string ProductHash,
-    string CompanionDirectory, string CompanionHash)
+    string CompanionDirectory, string CompanionHash, string PlayerMode = "windowed")
 {
     internal void Verify(JsonElement frame, int pid)
     {
-        if (frame.GetProperty("processId").GetInt32() != pid || frame.GetProperty("batch").GetBoolean() ||
+        if (frame.GetProperty("processId").GetInt32() != pid ||
             frame.GetProperty("gameBuild").GetInt32() < 764025 || SmokeEvidence.Text(frame, "gameSha256") != GameHash ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "kleiRoot"), KleiRoot) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "modsRoot"), Path.Combine(KleiRoot, "mods")) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "persistentData"), PersistentData) ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "logPath"), LogPath))
             throw new InvalidDataException("The observed player, game build, profile roots or log destination differ from the request.");
-        if (SmokeEvidence.Text(frame, "displayMode") != "Windowed")
-            throw new InvalidDataException("ONI did not report Windowed display mode. Open Options > Graphics, clear Fullscreen and select Apply before retrying.");
+        if (!BatchQualification.MatchesGraphics(PlayerMode, frame.GetProperty("batch").GetBoolean(), SmokeEvidence.Text(frame, "graphicsDevice"), SmokeEvidence.Text(frame, "displayMode")))
+            throw new InvalidDataException(PlayerMode == "windowed" ? "ONI did not report Windowed display mode. Open Options > Graphics, clear Fullscreen and select Apply before retrying."
+                : "The running player did not report the requested batch or graphics mode.");
         VerifyLoadout(frame, Isolated);
         var modules = frame.GetProperty("modules").EnumerateArray().ToArray();
         if (modules.Length != 2 ||

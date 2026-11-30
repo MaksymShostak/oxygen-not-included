@@ -60,7 +60,8 @@ try {
         'two-bin', 'two-bin-with-one-bin-approval', 'extra-placement-in-one-bin', 'ordinary-tile', 'tile-with-bin-approval',
         'tile-flag-in-bin', 'tile-with-extra-bin', 'reduced-cold-tile', 'reduced-cold-in-bin', 'growing-cold-control',
         'construction', 'construction-with-bin-scope', 'construction-with-bin-plan', 'side-screen', 'side-screen-with-bin-scope', 'side-screen-placement',
-        'save-reload', 'save-with-bin-scope', 'save-with-same-colony', 'support', 'support-with-smoke-scope', 'support-with-save-plan') {
+        'save-reload', 'save-with-bin-scope', 'save-with-same-colony', 'support', 'support-with-smoke-scope', 'support-with-save-plan',
+        'batch-isolated','batch-shared','batch-ui','batch-invalid') {
         $record = @{
             schemaVersion = 1; state = 'armed'; attemptId = [Guid]::NewGuid().ToString('N'); nonce = ('a' * 64)
             hostProcessId = $process.Id; sessionId = $session; profileScope = 'shared-profile-smoke'
@@ -77,6 +78,11 @@ try {
             $sentinel = if ($trial -eq 'save-with-same-colony') { 'a' * 64 } else { 'b' * 64 }
             $record.savePlan = @{ kind='legacy'; historyProtocol=2; sourceBuild=679336; sourceHash=('f' * 64); colony=('a' * 64); sentinelColony=$sentinel; sentinelHash=('c' * 64);
                 bin=@{id=10;x=11;y=12;stored=$true;lowK=0;highK=303}; tiles=@(@{id=11;x=21;y=22;stored=$false;lowK=$null;highK=$null}); observationSeconds=45 }
+        }
+        if ($trial -like 'batch-*') {
+            $record.playerMode = if ($trial -eq 'batch-invalid') { 'unexpected' } else { 'batch-nographics' }
+            $record.profileScope = if ($trial -eq 'batch-shared') { 'shared-profile-smoke' } else { 'isolated' }
+            if ($trial -eq 'batch-ui') { $record.scenario = 'temperature-side-screen' }
         }
         if ($trial -like 'support*') {
             $record.scenario = 'live-support-report'
@@ -119,7 +125,7 @@ try {
         }
         [IO.File]::WriteAllText([IO.Path]::Combine($folder.FullName, 'active-attempt.json'), ($record | ConvertTo-Json -Depth 6 -Compress))
         $permit = $read.Invoke($null, [object[]]@($root))
-        if (($null -ne $permit) -ne ($trial -in 'matched', 'bin-inventory', 'two-bin', 'ordinary-tile', 'reduced-cold-tile', 'construction', 'side-screen', 'save-reload', 'support')) { throw "Unexpected permit decision for $trial." }
+        if (($null -ne $permit) -ne ($trial -in 'matched', 'bin-inventory', 'two-bin', 'ordinary-tile', 'reduced-cold-tile', 'construction', 'side-screen', 'save-reload', 'support','batch-isolated')) { throw "Unexpected permit decision for $trial." }
         if ($trial -eq 'wrong-owner-session') {
             $query = 'ProcessId=' + $foreign.ProcessId
             $stillLive = Get-CimInstance Win32_Process -Filter $query -Property ProcessId,SessionId,CreationDate

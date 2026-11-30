@@ -32,6 +32,8 @@ public sealed class RetailLaunchTests
         await Assert.That(launch.Start.FileName).IsEqualTo(Path.Combine(steam, "steam.exe"));
         string[] expected = ["-applaunch", "457140", "-screen-fullscreen", "0", "-logFile", log];
         await Assert.That(launch.Start.ArgumentList.SequenceEqual(expected)).IsTrue();
+        var headless = RetailLaunch.Select(executable, log, system, "batch-nographics");
+        await Assert.That(headless.Start.ArgumentList.SequenceEqual(new[] { "-applaunch", "457140", "-batchmode", "-nographics", "-logFile", log })).IsTrue();
     }
 
     [Test]

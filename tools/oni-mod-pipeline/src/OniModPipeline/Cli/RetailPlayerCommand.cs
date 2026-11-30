@@ -66,13 +66,15 @@ internal static class RetailPlayerCommand
         var launch = new Option<string>("--launch-mode") { Required = true };
         var scope = new Option<string>("--profile-scope") { Required = true };
         var scenario = new Option<string>("--scenario") { Required = true };
-        foreach (Option item in new Option[] { resultFile, log, digest, fixture, launch, scope, scenario }) command.Options.Add(item);
+        var playerMode = new Option<string>("--player-mode") { DefaultValueFactory = _ => "windowed" };
+        var baseline = new Option<string?>("--windowed-baseline");
+        foreach (Option item in new Option[] { resultFile, log, digest, fixture, launch, scope, scenario, playerMode, baseline }) command.Options.Add(item);
         command.SetAction(async (args, token) =>
         {
             try
             {
                 var record = SmokeResultReader.Read(args.GetValue(resultFile)!, args.GetValue(digest)!, args.GetValue(fixture)!,
-                    args.GetValue(launch)!, args.GetValue(scope)!, args.GetValue(scenario)!);
+                    args.GetValue(launch)!, args.GetValue(scope)!, args.GetValue(scenario)!, args.GetValue(playerMode)!, args.GetValue(baseline));
                 string attempt = record.GetProperty("attemptId").GetString()!;
                 var content = await SessionLogReview.ReadAsync(args.GetValue(log)!, attempt, args.GetValue(scenario)!, token).ConfigureAwait(false);
                 var result = SessionLogReview.VerifyBinding(record, content);
@@ -99,13 +101,15 @@ internal static class RetailPlayerCommand
         var scope = new Option<string>("--profile-scope") { Required = true, Description = "Expected isolated or case-specific shared profile scope." };
         var scenario = new Option<string>("--scenario") { DefaultValueFactory = _ => "smoke", Description = "Expected retail scenario." };
         var reassess = new Option<bool>("--reassess") { Description = "Replay a complete UI or construction arm with the current evaluator and report the original verdict alongside it." };
-        foreach (Option option in new Option[] { file, candidate, fixture, launch, scope, scenario, reassess }) inspect.Options.Add(option);
+        var playerMode = new Option<string>("--player-mode") { DefaultValueFactory = _ => "windowed", Description = "windowed, batch or batch-nographics." };
+        var baseline = new Option<string?>("--windowed-baseline") { Description = "Exact windowed result for an isolated batch comparison." };
+        foreach (Option option in new Option[] { file, candidate, fixture, launch, scope, scenario, reassess, playerMode, baseline }) inspect.Options.Add(option);
         inspect.SetAction(result =>
         {
             try
             {
                 var record = SmokeResultReader.Read(result.GetValue(file)!, result.GetValue(candidate)!,
-                    result.GetValue(fixture)!, result.GetValue(launch)!, result.GetValue(scope)!, result.GetValue(scenario)!);
+                    result.GetValue(fixture)!, result.GetValue(launch)!, result.GetValue(scope)!, result.GetValue(scenario)!, result.GetValue(playerMode)!, result.GetValue(baseline));
                 if (result.GetValue(reassess))
                 {
                     if (SmokeEvidence.Text(record, "phase") != "complete") throw new InvalidDataException("Only a reconciled gameplay record can be reassessed.");
@@ -221,6 +225,10 @@ internal static class RetailPlayerCommand
         var timeout = new Option<int>("--timeout-seconds") { Required = true, Description = "Wall-clock watchdog for this trial." };
         var recovery = new Option<string?>("--reconcile-attempt") { Description = "Prior attempt ID after confirming its launch has ended." };
         foreach (Option option in new Option[] { game, runtimeSha, companion, companionSha, results, shared, isolated, mode, timeout, recovery }) smoke.Options.Add(option);
+        bool batchEligible = scenario is "smoke" or StorageBinDelivery.Scenario;
+        var baseline = new Option<string?>("--windowed-baseline") { Description = "Try isolated batch mode against this passing windowed result for the identical fixture and gameplay controls." };
+        var noGraphics = new Option<bool>("--no-graphics") { Description = "Also require Unity's null graphics device during the isolated batch experiment." };
+        if (batchEligible) { smoke.Options.Add(baseline); smoke.Options.Add(noGraphics); }
         var basis = new Option<string>("--inventory-result") { Required = true, Description = "Previously verified inventory for this fixture and game." };
         var cell = new Option<int>(construction ? "--site-cell" : tile ? "--tile-cell" : "--bin-cell") { Required = true };
         var placeTile = new Option<bool>("--place-if-missing") { Description = "Permit placing one tile at the measured free cell if the source inventory observed no tiles." };
@@ -272,7 +280,8 @@ internal static class RetailPlayerCommand
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,
-                    result.InvocationConfiguration.Error, token, scenario, selection, build, persistence).ConfigureAwait(false);
+                    result.InvocationConfiguration.Error, token, scenario, selection, build, persistence,
+                    batchEligible ? result.GetValue(baseline) : null, batchEligible && result.GetValue(noGraphics)).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsInputError(ex) || ex is InvalidOperationException or KeyNotFoundException)
             {

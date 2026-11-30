@@ -189,6 +189,16 @@ Changes to result reporting can be checked against those records without startin
 The comparison output shows the original arm verdict and the current assessment for each process.
 A physical deposit with unknown pile origin can count toward the native recipe mass, while a positive control requires a deposit from the designated source.
 
+### Compare batch mode with the windowed player
+
+On the disposable account, first obtain a passing windowed `smoke` or `storage-bin` result with a complete session log.
+Repeat that command with the same candidate, game, companion, fixture and role selection, adding `--windowed-baseline <result.json>`.
+The runner launches Steam with `-batchmode` and verifies the native batch flag, build, DLC and ordered loadout before it opens the private fixture.
+Add `--no-graphics` for a separate experiment that also requires the null graphics device and its own complete process log.
+Use the same windowed baseline and the expected `--player-mode batch` or `--player-mode batch-nographics` with `inspect-result` and `review-log`.
+Each verdict applies to its named simulation and exact artifacts.
+UI and keyboard coverage comes from the windowed runs.
+
 ### Run the combined side-screen checks
 
 Run `test-in-game side-screen` with the smoke inputs, `--inventory-result`, the existing standard `--bin-cell`, and `--phase-seconds` for the post-clear delivery.

@@ -15,6 +15,7 @@ namespace OniPlayerTests
         internal string Nonce { get; }
         internal string Scope { get; }
         internal string Scenario { get; }
+        internal string PlayerMode { get; }
         internal JObject? StorageBinPlan { get; }
         internal JObject? ConstructionPlan { get; }
         internal JObject? SavePlan { get; }
@@ -23,8 +24,8 @@ namespace OniPlayerTests
         internal System.DateTime DeadlineUtc { get; }
 
         private RunPermit(string attempt, string nonce, string scope, string scenario, int pid, long startedMs,
-            System.DateTime deadline, JObject? binPlan, JObject? constructionPlan, JObject? savePlan)
-        { Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; StorageBinPlan = binPlan; ConstructionPlan = constructionPlan; SavePlan = savePlan; }
+            System.DateTime deadline, JObject? binPlan, JObject? constructionPlan, JObject? savePlan, string playerMode)
+        { Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; StorageBinPlan = binPlan; ConstructionPlan = constructionPlan; SavePlan = savePlan; PlayerMode = playerMode; }
 
         internal static RunPermit? Read(string accountLocalData)
         {
@@ -51,6 +52,9 @@ namespace OniPlayerTests
             const string save = "save-load-temperature-limits";
             const string support = "live-support-report";
             if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction && scenario != ui && scenario != save && scenario != support) return null;
+            string mode = (string?)auth["playerMode"] ?? "windowed";
+            if (mode != "windowed" && ((mode != "batch" && mode != "batch-nographics") || scope != "isolated" ||
+                (scenario != "smoke" && scenario != "storage-bin-temperature-filter"))) return null;
             var savePlan = auth["savePlan"] as JObject;
             if ((scenario == save) != (savePlan != null)) return null;
             if (savePlan != null)
@@ -97,7 +101,7 @@ namespace OniPlayerTests
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
             if (owner.HasExited || (long?)auth["hostStartedMs"] != startMs) return null;
-            return new RunPermit(id, nonce, scope, scenario, pid, startMs, deadline, binPlan, buildPlan, savePlan);
+            return new RunPermit(id, nonce, scope, scenario, pid, startMs, deadline, binPlan, buildPlan, savePlan, mode);
         }
 
         // The Windows retail Mono Process.SessionId getter returns zero for every process.

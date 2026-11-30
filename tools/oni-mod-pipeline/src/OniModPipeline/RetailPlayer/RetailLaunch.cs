@@ -9,7 +9,7 @@ internal sealed record RetailLaunch(ProcessStartInfo Start)
 {
     private const string AppId = "457140";
 
-    internal static RetailLaunch Select(string player, string log, GameInstallationCandidateSource system)
+    internal static RetailLaunch Select(string player, string log, GameInstallationCandidateSource system, string mode = "windowed")
     {
         string game = Path.GetDirectoryName(player)!;
         var roots = system.SteamRoots.Where(root => File.Exists(Path.Combine(root, "steam.exe"))).ToArray();
@@ -43,7 +43,11 @@ internal sealed record RetailLaunch(ProcessStartInfo Start)
         start.ArgumentList.Add("-applaunch");
         start.ArgumentList.Add(AppId);
         // Only the authenticated game's independently observed attempt log can authorize fixture selection.
-        foreach (var arg in new[] { "-screen-fullscreen", "0", "-logFile", log }) start.ArgumentList.Add(arg);
+        string[] graphics = mode switch { "windowed" => ["-screen-fullscreen", "0"], "batch" => ["-batchmode"],
+            "batch-nographics" => ["-batchmode", "-nographics"], _ => throw new InvalidDataException("Unknown retail player mode.") };
+        foreach (var arg in graphics) start.ArgumentList.Add(arg);
+        start.ArgumentList.Add("-logFile");
+        start.ArgumentList.Add(log);
         return new(start);
     }
 
