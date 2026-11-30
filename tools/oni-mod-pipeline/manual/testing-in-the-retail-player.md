@@ -107,6 +107,20 @@ If a prerequisite is missing, its result names it.
 A successful inventory qualifies the fixture for a delivery trial.
 Use `--scenario storage-bin-fixture` and the corresponding profile scope for inventory readback.
 
+### Run the Storage Bin delivery trial
+
+Use `test-in-game storage-bin` with the same identity and launch arguments.
+Supply `--inventory-result`, `--bin-cell`, `--minimum-kelvin`, `--below-kelvin` and `--phase-seconds`.
+Choose a range that admits the inventory's coolest loose ceramic and excludes its hottest.
+The host fixes the source identities and thresholds before launching.
+If Ceramic is excluded by the ordinary filter, `--enable-ceramic-in-copy` authorizes adding just that tag to the selected test bin.
+The companion applies the range before enabling the tag and uses ordinary sweep designations on the two source stacks.
+It observes ONI's natural fetch decisions, Duplicant assignments, stack splits and target storage changes.
+After the bounded phase it clears the upper limit and watches for the previously excluded source reaching the same bin.
+The host checks transfer temperature, worker, errand and measured mass increase.
+The simulation budget limits each observation phase; elapsed time alone cannot establish exclusion.
+Read back the result with `--scenario storage-bin-temperature-filter`.
+
 ### Inspect the smoke record
 
 The runner prints the path to `<results>/<candidate-digest>/<attempt-id>/result.json`.

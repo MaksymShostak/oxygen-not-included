@@ -15,14 +15,18 @@ internal static class RetailSmokeRunner
 {
     internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string? runtimeSha, string companion,
         string companionSha, string results, bool shared, string? provision, string launch, int seconds, string? confirmedAttempt, TextWriter output,
-        TextWriter error, CancellationToken cancellation, string scenario = "smoke")
+        TextWriter error, CancellationToken cancellation, string scenario = "smoke", StorageBinSelection? selection = null)
     {
         if (launch is not ("unattended" or "operator-started") || seconds <= 0 || seconds > uint.MaxValue / 1000)
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario)) throw new ArgumentException("Unknown retail scenario.");
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario) ||
+            (scenario == StorageBinDelivery.Scenario) != (selection != null)) throw new ArgumentException("The retail scenario and its inputs do not agree.");
         var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision, scenario);
+        var selected = selection?.Read(inputs, workspace);
+        var plan = selected?.Plan;
+        JsonElement? planJson = plan == null ? null : JsonSerializer.SerializeToElement(plan, StorageBinDelivery.Wire);
         RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
         string logPath = launch == "operator-started"
@@ -48,7 +52,7 @@ internal static class RetailSmokeRunner
         var armed = DateTime.UtcNow;
         Process? peer = null;
         DateTime? peerStartedUtc = null;
-        JsonElement? identity = null, ticks = null, binInventory = null;
+        JsonElement? identity = null, ticks = null, binInventory = null, bounded = null, relaxed = null;
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
@@ -63,7 +67,7 @@ internal static class RetailSmokeRunner
             WindowsPlayerInventory.RequireClosed(self);
             var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, installedSources);
             launchPlan.CheckRunningClient(self.SessionId);
-            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario);
+            lease.Arm(attempt, nonce, self, armed.AddSeconds(seconds), workspace.Scope, scenario, planJson);
             if (launch == "unattended")
             {
                 provider = "steam";
@@ -102,7 +106,28 @@ internal static class RetailSmokeRunner
                 var inventory = await pipe.ReceiveAsync(attempt, nonce, "bin-fixture", token);
                 await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-fixture.json", inventory, token);
                 binInventory = inventory.GetProperty("facts").Clone();
-                verdict = StorageBinFixtureEvidence.Evaluate(binInventory.Value, ticks.Value.GetProperty("firstWorld").GetInt32());
+                verdict = StorageBinFixtureEvidence.Evaluate(binInventory.Value, ticks.Value.GetProperty("firstWorld").GetInt32(),
+                    ticks.Value.GetProperty("lastTime").GetDouble());
+            }
+            if (verdict.Status == "passed" && plan != null)
+            {
+                phase = "bounded-storage-bin";
+                await pipe.SendAsync(new { schemaVersion = 1, kind = "start-bin", attemptId = attempt, nonce, plan = planJson }, token);
+                var first = await pipe.ReceiveAsync(attempt, nonce, "bin-bounded", token);
+                bounded = first.GetProperty("observations").Clone();
+                await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-bounded.json", bounded.Value, token);
+                verdict = StorageBinDelivery.Evaluate(plan, bounded.Value, null);
+                if (bounded.Value.GetProperty("ready").GetBoolean() && verdict.Status != "failed")
+                {
+                    phase = "relaxed-storage-bin";
+                    await pipe.SendAsync(new { schemaVersion = 1, kind = "relax-bin", attemptId = attempt, nonce }, token);
+                    var second = await pipe.ReceiveAsync(attempt, nonce, "bin-relaxed", token);
+                    bounded = second.GetProperty("finalBounded").Clone();
+                    await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-final-bounded.json", bounded.Value, token);
+                    relaxed = second.GetProperty("observations").Clone();
+                    await WritePrivateRecordAsync(workspace.PrivateDirectory, "bin-relaxed.json", relaxed.Value, token);
+                    verdict = StorageBinDelivery.Evaluate(plan, bounded.Value, relaxed);
+                }
             }
             phase = "shutdown";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "quit", attemptId = attempt, nonce }, token);
@@ -176,7 +201,8 @@ internal static class RetailSmokeRunner
                 observedDisplayMode = Field(identity, "displayMode"), firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
                 terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
-                storageBinFixture = binInventory, status = verdict.Status, reason = verdict.Reason
+                storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt,
+                binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");
             string temporary = Path.Combine(workspace.ResultDirectory, "result.partial");

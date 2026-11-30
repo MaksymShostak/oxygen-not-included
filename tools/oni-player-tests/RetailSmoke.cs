@@ -14,7 +14,7 @@ namespace OniPlayerTests
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
-        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, Quit }
+        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinBounded, BinRelaxed, Quit }
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
@@ -32,6 +32,9 @@ namespace OniPlayerTests
         private Game? sampledGame;
         private JObject? binFixture;
         private bool sentBinFixture;
+        private StorageBinTrial? binTrial;
+        private bool binStarted;
+        private JObject? finalBounded;
         private GameClock? sampledClock;
         private GameScheduler? sampledScheduler;
         private float nextSamplingCheck;
@@ -72,6 +75,26 @@ namespace OniPlayerTests
                 {
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
                     CheckSimulation();
+                }
+                else if ((phase == Phase.BinBounded || phase == Phase.BinRelaxed) && Time.realtimeSinceStartup >= nextSamplingCheck)
+                {
+                    nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
+                    VerifySampleSource();
+                    if (binTrial!.CanReport)
+                    {
+                        bool relaxed = phase == Phase.BinRelaxed;
+                        var reply = Envelope(relaxed ? "bin-relaxed" : "bin-bounded");
+                        reply["observations"] = binTrial.Report();
+                        if (relaxed)
+                        {
+                            reply["finalBounded"] = finalBounded;
+                            binTrial.Dispose();
+                            if (!binTrial.Detached) throw new InvalidOperationException("Bin observers did not detach.");
+                        }
+                        UnityEngine.Debug.Log("[ONI Player Tests] observed " + phase + " " + attempt);
+                        phase = Phase.Quit;
+                        pending = channel.ExchangeAsync(reply);
+                    }
                 }
             }
             catch (Exception ex) { Fail(ex); }
@@ -121,9 +144,43 @@ namespace OniPlayerTests
                 sentBinFixture = true;
                 pending = channel.ExchangeAsync(reply);
             }
+            else if (kind == "start-bin" && phase == Phase.Quit && permit.Scenario == "storage-bin-temperature-filter" &&
+                permit.StorageBinPlan != null && !binStarted && JToken.DeepEquals(message["plan"], permit.StorageBinPlan))
+            {
+                VerifySampleSource();
+                binStarted = true;
+                try
+                {
+                    var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsEnabledForActiveDlc());
+                    var assembly = product.loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
+                    binTrial = StorageBinTrial.Start(attempt, permit.StorageBinPlan, assembly, product.loaded_mod_data.harmony.Id,
+                        () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
+                            Game.Instance == sampledGame && IsActiveFixture());
+                    phase = Phase.BinBounded;
+                    UnityEngine.Debug.Log("[ONI Player Tests] bounded storage-bin trial " + attempt);
+                }
+                catch (Exception ex)
+                {
+                    UnityEngine.Debug.LogWarning("[ONI Player Tests] bin setup " + ex.GetType().Name + ": " + ex.Message);
+                    var reply = Envelope("bin-bounded");
+                    reply["observations"] = new JObject { ["ready"] = false,
+                        ["reason"] = ex is InvalidOperationException ? ex.Message : "Native observer or fixture setup unavailable." };
+                    pending = channel.ExchangeAsync(reply);
+                }
+            }
+            else if (kind == "relax-bin" && phase == Phase.Quit && binTrial != null && finalBounded == null)
+            {
+                VerifySampleSource();
+                finalBounded = binTrial.Report();
+                binTrial.Relax();
+                phase = Phase.BinRelaxed;
+                UnityEngine.Debug.Log("[ONI Player Tests] relaxed storage-bin trial " + attempt);
+            }
             else if (kind == "quit" && phase == Phase.Quit)
             {
                 VerifyActiveFixture();
+                binTrial?.Dispose();
+                if (binTrial != null && !binTrial.Detached) throw new InvalidOperationException("Bin observers did not detach.");
                 quitRequested = true;
                 Application.Quit();
             }
@@ -318,6 +375,7 @@ namespace OniPlayerTests
             quitRequested = false;
             channel.Dispose();
             loadControls?.Dispose();
+            binTrial?.Dispose();
             // Native scene loading is asynchronous. An authorized isolated load with no live world is also ours to end.
             if (permit.Scope == "isolated" && (IsActiveFixture() || (phase == Phase.Scene && Game.Instance == null)))
                 Application.Quit();
@@ -326,6 +384,7 @@ namespace OniPlayerTests
         private void OnDestroy()
         {
             loadControls?.Dispose();
+            binTrial?.Dispose();
             host?.Dispose();
             channel?.Dispose();
         }

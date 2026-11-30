@@ -1,0 +1,123 @@
+using System.Text.Json;
+
+namespace MaksymShostak.OniModPipeline.RetailPlayer;
+
+/// <summary>Independent roles and whole-Kelvin thresholds fixed before starting a delivery trial.</summary>
+internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
+    int LowK, int HighK, int PhaseSeconds, bool EnableCeramic)
+{
+    internal void Validate()
+    {
+        if (World < 0 || BinId < 0 || Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
+            LowK < 0 || HighK > 10000 || HighK <= LowK || PhaseSeconds <= 0)
+            throw new InvalidDataException("Invalid Storage Bin fixture roles, limits or simulation deadline.");
+    }
+}
+
+internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic)
+{
+    internal (StorageBinPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
+    {
+        var path = Path.GetFullPath(InventoryPath);
+        SmokeWorkspace.CheckPath(path);
+        // Read the producer mode and the record under one file lease. Both supported launch modes can supply measurements.
+        using var lease = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var header = ModInstallation.ModInstaller.ReadJsonFile<JsonElement>(path);
+        string launch = SmokeEvidence.Text(header, "launchMode") ?? "";
+        var record = SmokeResultReader.Read(path, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, launch,
+            workspace.Scope, StorageBinFixtureEvidence.Scenario);
+        if (SmokeEvidence.Text(record, "status") is not ("passed" or "unavailable") ||
+            SmokeEvidence.Text(record, "observedGameSha256") != workspace.GameHash ||
+            SmokeEvidence.Text(record, "expectedProductSha256") != workspace.ProductHash)
+            throw new InvalidDataException("Select a completed inventory for this exact game, product and fixture.");
+        var facts = record.GetProperty("storageBinFixture");
+        int world = facts.GetProperty("world").GetInt32();
+        if (facts.GetProperty("liveDuplicants").GetInt32() < 1 || facts.GetProperty("looseCeramicStacks").GetInt32() < 2)
+            throw new InvalidDataException("The selected fixture lacks a living Duplicant or two loose ceramic stacks.");
+        var bins = facts.GetProperty("binExamples").EnumerateArray().Where(b => b.GetProperty("cell").GetInt32() == Cell).ToArray();
+        JsonElement bin;
+        if (bins.Length == 1) bin = bins[0];
+        else if (bins.Length == 0 && facts.GetProperty("eligibleBin") is { ValueKind: JsonValueKind.Object } unique &&
+                 unique.GetProperty("cell").GetInt32() == Cell) bin = unique;
+        else throw new InvalidDataException("The designated cell must identify one measured standard Storage Bin.");
+        if (!StorageBinFixtureEvidence.IsStandardBin(bin, world))
+            throw new InvalidDataException("The standard bin must have working temperature controls and positive capacity.");
+        if (!bin.GetProperty("acceptsCeramic").GetBoolean() && !EnableCeramic)
+            throw new InvalidDataException("Ceramic is excluded by the bin's ordinary filter. Enabling it in the copy requires explicit opt-in.");
+        var cold = facts.GetProperty("coldest"); var hot = facts.GetProperty("hottest");
+        var plan = new StorageBinPlan(world, bin.GetProperty("id").GetInt32(), Cell, cold.GetProperty("id").GetInt32(),
+            cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
+            LowK, HighK, PhaseSeconds, EnableCeramic);
+        plan.Validate();
+        if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
+            StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
+            throw new InvalidDataException("The selected range must admit the cold control and exclude the hot source.");
+        return (plan, record.GetProperty("attemptId").GetString()!);
+    }
+}
+
+internal static class StorageBinDelivery
+{
+    internal const string Scenario = "storage-bin-temperature-filter";
+    internal static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
+    internal static bool Allows(StorageBinPlan plan, double kelvin) =>
+        double.IsFinite(kelvin) && kelvin >= 0 && plan.LowK <= Math.Truncate(kelvin) && Math.Truncate(kelvin) < plan.HighK;
+
+    internal static SmokeVerdict Evaluate(StorageBinPlan plan, JsonElement bounded, JsonElement? relaxed)
+    {
+        plan.Validate();
+        var first = CheckPhase(plan, bounded, false);
+        if (first.Status is "failed" or "unavailable") return first;
+        if (relaxed == null) return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
+        var second = CheckPhase(plan, relaxed.Value, true);
+        if (second.Status != "passed") return second;
+        if (relaxed.Value.GetProperty("startTime").GetDouble() < bounded.GetProperty("endTime").GetDouble())
+            return new("failed", "The relaxed trial overlaps the bounded evidence.");
+        return first.Status == "passed"
+            ? new("passed", "A Duplicant supplied the bounded bin with allowed ceramic. The hot source was refused and reached that bin after relaxation.")
+            : first;
+    }
+
+    private static SmokeVerdict CheckPhase(StorageBinPlan plan, JsonElement row, bool relaxed)
+    {
+        if (!row.GetProperty("ready").GetBoolean())
+            return new("unavailable", "The native fixture could not establish the phase: " + SmokeEvidence.Text(row, "reason"));
+        string phase = relaxed ? "relaxed" : "bounded";
+        double start = row.GetProperty("startTime").GetDouble(), end = row.GetProperty("endTime").GetDouble();
+        if (!double.IsFinite(start) || !double.IsFinite(end) || end < start || SmokeEvidence.Text(row, "phase") != phase ||
+            row.GetProperty("binId").GetInt32() != plan.BinId || row.GetProperty("cell").GetInt32() != plan.Cell ||
+            row.GetProperty("world").GetInt32() != plan.World || row.GetProperty("lowK").GetInt32() != plan.LowK ||
+            row.GetProperty("highK").GetInt32() != (relaxed ? 0 : plan.HighK) || !row.GetProperty("acceptsCeramic").GetBoolean())
+            return new("failed", "The observed Storage Bin, effective filter or phase differs from the independent plan.");
+        bool lost = row.GetProperty("lost").GetBoolean(), moved = false, refused = false;
+        foreach (var decision in row.GetProperty("decisions").EnumerateArray())
+        {
+            double time = decision.GetProperty("time").GetDouble(), k = decision.GetProperty("kelvin").GetDouble();
+            if (double.IsFinite(time) && time >= start && time <= end && double.IsFinite(k) && k >= 0 &&
+                decision.GetProperty("source").GetInt32() == plan.HotId && !Allows(plan, k) &&
+                !decision.GetProperty("allowed").GetBoolean()) refused = true;
+        }
+        foreach (var transfer in row.GetProperty("transfers").EnumerateArray())
+        {
+            double before = transfer.GetProperty("beforeKg").GetDouble(), after = transfer.GetProperty("afterKg").GetDouble();
+            double kg = transfer.GetProperty("kg").GetDouble(), k = transfer.GetProperty("kelvin").GetDouble();
+            double choreStart = transfer.GetProperty("choreStart").GetDouble(), completed = transfer.GetProperty("time").GetDouble();
+            int source = transfer.GetProperty("source").GetInt32();
+            bool supplied = transfer.GetProperty("worker").GetInt32() >= 0 && transfer.GetProperty("chore").GetInt32() >= 0 &&
+                transfer.GetProperty("item").GetInt32() >= 0 && SmokeEvidence.Text(transfer, "phase") == phase &&
+                transfer.GetProperty("world").GetInt32() == plan.World && transfer.GetProperty("binId").GetInt32() == plan.BinId &&
+                double.IsFinite(k) && k >= 0 && double.IsFinite(choreStart) && double.IsFinite(completed) &&
+                choreStart >= start && completed >= choreStart && completed <= end &&
+                double.IsFinite(kg) && kg > 0 && double.IsFinite(before) && before >= 0 && double.IsFinite(after) &&
+                after > before && Math.Abs((after - before) - kg) <= Math.Max(0.001, kg * 0.0001);
+            if (!supplied) { lost = true; continue; }
+            if (!relaxed && !Allows(plan, k)) return new("failed", "A Duplicant delivered out-of-range ceramic to the bounded bin.");
+            if (source == (relaxed ? plan.HotId : plan.ColdId) && (relaxed ? !Allows(plan, k) : Allows(plan, k))) moved = true;
+        }
+        if (lost) return new("inconclusive", "An observation was lost or a ceramic transfer could not be attributed to its errand and mass delta.");
+        if (!moved) return new("inconclusive", relaxed ? "No completed Duplicant delivery of the formerly excluded hot source was observed."
+            : "No completed Duplicant delivery of the cold control was observed.");
+        if (!relaxed && !refused) return new("inconclusive", "The bounded run did not record a native rejection of the hot source at this bin.");
+        return new("passed", "Measured phase controls completed.");
+    }
+}

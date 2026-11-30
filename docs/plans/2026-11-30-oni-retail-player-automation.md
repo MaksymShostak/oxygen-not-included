@@ -46,6 +46,8 @@ SLICE-001's isolated-profile controls and the release acceptance checks remain o
 
 The maintainer authorized the Storage Bin delivery trial on this Windows account using fresh private copies of the same Blueprints save.
 The trial can adjust the fixture's building temperature limits or sweep designations.
+After native inspection, the maintainer also authorized enabling only Ceramic in the ordinary material filter of the standard bin at cell 137495 in those private copies.
+The separate Smart Storage Bin retains its original settings.
 Keep the original save, the managed product and formal release evidence separate from the trial's working data and results.
 The scope of this amendment ends at the Storage Bin trial.
 Rocket, construction, save/reload, UI, support reporting and headless qualification retain their original requirements.

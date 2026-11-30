@@ -7,32 +7,52 @@ internal static class StorageBinFixtureEvidence
 {
     internal const string Scenario = "storage-bin-fixture";
 
-    internal static SmokeVerdict Evaluate(JsonElement facts, int world)
+    internal static SmokeVerdict Evaluate(JsonElement facts, int world, double lastTick)
     {
-        if (world < 0 || facts.GetProperty("world").GetInt32() != world)
-            return new("failed", "Fixture inventory and simulation samples refer to different worlds.");
+        double time = facts.GetProperty("time").GetDouble();
+        int workers = facts.GetProperty("liveDuplicants").GetInt32(), bins = facts.GetProperty("bins").GetInt32();
+        int eligible = facts.GetProperty("eligibleBins").GetInt32(), sources = facts.GetProperty("looseCeramicStacks").GetInt32();
+        double total = facts.GetProperty("looseCeramicKg").GetDouble();
+        if (world < 0 || facts.GetProperty("world").GetInt32() != world || !double.IsFinite(time) ||
+            !double.IsFinite(lastTick) || time < lastTick || workers < 0 || bins < 0 || eligible < 0 || eligible > bins ||
+            sources < 0 || !double.IsFinite(total) || total < 0)
+            return new("failed", "The inventory's counts, world or collection time contradict the simulation observation.");
         var missing = new List<string>();
-        if (facts.GetProperty("liveDuplicants").GetInt32() < 1) missing.Add("a living Duplicant in the bin's world");
-        if (facts.GetProperty("eligibleBins").GetInt32() != 1)
+        if (workers < 1) missing.Add("a living Duplicant in the bin's world");
+        if (eligible != 1)
             missing.Add("one identifiable Storage Bin accepting ceramic with free capacity and temperature controls");
         else
         {
             var bin = facts.GetProperty("eligibleBin");
-            if (bin.GetProperty("world").GetInt32() != world || !bin.GetProperty("acceptsCeramic").GetBoolean() ||
-                !bin.GetProperty("hasLimit").GetBoolean() || bin.GetProperty("freeKg").GetDouble() <= 0)
+            if (!IsStandardBin(bin, world) || !bin.GetProperty("acceptsCeramic").GetBoolean())
                 return new("failed", "The selected Storage Bin contradicts the eligibility inventory.");
         }
-        if (facts.GetProperty("looseCeramicStacks").GetInt32() < 2) missing.Add("two loose ceramic stacks");
+        if (sources < 2) missing.Add("two loose ceramic stacks");
         else
         {
             var cold = facts.GetProperty("coldest"); var hot = facts.GetProperty("hottest");
             double coldK = cold.GetProperty("kelvin").GetDouble(), hotK = hot.GetProperty("kelvin").GetDouble();
-            if (cold.GetProperty("kg").GetDouble() <= 0 || hot.GetProperty("kg").GetDouble() <= 0 ||
-                cold.GetProperty("id").GetInt32() == hot.GetProperty("id").GetInt32() ||
-                !double.IsFinite(coldK) || !double.IsFinite(hotK) || Math.Truncate(hotK) <= Math.Truncate(coldK))
+            if (!IsSource(cold) || !IsSource(hot) || coldK > hotK)
+                return new("failed", "The ceramic observations lack valid source identities, mass or temperature.");
+            if (cold.GetProperty("id").GetInt32() == hot.GetProperty("id").GetInt32() || Math.Truncate(hotK) <= Math.Truncate(coldK))
                 missing.Add("distinct source stacks separable at a whole-Kelvin boundary");
         }
         return missing.Count == 0 ? new("passed", "Observed the Storage Bin fixture roles and temperature controls.")
             : new("unavailable", "Fixture needs " + string.Join(", ", missing) + ".");
+    }
+
+    internal static bool IsStandardBin(JsonElement bin, int world) =>
+        SmokeEvidence.Text(bin, "definition") == "StorageLocker" && bin.GetProperty("id").GetInt32() >= 0 &&
+        bin.GetProperty("cell").GetInt32() >= 0 && bin.GetProperty("world").GetInt32() == world &&
+        bin.GetProperty("hasLimit").GetBoolean() && Positive(bin, "freeKg");
+
+    private static bool IsSource(JsonElement source) => source.GetProperty("id").GetInt32() >= 0 &&
+        source.GetProperty("cell").GetInt32() >= 0 && Positive(source, "kg") &&
+        double.IsFinite(source.GetProperty("kelvin").GetDouble()) && source.GetProperty("kelvin").GetDouble() >= 0;
+
+    private static bool Positive(JsonElement item, string name)
+    {
+        double amount = item.GetProperty(name).GetDouble();
+        return double.IsFinite(amount) && amount > 0;
     }
 }

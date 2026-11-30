@@ -15,12 +15,14 @@ namespace OniPlayerTests
         internal string Nonce { get; }
         internal string Scope { get; }
         internal string Scenario { get; }
+        internal JObject? StorageBinPlan { get; }
         internal int HostId { get; }
         internal long HostStartedMs { get; }
         internal System.DateTime DeadlineUtc { get; }
 
-        private RunPermit(string attempt, string nonce, string scope, string scenario, int pid, long startedMs, System.DateTime deadline)
-        { Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; }
+        private RunPermit(string attempt, string nonce, string scope, string scenario, int pid, long startedMs,
+            System.DateTime deadline, JObject? binPlan)
+        { Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; StorageBinPlan = binPlan; }
 
         internal static RunPermit? Read(string accountLocalData)
         {
@@ -40,7 +42,9 @@ namespace OniPlayerTests
             if (!session.HasValue || session.Value < 0 || !InSession(player.Id, session.Value)) return null;
             string id = (string?)auth["attemptId"] ?? "", nonce = (string?)auth["nonce"] ?? "", scope = (string?)auth["profileScope"] ?? "";
             string scenario = (string?)auth["scenario"] ?? "smoke";
-            if (scenario != "smoke" && scenario != "storage-bin-fixture") return null;
+            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter") return null;
+            var binPlan = auth["storageBinPlan"] as JObject;
+            if ((scenario == "storage-bin-temperature-filter") != (binPlan != null)) return null;
             string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();
@@ -50,7 +54,7 @@ namespace OniPlayerTests
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
             if (owner.HasExited || (long?)auth["hostStartedMs"] != startMs) return null;
-            return new RunPermit(id, nonce, scope, scenario, pid, startMs, deadline);
+            return new RunPermit(id, nonce, scope, scenario, pid, startMs, deadline, binPlan);
         }
 
         // The Windows retail Mono Process.SessionId getter returns zero for every process.

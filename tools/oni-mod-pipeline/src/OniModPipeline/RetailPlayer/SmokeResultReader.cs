@@ -23,7 +23,7 @@ internal static class SmokeResultReader
             throw new InvalidDataException("The smoke record must be an object with unique fields.");
         string? status = SmokeEvidence.Text(record, "status");
         string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : "shared-profile-storage-bin";
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario) ||
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario) ||
             record.GetProperty("schemaVersion").GetInt32() != 1 || SmokeEvidence.Text(record, "scenario") != scenario ||
             SmokeEvidence.Text(record, "attemptId") != attemptDirectory.Name ||
             !Guid.TryParseExact(SmokeEvidence.Text(record, "runId"), "N", out _) ||
@@ -34,15 +34,33 @@ internal static class SmokeResultReader
             SmokeEvidence.Text(record, "playerMode") != "windowed" || string.IsNullOrWhiteSpace(SmokeEvidence.Text(record, "reason")) ||
             status is not ("passed" or "failed" or "inconclusive" or "cancelled" or "unavailable"))
             throw new InvalidDataException("The external smoke record has an unsupported schema, scope, identity or outcome.");
-        if (status == "passed")
+        bool completeTrial = scenario == StorageBinDelivery.Scenario && SmokeEvidence.Text(record, "phase") == "complete" &&
+            record.TryGetProperty("bounded", out var trialData) && trialData.ValueKind == JsonValueKind.Object;
+        if (status == "passed" || (scenario == StorageBinFixtureEvidence.Scenario && status == "unavailable") || completeTrial)
         {
             string? runtime = SmokeEvidence.Text(record, "expectedGameSha256");
             string? reference = SmokeEvidence.Text(record, "candidateBuildReferenceSha256");
             string? selection = SmokeEvidence.Text(record, "runtimeSelection"), provider = SmokeEvidence.Text(record, "launchProvider");
             SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
-            if (scenario == StorageBinFixtureEvidence.Scenario &&
-                StorageBinFixtureEvidence.Evaluate(record.GetProperty("storageBinFixture"), record.GetProperty("firstWorld").GetInt32()).Status != "passed")
-                throw new InvalidDataException("The recorded Storage Bin fixture lacks the required native prerequisites.");
+            if (scenario == StorageBinFixtureEvidence.Scenario)
+            {
+                var measured = StorageBinFixtureEvidence.Evaluate(record.GetProperty("storageBinFixture"),
+                    record.GetProperty("firstWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
+                if (measured.Status != status || measured.Reason != SmokeEvidence.Text(record, "reason"))
+                    throw new InvalidDataException("The recorded Storage Bin fixture outcome disagrees with the measured prerequisites.");
+            }
+            if (scenario == StorageBinDelivery.Scenario)
+            {
+                var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire)
+                    ?? throw new InvalidDataException("Missing independent bin plan.");
+                if (!Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
+                    throw new InvalidDataException("Missing source inventory identity.");
+                var second = record.GetProperty("relaxed");
+                var measured = StorageBinDelivery.Evaluate(plan, record.GetProperty("bounded"),
+                    second.ValueKind == JsonValueKind.Null ? null : second);
+                if (measured.Status != status || measured.Reason != SmokeEvidence.Text(record, "reason"))
+                    throw new InvalidDataException("The recorded bin outcome disagrees with its transfer evidence.");
+            }
             if (!IsHash(reference) || !IsHash(SmokeEvidence.Text(record, "buildProvenanceSha256")) ||
                 !CandidateLayout.IsCanonicalRunId(SmokeEvidence.Text(record, "candidateRunId")) ||
                 selection is not ("candidate-reference" or "explicit-compatibility") ||
