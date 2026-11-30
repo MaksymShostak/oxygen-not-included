@@ -38,7 +38,9 @@ namespace OniPlayerTests
             var saved = storeType.GetMethod("Values", Internal)!.Invoke(store, new[] { snap, units });
             JObject Describe(object o) => new JObject { ["enabled"] = (bool)type.GetProperty("UnderConstructionLimit")!.GetValue(o),
                 ["lowK"] = (int)type.GetProperty("MinConstructionTemperature")!.GetValue(o), ["highK"] = (int)type.GetProperty("MaxConstructionTemperature")!.GetValue(o) };
-            return new JObject { ["runtime"] = Describe(runtime!), ["saved"] = Describe(saved!), ["currentSchema"] = !legacy };
+            bool present = snap.GetType().GetProperty("Bytes", Internal)!.GetValue(snap) != null;
+            return new JObject { ["runtime"] = Describe(runtime!), ["saved"] = Describe(saved!), ["currentSchema"] = !legacy,
+                ["settingsSource"] = present ? "options-file" : "product-defaults" };
         }
 
         internal bool MatchesStartup(JObject settings) => (bool)settings["currentSchema"]! && JToken.DeepEquals(settings["runtime"], settings["saved"]) &&

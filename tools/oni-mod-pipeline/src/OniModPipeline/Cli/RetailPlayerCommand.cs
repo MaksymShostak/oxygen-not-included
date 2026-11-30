@@ -176,10 +176,13 @@ internal static class RetailPlayerCommand
                 JsonElement Read(Option<string> path) => SmokeResultReader.Read(result.GetValue(path)!, result.GetValue(candidate)!, result.GetValue(fixture)!,
                     result.GetValue(launch)!, result.GetValue(scope)!, ConstructionDelivery.Scenario);
                 var enabled = Read(on); var disabled = Read(off);
-                var verdict = ConstructionDelivery.Compare(enabled, disabled);
+                var onResult = ConstructionDelivery.Reassess(enabled); var offResult = ConstructionDelivery.Reassess(disabled);
+                var verdict = ConstructionDelivery.Compare(enabled, disabled, onResult, offResult);
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1,
                     comparisonId = enabled.GetProperty("constructionPlan").GetProperty("comparisonId"), candidateDigest = result.GetValue(candidate),
                     fixtureSha256 = result.GetValue(fixture), enabledAttempt = enabled.GetProperty("attemptId"), disabledAttempt = disabled.GetProperty("attemptId"),
+                    evaluationVersion = ConstructionDelivery.CurrentEvaluationVersion, enabledRecorded = enabled.GetProperty("status"),
+                    disabledRecorded = disabled.GetProperty("status"), enabledReassessed = onResult.Status, disabledReassessed = offResult.Status,
                     status = verdict.Status, reason = verdict.Reason }));
                 return verdict.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
             }

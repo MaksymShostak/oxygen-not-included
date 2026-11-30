@@ -225,6 +225,7 @@ internal static class RetailSmokeRunner
                 gameExitCode = exitCode, workingCopyVerified, observersDetached, deliveryStatus = deliveryControls?.Status, deliveryReason = deliveryControls?.Reason,
                 storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt ?? build?.InventoryAttempt,
                 constructionPlan, constructionStartup = Field(identity, "constructionStartup"), construction = constructionRow,
+                constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");

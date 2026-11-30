@@ -177,8 +177,8 @@ namespace OniPlayerTests
                 try
                 {
                     construction.Place(plan, product, constructionStartup);
-                    binTrial = StorageDeliveryTrial.StartConstruction(attempt, plan, product, construction,
-                        () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture());
+                    StorageDeliveryTrial.StartConstruction(attempt, plan, product, construction,
+                        () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
                     phase = Phase.Construction;
                     UnityEngine.Debug.Log("[ONI Player Tests] observing construction " + attempt);
                 }
@@ -186,7 +186,7 @@ namespace OniPlayerTests
                 {
                     var reply = Envelope("construction-observed");
                     UnityEngine.Debug.LogWarning("[ONI Player Tests] construction setup " + ex);
-                    reply["observations"] = new JObject { ["ready"] = false, ["setup"] = construction.Facts.DeepClone(),
+                    reply["observations"] = new JObject { ["ready"] = false, ["setup"] = construction.Facts.DeepClone(), ["cleanupFailed"] = binTrial != null && !binTrial.Detached,
                         ["reason"] = ex is InvalidOperationException ? ex.Message : "The native construction setup was unavailable: " + ex.GetType().Name };
                     pending = channel.ExchangeAsync(reply);
                 }

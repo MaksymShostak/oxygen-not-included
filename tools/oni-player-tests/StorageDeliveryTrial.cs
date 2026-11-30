@@ -84,11 +84,13 @@ namespace OniPlayerTests
         private bool Tracks(Storage destination) => destination != null &&
             (destination == storage || (phase == "bounded" && destination == alternateStorage));
 
-        internal static StorageDeliveryTrial StartConstruction(string attempt, JObject plan, Assembly product, ConstructionFixture fixture, Func<bool> owns)
+        internal static void StartConstruction(string attempt, JObject plan, Assembly product, ConstructionFixture fixture, Func<bool> owns, out StorageDeliveryTrial? installed)
         {
+            installed = null;
             if (active != null || !owns()) throw new InvalidOperationException("The private construction fixture is not selected.");
             var type = product.GetType("DeliveryTemperatureLimit.TemperatureLimit", true);
             var trial = new StorageDeliveryTrial(attempt, plan, fixture.Storage, null, null, type, null, null, owns, fixture);
+            installed = trial;
             active = trial;
             try
             {
@@ -99,7 +101,6 @@ namespace OniPlayerTests
                 fixture.Facts["initialSiteKg"] = fixture.Storage.GetMassAvailable(SimHashes.Ceramic);
                 trial.start = Now;
                 trial.phase = fixture.Enabled ? "bounded" : "relaxed";
-                return trial;
             }
             catch { trial.Dispose(); throw; }
         }
@@ -553,7 +554,8 @@ namespace OniPlayerTests
                 construction.ObserveSite();
                 double end = Math.Min(Now, start + seconds);
                 JArray InWindow(JArray rows) => new JArray(rows.Where(row => (double)row["time"]! <= end).Select(row => row.DeepClone()));
-                return new JObject { ["ready"] = construction.Facts["site"] != null, ["reason"] = "The native site did not register.",
+                bool ready = construction.Facts["site"] != null;
+                return new JObject { ["ready"] = ready, ["reason"] = ready ? null : "The native site did not register.",
                     ["setup"] = construction.Facts.DeepClone(), ["startTime"] = start, ["endTime"] = end,
                     ["lost"] = (firstLoss.HasValue && firstLoss.Value <= end) || storing, ["decisions"] = InWindow(decisions), ["transfers"] = InWindow(transfers) };
             }

@@ -41,6 +41,7 @@ internal sealed record ConstructionSelection(string ComparisonId, bool Enabled, 
 internal static class ConstructionDelivery
 {
     internal const string Scenario = "construction-temperature-filter";
+    internal const int CurrentEvaluationVersion = 2;
     internal static bool Allowed(double k) => double.IsFinite(k) && Math.Truncate(k) >= ConstructionPlan.Minimum && Math.Truncate(k) < ConstructionPlan.Maximum;
 
     internal static bool SettingsMatch(ConstructionPlan p, JsonElement settings)
@@ -57,9 +58,12 @@ internal static class ConstructionDelivery
         s.GetProperty("highK").GetInt32() == (p.Enabled ? ConstructionPlan.Maximum : 0) &&
         (!p.Enabled || s.GetProperty("lowK").GetInt32() == ConstructionPlan.Minimum);
 
-    internal static SmokeVerdict Evaluate(ConstructionPlan p, JsonElement startup, JsonElement row, int world, double lastTick)
+    internal static SmokeVerdict Evaluate(ConstructionPlan p, JsonElement startup, JsonElement row, int world, double lastTick, int version = CurrentEvaluationVersion)
     {
         p.Validate();
+        if (version is not (1 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown construction evaluation version.");
+        if (row.TryGetProperty("cleanupFailed", out var cleanup) && cleanup.ValueKind == JsonValueKind.True)
+            return new("failed", "The construction observers did not detach.");
         if (!SettingsMatch(p, startup)) return new("inconclusive", "The process did not load the expected construction settings, or a restart is pending.");
         if (!row.GetProperty("ready").GetBoolean()) return new("unavailable", SmokeEvidence.Text(row, "reason") ?? "Construction fixture unavailable.");
         var setup = row.GetProperty("setup");
@@ -85,20 +89,23 @@ internal static class ConstructionDelivery
             d.GetProperty("originalRan").GetBoolean() && d.GetProperty("beforeProduct").GetBoolean() && !d.GetProperty("afterProduct").GetBoolean() &&
             !d.GetProperty("allowed").GetBoolean() && SameSite(d.GetProperty("constructionSite")));
         bool lost = row.GetProperty("lost").GetBoolean();
-        double cold = 0, middle = 0, hot = 0;
+        double cold = 0, middle = 0, hot = 0, total = 0;
         foreach (var t in row.GetProperty("transfers").EnumerateArray())
         {
             if (!StorageBinDelivery.IsPhysicalDeposit(target, t, phase, start, end, start) || SmokeEvidence.Text(t, "assignmentPhase") != phase ||
                 !workers.Contains(t.GetProperty("worker").GetInt32()) || !SameSite(t.GetProperty("constructionSite"))) { lost = true; continue; }
             int source = t.GetProperty("source").GetInt32();
             double k = t.GetProperty("kelvin").GetDouble(), kg = t.GetProperty("kg").GetDouble();
+            total += kg;
             if (p.Enabled && !Allowed(k)) return new("failed", "A Duplicant delivered out-of-range ceramic to the temperature-limited construction site.");
             if (source == p.ColdId && Allowed(k)) cold += kg;
             else if (source == p.MiddleId && Allowed(k)) middle += kg;
             else if (source == p.HotId && k >= ConstructionPlan.Maximum) hot += kg;
-            else lost = true;
+            // A native deposit from mixed or unknown lineage still counts against site demand.
+            // It earns neither positive control. A forbidden temperature fails regardless of its source.
+            else if (source != -1 || version == 1) lost = true;
         }
-        if (lost || cold > 100.01 || middle > 100.01 || hot > 1000.01 || cold + middle + hot > 400.04)
+        if (lost || cold > 100.01 || middle > 100.01 || hot > 1000.01 || total > 400.04 || (version >= 2 && p.Enabled && total > 200.02))
             return new("inconclusive", "The construction supplies could not be reconciled to their marked piles and site demand.");
         if (p.Enabled && end >= start + p.PhaseSeconds && cold + middle > 0 && refused)
             return new("passed", "A Duplicant supplied allowed ceramic and the product rejected the otherwise eligible hot source at the blueprint.");
@@ -127,23 +134,39 @@ internal static class ConstructionDelivery
         return true;
     }
 
-    internal static SmokeVerdict Compare(JsonElement enabled, JsonElement disabled)
+    internal static SmokeVerdict Reassess(JsonElement record)
+    {
+        var recorded = new SmokeVerdict(record.GetProperty("status").GetString()!, record.GetProperty("reason").GetString()!);
+        if (recorded.Status == "failed" || SmokeEvidence.Text(record, "phase") != "complete" ||
+            !record.TryGetProperty("construction", out var row) || row.ValueKind != JsonValueKind.Object) return recorded;
+        var p = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
+        var measured = Evaluate(p, record.GetProperty("constructionStartup"), row, record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
+        return StorageBinDelivery.Reconcile(measured, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
+            record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
+    }
+
+    internal static SmokeVerdict Compare(JsonElement enabled, JsonElement disabled, SmokeVerdict onVerdict, SmokeVerdict offVerdict)
     {
         ConstructionPlan Plan(JsonElement record) => record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire)
             ?? throw new InvalidDataException("Missing construction arm.");
         var on = Plan(enabled); var off = Plan(disabled);
         if (!on.Enabled || off.Enabled || (on with { Enabled = false }) != off)
             throw new InvalidDataException("Select enabled and disabled arms of the same construction comparison and fixture.");
-        foreach (string field in new[] { "candidateDigest", "candidateRunId", "fixtureSha256", "inventoryAttemptId", "gameBuild", "observedGameSha256",
-            "expectedCompanionSha256", "expectedProductSha256", "launchMode", "playerMode", "profileScope", "activeMods", "activeDlc" })
+        foreach (string field in new[] { "candidateDigest", "candidateRunId", "fixtureSha256", "inventoryAttemptId",
+            "expectedGameSha256", "expectedCompanionSha256", "expectedProductSha256", "launchMode", "playerMode", "profileScope" })
             if (!JsonElement.DeepEquals(enabled.GetProperty(field), disabled.GetProperty(field))) throw new InvalidDataException("Different construction controls: " + field);
         if (SmokeEvidence.Text(enabled, "runId") == SmokeEvidence.Text(disabled, "runId") ||
-            SmokeEvidence.Text(enabled, "attemptId") == SmokeEvidence.Text(disabled, "attemptId") ||
-            (enabled.GetProperty("processId").GetInt32() == disabled.GetProperty("processId").GetInt32() &&
-             enabled.GetProperty("processStartedUtc").GetDateTimeOffset() == disabled.GetProperty("processStartedUtc").GetDateTimeOffset()))
+            SmokeEvidence.Text(enabled, "attemptId") == SmokeEvidence.Text(disabled, "attemptId"))
             throw new InvalidDataException("Construction controls must come from distinct runs, attempts and player processes.");
-        if (SmokeEvidence.Text(enabled, "status") != "passed" || SmokeEvidence.Text(disabled, "status") != "passed")
+        if (onVerdict.Status == "failed") return onVerdict;
+        if (offVerdict.Status == "failed") return offVerdict;
+        if (onVerdict.Status != "passed" || offVerdict.Status != "passed")
             return new("inconclusive", "Both independent construction arms must complete with their required controls.");
+        foreach (string field in new[] { "gameBuild", "observedGameSha256", "activeMods", "activeDlc" })
+            if (!JsonElement.DeepEquals(enabled.GetProperty(field), disabled.GetProperty(field))) throw new InvalidDataException("Different construction loadout: " + field);
+        if (enabled.GetProperty("processId").GetInt32() == disabled.GetProperty("processId").GetInt32() &&
+            enabled.GetProperty("processStartedUtc").GetDateTimeOffset() == disabled.GetProperty("processStartedUtc").GetDateTimeOffset())
+            throw new InvalidDataException("The same player process supplied both construction arms.");
         var a = enabled.GetProperty("construction").GetProperty("setup").GetProperty("site");
         var b = disabled.GetProperty("construction").GetProperty("setup").GetProperty("site");
         if (!JsonElement.DeepEquals(a.GetProperty("priority"), b.GetProperty("priority")) ||

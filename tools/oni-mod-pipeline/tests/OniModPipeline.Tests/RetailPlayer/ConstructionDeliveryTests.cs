@@ -21,6 +21,10 @@ public sealed class ConstructionDeliveryTests
     [Arguments(true, "reserved-pile", "failed")]
     [Arguments(false, "completion-only", "inconclusive")]
     [Arguments(true, "short-window", "inconclusive")]
+    [Arguments(false, "hot-and-unattributed", "passed")]
+    [Arguments(false, "unattributed-only", "inconclusive")]
+    [Arguments(true, "unattributed-forbidden", "failed")]
+    [Arguments(false, "cleanup-failure", "failed")]
     public async Task Evaluate_RequiresEffectiveStartupAndAttributedConstructionSupply(bool enabled, string trial, string expected)
     {
         var p = Plan(enabled);
@@ -38,11 +42,16 @@ public sealed class ConstructionDeliveryTests
             kelvin = hot ? 336 : 253, choreStart = 100, time = 110, constructionSite = trial == "other-blueprint" ? site with { siteId = 51 } : site };
         var decision = new { time = 102, source = 13, kelvin = 336, binId = 50, world = 0, cell = 40, originalRan = true,
             beforeProduct = true, afterProduct = false, allowed = false, constructionSite = site };
-        var row = JsonSerializer.SerializeToElement(new { ready = true, lost = false, startTime = 99, endTime = enabled && trial != "short-window" ? 144 : 120,
+        var sample = move with { source = -1, item = 77, beforeKg = 100, afterKg = 200, kelvin = 320 };
+        var moves = trial switch { "completion-only" => [], "hot-and-unattributed" or "unattributed-forbidden" => new[] { move, sample },
+            "unattributed-only" => [sample], _ => [move] };
+        var row = JsonSerializer.SerializeToElement(new { ready = true, lost = false, cleanupFailed = trial == "cleanup-failure", startTime = 99, endTime = enabled && trial != "short-window" ? 144 : 120,
             setup = new { nativeTryPlace = true, selectedBlueprint = "InsulationTile", initialSiteKg = 0, settings, site, workers = new[] { 25 }, piles, fetchListCompleteTime = 109 },
-            decisions = trial == "no-refusal" || !enabled ? [] : new[] { decision }, transfers = trial == "completion-only" ? [] : new[] { move } });
+            decisions = trial == "no-refusal" || !enabled ? [] : new[] { decision }, transfers = moves });
         var result = ConstructionDelivery.Evaluate(p, JsonSerializer.SerializeToElement(settings), row, 0, 97);
         await Assert.That(result.Status).IsEqualTo(expected);
+        if (trial == "hot-and-unattributed")
+            await Assert.That(ConstructionDelivery.Evaluate(p, JsonSerializer.SerializeToElement(settings), row, 0, 97, 1).Status).IsEqualTo("inconclusive");
     }
 
     [Test]
@@ -60,14 +69,17 @@ public sealed class ConstructionDeliveryTests
             return JsonSerializer.SerializeToElement(new { constructionPlan = p, runId = enabled ? "on" : "off", attemptId = enabled ? "a" : "b",
                 processId = enabled || trial == "same-process" ? 10 : 20, processStartedUtc = "2026-11-30T12:00:00Z",
                 candidateDigest = "candidate", candidateRunId = "release", fixtureSha256 = "save", inventoryAttemptId = "basis", gameBuild = 764961,
-                observedGameSha256 = "game", expectedCompanionSha256 = "qa", expectedProductSha256 = "product", launchMode = "unattended",
+                observedGameSha256 = "game", expectedGameSha256 = "game", expectedCompanionSha256 = "qa", expectedProductSha256 = "product", launchMode = "unattended",
                 playerMode = "windowed", profileScope = "isolated", activeMods = enabled && trial == "different-loadout" ? new[] { "other" } : ["same"],
                 activeDlc = new[] { "base" }, status = "passed",
                 construction = new { setup = new { site = new { priority = trial == "different-priority" && !enabled ? 9 : 5 }, workers = new[] { 25 } } } }, StorageBinDelivery.Wire);
         }
         bool paired;
-        try { paired = ConstructionDelivery.Compare(Arm(true), Arm(false)).Status == "passed"; }
+        var pass = new SmokeVerdict("passed", "Synthetic arm passed.");
+        try { paired = ConstructionDelivery.Compare(Arm(true), Arm(false), pass, pass).Status == "passed"; }
         catch (InvalidDataException) { paired = false; }
         await Assert.That(paired).IsEqualTo(valid);
+        if (trial == "matched")
+            await Assert.That(ConstructionDelivery.Compare(Arm(true), Arm(false), new("failed", "Forbidden delivery."), new("inconclusive", "No control.")).Status).IsEqualTo("failed");
     }
 }

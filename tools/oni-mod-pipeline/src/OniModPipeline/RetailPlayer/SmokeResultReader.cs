@@ -53,7 +53,8 @@ internal static class SmokeResultReader
                     throw new InvalidDataException("The construction result lacks its independent fixture or observations.");
                 var plan = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
                 var arm = ConstructionDelivery.Evaluate(plan, record.GetProperty("constructionStartup"), record.GetProperty("construction"),
-                    record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
+                    record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble(),
+                    record.TryGetProperty("constructionEvaluationVersion", out var rule) ? rule.GetInt32() : 1);
                 var terminal = StorageBinDelivery.Reconcile(arm, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
                     record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
                 if (arm.Status != SmokeEvidence.Text(record, "deliveryStatus") || arm.Reason != SmokeEvidence.Text(record, "deliveryReason") ||
