@@ -24,6 +24,8 @@ namespace OniPlayerTests
         private readonly Tag ceramic;
         private readonly int world, binId, cell, low, high, coldId, hotId, seconds;
         private readonly Dictionary<int, int> lineage = new Dictionary<int, int>();
+        private readonly Dictionary<int, int> parentStack = new Dictionary<int, int>();
+        private readonly HashSet<int> mixedStacks = new HashSet<int>();
         private readonly Dictionary<FetchChore, Job> jobs = new Dictionary<FetchChore, Job>();
         private readonly HashSet<string> seenDecisions = new HashSet<string>();
         private readonly List<MethodBase> hooks = new List<MethodBase>();
@@ -46,11 +48,11 @@ namespace OniPlayerTests
 
         private sealed class Job
         {
-            internal readonly int Worker, Chore;
+            internal readonly int Worker, Chore, Generation, PickedItem;
             internal readonly double Started;
             internal readonly string Phase;
-            internal Job(int worker, int chore, double started, string stage)
-            { Worker = worker; Chore = chore; Started = started; Phase = stage; }
+            internal Job(int worker, int chore, double started, string stage, int generation, int pickedItem)
+            { Worker = worker; Chore = chore; Started = started; Phase = stage; Generation = generation; PickedItem = pickedItem; }
         }
 
         private StorageBinTrial(string attempt, JObject plan, Storage target, TreeFilterable ordinaryFilter,
@@ -131,6 +133,13 @@ namespace OniPlayerTests
                 type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
                 if ((int)type.GetProperty("LowLimit")!.GetValue(limit) != low || (int)type.GetProperty("HighLimit")!.GetValue(limit) != high)
                     throw new InvalidOperationException("The building did not apply the bounded range.");
+                if (copy != null && !receiverFilter.ContainsTag(trial.ceramic))
+                {
+                    var expectedTags = new HashSet<Tag>(receiverFilter.AcceptedTags) { trial.ceramic };
+                    receiverFilter.AddTagToFilter(trial.ceramic);
+                    if (!expectedTags.SetEquals(receiverFilter.AcceptedTags))
+                        throw new InvalidOperationException("The new bin's material filter changed outside the approved tag.");
+                }
                 if (!wasAccepted)
                 {
                     var expected = new HashSet<Tag>(filter.AcceptedTags) { trial.ceramic };
@@ -270,7 +279,9 @@ namespace OniPlayerTests
                 if (worker == null || worker.GetComponent<MinionIdentity>() == null ||
                     !StorageBinFixture.InWorld(worker, t.world, out _)) return;
                 if (t.jobs.Count >= 128) { t.lost = true; return; }
-                t.jobs[__instance] = new Job(worker.GetComponent<KPrefabID>().InstanceID, __instance.id, Now, t.phase);
+                int id = worker.GetComponent<KPrefabID>().InstanceID;
+                var selected = t.phase == "bounded" && t.sweeps != null ? t.sweeps.BeginJob(__instance, context, id) : (0, -1);
+                t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2);
             }
             catch (Exception) { t.lost = true; }
         }
@@ -328,6 +339,7 @@ namespace OniPlayerTests
                 if (__state < 0) return;
                 if (__result.KPrefabID == null || Id(__result) < 0 || t.lineage.Count >= 512) { t.lost = true; return; }
                 t.lineage[Id(__result)] = __state;
+                if (Id(__result) != Id(__instance)) t.parentStack[Id(__result)] = Id(__instance);
             }
             catch (Exception) { t.lost = true; }
         }
@@ -337,7 +349,10 @@ namespace OniPlayerTests
             var t = active;
             if (t == null || __instance.KPrefabID == null || pickupable == null || pickupable.KPrefabID == null) return;
             // A merge with other material makes the surviving stack unsuitable as proof of one marked source.
-            if (t.Root(__instance) != t.Root(pickupable))
+            int a = t.Root(__instance), b = t.Root(pickupable);
+            if ((a >= 0 || b >= 0) && Id(__instance) != Id(pickupable))
+            { t.mixedStacks.Add(Id(__instance)); t.mixedStacks.Add(Id(pickupable)); }
+            if (a != b)
             { t.lineage.Remove(Id(__instance)); t.lineage.Remove(Id(pickupable)); }
         }
 
@@ -347,6 +362,19 @@ namespace OniPlayerTests
             internal float Kelvin, Mass, Before;
             internal Job? Assignment;
             internal bool NativeTakeStore;
+            internal bool SelectedLineage;
+        }
+
+        private bool DescendedFrom(int item, int source)
+        {
+            if (source < 0) return false;
+            for (int i = 0; i <= parentStack.Count && !mixedStacks.Contains(item); i++)
+            {
+                if (item == source) return true;
+                if (!parentStack.TryGetValue(item, out int parent)) break;
+                item = parent;
+            }
+            return false;
         }
 
         private static void BeforePartialMerge(Storage dest_storage, GameObject source_go, PrimaryElement source_pe, out List<int>? __state)
@@ -374,7 +402,7 @@ namespace OniPlayerTests
             var t = active;
             if (t == null || !__runOriginal || !__result || __state == null) return;
             // This native path exchanges mass and heat directly, without passing through Take, Absorb or Store.
-            foreach (int id in __state) t.lineage.Remove(id);
+            foreach (int id in __state) { t.lineage.Remove(id); t.mixedStacks.Add(id); }
             t.lost = true;
         }
 
@@ -391,8 +419,10 @@ namespace OniPlayerTests
                 t.storing = true;
                 bool paired = t.delivering != null && ReferenceEquals(t.delivering.Taken, pickup) &&
                     NativePatchCallers.DirectCaller(StoreMethod) == CompleteMethod;
+                var assignment = paired ? t.delivering?.Worker : null;
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
-                    Before = __instance.GetMassAvailable(SimHashes.Ceramic), NativeTakeStore = paired, Assignment = paired ? t.delivering?.Worker : null };
+                    Before = __instance.GetMassAvailable(SimHashes.Ceramic), NativeTakeStore = paired, Assignment = assignment,
+                    SelectedLineage = assignment != null && t.DescendedFrom(Id(pickup), assignment.PickedItem) };
                 if (paired) t.delivering!.Taken = null;
             }
             catch (Exception) { t.lost = true; }
@@ -414,6 +444,7 @@ namespace OniPlayerTests
                     ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
                     ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,
                     ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass,
+                    ["generation"] = job?.Generation ?? 0, ["pickedItem"] = job?.PickedItem ?? -1, ["selectedLineage"] = __state.SelectedLineage,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
                 if (t.phase == "bounded" && ((int)__state.Kelvin < t.low || (int)__state.Kelvin >= t.high)) t.forbidden = true;
@@ -426,7 +457,7 @@ namespace OniPlayerTests
             catch (Exception) { t.lost = true; }
         }
 
-        internal bool CanReport => lost || sweeps?.Lost == true || forbidden || Now - start >= seconds ||
+        internal bool CanReport => lost || (phase == "bounded" && sweeps?.Lost == true) || forbidden || Now - start >= seconds ||
             (phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(transfers)) : hotDelivered);
 
         internal JObject Report()
@@ -442,6 +473,8 @@ namespace OniPlayerTests
                     (phase == "bounded" && sweeps?.LostBy(deadline) == true),
                 ["startTime"] = start, ["endTime"] = Math.Min(reported, deadline), ["reportedAt"] = reported,
                 ["copySettings"] = copyFixture?.Facts.DeepClone(), ["sweeps"] = phase == "bounded" && sweeps != null ? Segment(sweeps.Choices, false) : new JArray(),
+                ["sweepExamples"] = sweeps?.Examples.DeepClone(), ["pairedRanges"] = sweeps?.Paired ?? 0, ["offeredContexts"] = sweeps?.Contexts ?? 0,
+                ["chosenContexts"] = sweeps?.Selections ?? 0, ["assignments"] = sweeps?.Assignments ?? 0,
                 ["sweepRanges"] = sweeps?.Ranges ?? 0, ["firstBinRejections"] = sweeps?.RejectedFirst ?? 0,
                 ["receiverAcceptances"] = sweeps?.AcceptedReceiver ?? 0,
                 ["decisions"] = Segment(decisions, false), ["transfers"] = Segment(transfers, false), ["outstandingJobs"] = jobs.Count,

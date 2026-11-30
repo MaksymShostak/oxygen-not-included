@@ -62,7 +62,10 @@ namespace OniPlayerTests
                 if (cells.Length == 0 || cells.Any(c => !Grid.IsValidCell(c) || Grid.WorldIdx[c] != world || Grid.Solid[c] ||
                     Grid.Objects[c, (int)def.ObjectLayer] != null)) continue;
                 if (cells.Any(occupiedByWorker.Contains)) continue;
-                if (def.IsValidBuildLocation(null!, site, Orientation.Neutral, false, out _)) return site;
+                var preview = def.BuildingPreview;
+                if (preview != null && def.IsValidPlaceLocation(preview, Grid.CellToPosCBC(site, Grid.SceneLayer.Building),
+                    Orientation.Neutral, false, out _) &&
+                    def.IsValidBuildLocation(preview, site, Orientation.Neutral, false, out _)) return site;
             }
             return -1;
         }
@@ -79,7 +82,7 @@ namespace OniPlayerTests
             Facts["receiverId"] = Receiver.GetComponent<KPrefabID>().InstanceID;
             Facts["receiverBeforeHigh"] = Value(type, receiver, "HighLimit");
             Facts["sourceCopyLow"] = Value(type, source, "LowLimit"); Facts["sourceCopyHigh"] = Value(type, source, "HighLimit");
-            Facts["boundedCopy"] = Copy();
+            Facts["boundedCopy"] = Copy("bounded");
             Facts["copiedLow"] = Value(type, receiver, "LowLimit"); Facts["copiedHigh"] = Value(type, receiver, "HighLimit");
             SetSource(type, source, rejectLow, rejectHigh);
             Facts["sourceAfterLow"] = Value(type, source, "LowLimit"); Facts["sourceAfterHigh"] = Value(type, source, "HighLimit");
@@ -96,7 +99,7 @@ namespace OniPlayerTests
             SetSource(type, source, low, 0);
             Facts["clearSourceLow"] = Value(type, source, "LowLimit");
             Facts["clearSourceHigh"] = Value(type, source, "HighLimit");
-            Facts["disabledCopy"] = Copy();
+            Facts["disabledCopy"] = Copy("disabled");
             Facts["clearedLow"] = Value(type, receiver, "LowLimit"); Facts["clearedHigh"] = Value(type, receiver, "HighLimit");
             SetSource(type, source, rejectLow, rejectHigh);
             Facts["sourceAfterClearLow"] = Value(type, source, "LowLimit"); Facts["sourceAfterClearHigh"] = Value(type, source, "HighLimit");
@@ -104,8 +107,23 @@ namespace OniPlayerTests
             Facts["independentClearedHigh"] = Value(type, receiver, "HighLimit");
         }
 
-        private bool Copy() => CopyBuildingSettings.ApplyCopy(Receiver.GetComponent<KPrefabID>(), Source.gameObject,
-            Source.GetComponent<KPrefabID>(), Source.GetComponent<CopyBuildingSettings>());
+        private bool Copy(string stage)
+        {
+            var sourceFilter = Source.GetComponent<TreeFilterable>(); var receiverFilter = Receiver.GetComponent<TreeFilterable>();
+            var expected = new HashSet<Tag>(receiverFilter.AcceptedTags) { ElementLoader.FindElementByHash(SimHashes.Ceramic).tag };
+            if (!expected.SetEquals(sourceFilter.AcceptedTags))
+                throw new InvalidOperationException("Copy Settings would change ordinary materials beyond the authorized Ceramic tag.");
+            JArray Tags(TreeFilterable target) => JArray.FromObject(target.AcceptedTags.Select(t => t.Name).OrderBy(t => t, StringComparer.Ordinal).ToArray());
+            var filters = new JObject { ["sourceBefore"] = Tags(sourceFilter), ["receiverBefore"] = Tags(receiverFilter) };
+            var result = CopyBuildingSettings.ApplyCopy(Receiver.GetComponent<KPrefabID>(), Source.gameObject,
+                Source.GetComponent<KPrefabID>(), Source.GetComponent<CopyBuildingSettings>());
+            if (!expected.SetEquals(sourceFilter.AcceptedTags) || !expected.SetEquals(receiverFilter.AcceptedTags))
+                throw new InvalidOperationException("The ordinary material filters differ from the authorized copy.");
+            Facts["ordinaryFiltersVerified"] = true;
+            filters["sourceAfter"] = Tags(sourceFilter); filters["receiverAfter"] = Tags(receiverFilter);
+            Facts[stage + "Filters"] = filters;
+            return result;
+        }
 
         private static int Value(Type type, Component value, string property) => (int)type.GetProperty(property)!.GetValue(value);
 

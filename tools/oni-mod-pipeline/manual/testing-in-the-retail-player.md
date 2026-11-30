@@ -127,8 +127,11 @@ Read back the result with `--scenario storage-bin-temperature-filter`.
 
 For an authorized two-bin fixture, use `storage-bin-fallback` with the same inventory and limits and its separate `--shared-profile-storage-bin-fallback` opt-in or an isolated profile.
 ONI places one new standard bin on a validated empty site and uses its normal Copy Settings action for both a bounded range and a cleared range.
+Both native placement and build checks must accept the non-replacing site.
+The runner records the ordinary material tags before and after each copy and refuses a prospective change beyond Ceramic.
 The original bin changes range after each copy so the receiver's stored limits can be checked independently.
 A fallback pass requires the same native sweep to reject the first destination, append a successful context for the second, and lead to that Duplicant's attributed deposit there.
+The selected search generation, concrete pickup, worker and chore must agree with the stored item and its tracked splits.
 Read back the result with `--scenario storage-bin-fallback-copy`.
 
 ### Inspect the smoke record

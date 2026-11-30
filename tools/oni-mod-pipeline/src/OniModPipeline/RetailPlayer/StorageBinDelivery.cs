@@ -87,6 +87,12 @@ internal static class StorageBinDelivery
         if (first.Status == "passed" && plan.AddFallback)
         {
             var copy = relaxed.Value.GetProperty("copySettings");
+            var boundedCopy = bounded.GetProperty("copySettings");
+            foreach (string key in new[] { "definition", "world", "sourceId", "sourceCell", "receiverId", "receiverCell", "boundedCopy",
+                "receiverBeforeHigh", "sourceCopyLow", "sourceCopyHigh", "copiedLow", "copiedHigh", "independentLow",
+                "independentHigh", "sourceAfterLow", "sourceAfterHigh", "ordinaryFiltersVerified", "boundedFilters" })
+                if (!JsonElement.DeepEquals(copy.GetProperty(key), boundedCopy.GetProperty(key)))
+                    return new("failed", "Bounded Copy Settings evidence changed between phases.");
             if (copy.GetProperty("receiverId").GetInt32() != receiverPlan.BinId || copy.GetProperty("receiverCell").GetInt32() != receiverPlan.Cell)
                 return new("failed", "The relaxed Copy Settings receiver differs from the bounded receiver.");
             return StorageBinFallback.EvaluateCopyAndSweep(plan, copy, bounded);
