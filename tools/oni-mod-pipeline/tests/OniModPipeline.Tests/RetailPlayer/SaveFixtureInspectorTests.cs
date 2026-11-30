@@ -14,12 +14,14 @@ public sealed class SaveFixtureInspectorTests
     [Arguments("missing-tile", false)]
     [Arguments("both-disabled", false)]
     [Arguments("unknown-component-layout", false)]
+    [Arguments("legacy-36", true)]
     public async Task Read_UsesTheProducerSchemaAndIndependentObjectGroups(string fixture, bool distinct)
     {
         using var temp = new TemporaryDirectory();
         string path = temp.GetPath("colony.sav"); var bytes = Save(fixture); File.WriteAllBytes(path, bytes);
         string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
         var result = SaveFixtureInspector.Read(path, digest, CancellationToken.None);
+        if (fixture == "legacy-36") await Assert.That(result.Minor).IsEqualTo(36);
         await Assert.That(result.Sha256).IsEqualTo(digest);
         await Assert.That(result.PersistenceFixture).IsEqualTo(distinct ? "distinct-producer-bounds-present" : "unavailable");
         await Assert.That(result.Targets[0].SavedId).IsEqualTo(101);
@@ -31,6 +33,7 @@ public sealed class SaveFixtureInspectorTests
     [Arguments("wrong-hash")]
     [Arguments("duplicate-directory")]
     [Arguments("bad-component-size")]
+    [Arguments("empty-colony")]
     public async Task Read_RejectsAmbiguousTruncatedOrMismatchedInput(string fixture)
     {
         using var temp = new TemporaryDirectory();
@@ -42,8 +45,9 @@ public sealed class SaveFixtureInspectorTests
     private static byte[] Save(string fixture)
     {
         using var stream = new MemoryStream(); using var file = new BinaryWriter(stream, Encoding.UTF8, true);
-        var header = JsonSerializer.SerializeToUtf8Bytes(new { saveMajorVersion = 7, saveMinorVersion = 38,
-            colonyGuid = "67cf8ece-a104-4521-a276-69ad75009c7f", dlcIds = new[] { "EXPANSION1_ID" } });
+        int minor = fixture == "legacy-36" ? 36 : 38;
+        var header = JsonSerializer.SerializeToUtf8Bytes(new { saveMajorVersion = 7, saveMinorVersion = minor,
+            colonyGuid = fixture == "empty-colony" ? Guid.Empty.ToString() : "67cf8ece-a104-4521-a276-69ad75009c7f", dlcIds = new[] { "EXPANSION1_ID" } });
         file.Write(744825); file.Write(header.Length); file.Write(1); file.Write(1); file.Write(header);
         void Text(BinaryWriter w, string value) { var s = Encoding.UTF8.GetBytes(value); w.Write(s.Length); w.Write(s); }
         const string limit = "DeliveryTemperatureLimit.TemperatureLimit";
@@ -56,7 +60,7 @@ public sealed class SaveFixtureInspectorTests
         using (var z = new ZLibStream(stream, CompressionLevel.Fastest, true))
         using (var body = new BinaryWriter(z))
         {
-            void Marker() { body.Write("KSAV"u8); body.Write(7); body.Write(38); }
+            void Marker() { body.Write("KSAV"u8); body.Write(7); body.Write(minor); }
             Marker(); int count = fixture == "missing-tile" ? 1 : 2; body.Write(count);
             for (int i = 0; i < count; i++)
             {

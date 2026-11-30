@@ -16,6 +16,10 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("parent-world", "passed", "failed", "inconclusive")]
     [Arguments("no-tile-opportunity", "passed", "passed", "inconclusive")]
     [Arguments("out-of-range", "passed", "passed", "failed")]
+    [Arguments("missing-checkpoint-digest", "passed", "failed", "inconclusive")]
+    [Arguments("write-other-session", "passed", "failed", "inconclusive")]
+    [Arguments("wrong-terminal-scene", "passed", "failed", "inconclusive")]
+    [Arguments("sentinel-stopped-on-mismatch", "passed", "failed", "inconclusive")]
     public async Task Evaluate_SeparatesProducerDataSerializedBytesAndSupplies(string test, string first, string roundTrip, string supplies)
     {
         string sha = new('a',64), colony = new('b',64), other = new('c',64), otherSha = new('d',64), outputSha = new('e',64);
@@ -28,20 +32,23 @@ public sealed class SaveReloadEvidenceTests
             lowK = reload && !tile && test == "stale-bin" ? 0 : lo, highK = hi };
         var before = new { bin = Target(b,false, 0, test == "incorrect-first-load" ? 20 : 303), tile = Target(t,true,t.LowK ?? 0,t.HighK ?? 0),
             colony, loadedHash = sha, generation = 1, frame = 10, nativeGame = 101 };
-        var written = new { bin = Target(b,false,245,315), tile = Target(t,true,283,323) };
-        var sentinel = new { colony = test == "wrong-colony" ? colony : other, loadedHash = otherSha, generation = 2, nativeGame = 102,
+        var written = new { bin = Target(b,false,245,315), tile = Target(t,true,283,323), colony, loadedHash = sha,
+            generation = test == "write-other-session" ? 9 : 1, nativeGame = 101 };
+        var sentinel = new { colony = test is "wrong-colony" or "sentinel-stopped-on-mismatch" ? colony : other, loadedHash = otherSha, generation = 2, nativeGame = 102,
             frame = 50, markedBinPresent = false, firstTime = 13, lastTime = 15, fromMenu = true };
-        var reloaded = new { bin = Target(b,false,245,315,true), tile = Target(t,true,283,323,true), colony, loadedHash = outputSha,
+        var reloaded = new { bin = Target(b,false,245,315,true), tile = Target(t,true,283,323,true), colony, loadedHash = outputSha, activeWorld = 0,
             generation = test == "same-generation" ? 2 : 3, frame = 80, nativeGame = 103, firstTime = 19, lastTime = 21, fromMenu = true };
         object Deposit(bool tile) => new { binId = tile ? 20 : 10, world = tile ? 3 : 0, cell = tile ? 505 : 111, element = "Ceramic",
             persistedLowK = tile ? 283 : 245, effectiveHighK = tile ? 323 : 315, phase = "bounded", assignmentPhase = "bounded",
             nativeTakeStore = true, worker = 14, chore = 85, item = 50, kg = 20, beforeKg = 100, afterKg = 120, kelvin = test == "out-of-range" ? 339 : 300,
             choreStart = 25, time = 30 };
-        var facts = JsonSerializer.SerializeToElement(new { before, written, sentinel, reloaded, checkpointSha256 = outputSha,
+        var facts = JsonSerializer.SerializeToElement(new { before, written, sentinel, reloaded, lastStage = test == "wrong-terminal-scene" ? "sentinel" : "checkpoint", terminalWorld = 0,
+            checkpointSha256 = test == "missing-checkpoint-digest" ? null : outputSha,
             supply = new { startTime = 23, endTime = 35, lost = false, transfers = test == "no-tile-opportunity" ? new[] { Deposit(false) } : [Deposit(false), Deposit(true)] } });
         var disk = JsonSerializer.SerializeToElement(new { build = 764961, sha256 = test == "wrong-checkpoint" ? sha : outputSha, colonyIdentitySha256 = colony,
             targets = new[] { new { savedId = 10, x = 5, y = 6, prefab = "StorageLocker", hasStoredLimit = true, lowK = 245, highK = 315 },
                 new { savedId = 20, x = 7, y = 8, prefab = "StorageTile", hasStoredLimit = true, lowK = 283, highK = 323 } } });
+        if (test == "sentinel-stopped-on-mismatch") facts = JsonSerializer.SerializeToElement(new { before, written, sentinel, checkpointSha256 = outputSha });
         var observed = SaveReloadEvidence.Evaluate(p, facts, disk, 764961);
         await Assert.That((observed.FirstLoad.Status, observed.RoundTrip.Status, observed.Deliveries.Status)).IsEqualTo((first, roundTrip, supplies));
     }

@@ -89,20 +89,27 @@ internal static class SaveReloadEvidence
             "The original bin limits survived first load and the previously unconfigured tile initialized disabled.");
         int bl = p.Bin.LowK == 245 && p.Bin.HighK == 315 ? 247 : 245, bh = bl == 245 ? 315 : 317;
         int tl = tile.LowK == 283 && tile.HighK == 323 ? 281 : 283, th = tl == 283 ? 323 : 325;
-        if (!f.TryGetProperty("written", out var written) || checkpoint == null || checkpoint.Value.ValueKind != JsonValueKind.Object)
+        if (!f.TryGetProperty("written", out var written))
             return new(first, trip, delivery);
-        if (!Snapshot(written) || SmokeEvidence.Text(checkpoint.Value, "sha256") != SmokeEvidence.Text(f, "checkpointSha256") ||
+        if (!Snapshot(written) || SmokeEvidence.Text(written, "colony") != p.Colony || SmokeEvidence.Text(written, "loadedHash") != p.SourceHash ||
+            Generation(written) != Generation(before) || written.GetProperty("nativeGame").GetInt32() != before.GetProperty("nativeGame").GetInt32())
+            return new(first, new("failed", "The write observations do not belong to the initial source session and designated settings."), delivery);
+        if (checkpoint == null || checkpoint.Value.ValueKind != JsonValueKind.Object) return new(first, trip, delivery);
+        string? sha = SmokeEvidence.Text(f, "checkpointSha256");
+        if (sha is not { Length: 64 } || !sha.All(Uri.IsHexDigit) || SmokeEvidence.Text(checkpoint.Value, "sha256") != sha ||
             SmokeEvidence.Text(checkpoint.Value, "colonyIdentitySha256") != p.Colony || checkpoint.Value.GetProperty("build").GetInt32() != gameBuild ||
             !DiskRole(p.Bin, "StorageLocker", bl, bh) || !DiskRole(tile, "StorageTile", tl, th) ||
             (p.DisabledBin != null && !DiskRole(p.DisabledBin, "StorageLocker", p.DisabledBin.LowK!.Value, 0)))
             return new(first, new("failed", "The native checkpoint bytes or saved target limits differ from the intended settings."), delivery);
-        if (!f.TryGetProperty("sentinel", out var sentinel) || !f.TryGetProperty("reloaded", out var reload)) return new(first, trip, delivery);
-        if (SmokeEvidence.Text(sentinel, "colony") != p.SentinelColony || SmokeEvidence.Text(reload, "colony") != p.Colony ||
-            SmokeEvidence.Text(sentinel, "loadedHash") != p.SentinelHash || SmokeEvidence.Text(reload, "loadedHash") != SmokeEvidence.Text(f, "checkpointSha256") ||
-            !(Generation(before) < Generation(sentinel) && Generation(sentinel) < Generation(reload)) ||
-            sentinel.GetProperty("markedBinPresent").GetBoolean() ||
-            !(before.GetProperty("frame").GetInt32() < sentinel.GetProperty("frame").GetInt32() && sentinel.GetProperty("frame").GetInt32() < reload.GetProperty("frame").GetInt32()) ||
-            sentinel.GetProperty("lastTime").GetDouble() <= sentinel.GetProperty("firstTime").GetDouble() ||
+        if (!f.TryGetProperty("sentinel", out var sentinel)) return new(first, trip, delivery);
+        if (SmokeEvidence.Text(sentinel, "colony") != p.SentinelColony || SmokeEvidence.Text(sentinel, "loadedHash") != p.SentinelHash ||
+            Generation(before) >= Generation(sentinel) || sentinel.GetProperty("markedBinPresent").GetBoolean() || !sentinel.GetProperty("fromMenu").GetBoolean() ||
+            before.GetProperty("frame").GetInt32() >= sentinel.GetProperty("frame").GetInt32() || sentinel.GetProperty("lastTime").GetDouble() <= sentinel.GetProperty("firstTime").GetDouble())
+            return new(first, new("failed", "The observed intervening colony, session or loaded bytes differ from the selected control."), delivery);
+        if (!f.TryGetProperty("reloaded", out var reload)) return new(first, trip, delivery);
+        if (SmokeEvidence.Text(reload, "colony") != p.Colony || SmokeEvidence.Text(reload, "loadedHash") != sha ||
+            Generation(reload) <= Generation(sentinel) || sentinel.GetProperty("frame").GetInt32() >= reload.GetProperty("frame").GetInt32() ||
+            SmokeEvidence.Text(f, "lastStage") != "checkpoint" || f.GetProperty("terminalWorld").GetInt32() != reload.GetProperty("activeWorld").GetInt32() ||
             reload.GetProperty("lastTime").GetDouble() <= reload.GetProperty("firstTime").GetDouble() ||
             new[] { before, sentinel, reload }.Select(s => s.GetProperty("nativeGame").GetInt32()).Distinct().Count() != 3 ||
             !sentinel.GetProperty("fromMenu").GetBoolean() || !reload.GetProperty("fromMenu").GetBoolean() || !Snapshot(reload))

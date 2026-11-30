@@ -21,6 +21,8 @@ namespace OniPlayerTests
         private static readonly MethodInfo Pause = AccessTools.DeclaredMethod(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Pause));
         private static readonly MethodInfo Unpause = AccessTools.DeclaredMethod(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Unpause));
         private static readonly MethodInfo GameSpawn = AccessTools.DeclaredMethod(typeof(Game), "OnSpawn");
+        private static readonly MethodInfo Footprint = AccessTools.DeclaredMethod(typeof(KMod.Manager), "MatchFootprint");
+        private static readonly MethodInfo ReadSave = AccessTools.DeclaredMethod(typeof(SaveLoader), "Load", new[] { typeof(IReader) });
         private static readonly MethodInfo ModalShow = AccessTools.DeclaredMethod(typeof(KModalScreen), "OnShow");
         private static readonly MethodInfo ModalMenuShow = AccessTools.DeclaredMethod(typeof(KModalButtonMenu), "OnShow");
         private static readonly MethodInfo FormatEvents = AccessTools.DeclaredMethod(typeof(KMod.Manager), "MakeEventList",
@@ -31,6 +33,7 @@ namespace OniPlayerTests
         private readonly KMod.Label companion;
         private readonly string attempt;
         private readonly bool allowSavedModNotice;
+        private KMod.Event[]? matchedSaveEvents;
         private readonly LoadPauseOwnership pauses = new LoadPauseOwnership();
         private SpeedControlScreen? speedOwner;
         private Notice? opening;
@@ -57,6 +60,7 @@ namespace OniPlayerTests
             try
             {
                 var h = controls.harmony;
+                if (allowSavedModNotice) h.Patch(Footprint, prefix: Hook(nameof(BeforeFootprint)), finalizer: Hook(nameof(AfterFootprint)));
                 h.Patch(Notify, prefix: Hook(nameof(BeforeNotice)), finalizer: Hook(nameof(AfterNotice)));
                 h.Patch(PopulateDialog, postfix: Hook(nameof(AfterPopup)));
                 foreach (var show in new[] { ModalShow, ModalMenuShow })
@@ -98,6 +102,26 @@ namespace OniPlayerTests
             { Game = game; Title = title; Body = body; Previous = previous; }
         }
 
+        private static void BeforeFootprint(KMod.Manager __instance, out bool __state)
+        {
+            var self = active; __state = false;
+            if (self == null || !self.allowSavedModNotice) return;
+            self.matchedSaveEvents = null;
+            try { __state = __instance == Global.Instance.modManager && __instance.events.Count == 0 && NativePatchCallers.DirectCaller(Footprint) == ReadSave; }
+            catch (Exception ex) { self.StopObserving(ex); }
+        }
+
+        private static void AfterFootprint(KMod.Manager __instance, bool __state, bool __runOriginal, Exception? __exception)
+        {
+            var self = active;
+            if (self == null || !__state || !__runOriginal || __exception != null) return;
+            try
+            {
+                if (FixtureNoticePolicy.IsSavedModAdvisory(__instance.events)) self.matchedSaveEvents = __instance.events.ToArray();
+            }
+            catch (Exception ex) { self.StopObserving(ex); }
+        }
+
         private static void BeforeNotice(KMod.Manager __instance, string title, string message_format, out Notice? __state)
         {
             __state = null;
@@ -110,9 +134,14 @@ namespace OniPlayerTests
                     title != (string)STRINGS.UI.FRONTEND.MOD_DIALOGS.SAVE_GAME_MODS_DIFFER.TITLE ||
                     message_format != (string)STRINGS.UI.FRONTEND.MOD_DIALOGS.SAVE_GAME_MODS_DIFFER.MESSAGE) return;
                 bool own = FixtureNoticePolicy.IsOnlyNewCompanion(__instance.events, self.companion);
-                bool saved = !own && self.allowSavedModNotice && NativePatchCallers.DirectCaller(Notify) == GameSpawn &&
-                    FixtureNoticePolicy.IsSavedModAdvisory(__instance.events);
-                if (!own && !saved) return;
+                bool saved = !own && self.allowSavedModNotice && self.matchedSaveEvents != null && NativePatchCallers.DirectCaller(Notify) == GameSpawn &&
+                    self.matchedSaveEvents.SequenceEqual(__instance.events) && FixtureNoticePolicy.IsSavedModAdvisory(__instance.events);
+                if (!own && !saved)
+                {
+                    if (self.allowSavedModNotice) UnityEngine.Debug.LogWarning("[ONI Player Tests] saved-mod notice awaiting operator " + self.attempt +
+                        " events=" + string.Join(",", __instance.events.Select(e => e.event_type.ToString()).Distinct().Take(8).ToArray()));
+                    return;
+                }
                 var stack = Stack;
                 if (stack == null) return;
                 var rendered = (string)FormatEvents.Invoke(null, new object[] { new List<KMod.Event>(__instance.events) });
@@ -167,13 +196,10 @@ namespace OniPlayerTests
         {
             var d = n.Dialog;
             if (d == null || d.GetType() != typeof(ConfirmDialogScreen) || !d.deactivateOnConfirmAction || d.onDeactivateCB != null) return false;
-            if (n.SavedDifferences)
-            {
-                var ok = typeof(ConfirmDialogScreen).GetField("confirmButton", Fields)?.GetValue(d) as GameObject;
-                var cancel = typeof(ConfirmDialogScreen).GetField("cancelButton", Fields)?.GetValue(d) as GameObject;
-                var extra = typeof(ConfirmDialogScreen).GetField("configurableButton", Fields)?.GetValue(d) as GameObject;
-                if (ok == null || !ok.activeInHierarchy || (cancel != null && cancel.activeInHierarchy) || (extra != null && extra.activeInHierarchy)) return false;
-            }
+            var ok = typeof(ConfirmDialogScreen).GetField("confirmButton", Fields)?.GetValue(d) as GameObject;
+            var cancel = typeof(ConfirmDialogScreen).GetField("cancelButton", Fields)?.GetValue(d) as GameObject;
+            var extra = typeof(ConfirmDialogScreen).GetField("configurableButton", Fields)?.GetValue(d) as GameObject;
+            if (ok == null || !ok.activeInHierarchy || (cancel != null && cancel.activeInHierarchy) || (extra != null && extra.activeInHierarchy)) return false;
             // A mod can replace callbacks or text even on the original instance. Recheck immediately before OK.
             foreach (string name in new[] { "confirmAction", "cancelAction", "configurableAction" })
             {
@@ -276,7 +302,7 @@ namespace OniPlayerTests
             if (active != this) return;
             active = null;
             Detached = true;
-            foreach (var target in new[] { Notify, PopulateDialog, ModalShow, ModalMenuShow, Pause, Unpause })
+            foreach (var target in new[] { Footprint, Notify, PopulateDialog, ModalShow, ModalMenuShow, Pause, Unpause })
             {
                 try
                 {
@@ -292,7 +318,8 @@ namespace OniPlayerTests
     internal static class FixtureNoticePolicy
     {
         internal static bool IsSavedModAdvisory(List<KMod.Event> events) => events.Count > 0 && events.Count <= 128 &&
-            events.All(e => !string.IsNullOrWhiteSpace(e.mod.id) && (e.event_type == KMod.EventType.ExpectedActive || e.event_type == KMod.EventType.ExpectedInactive));
+            events.All(e => !string.IsNullOrWhiteSpace(e.mod.id) && (e.event_type == KMod.EventType.ExpectedActive || e.event_type == KMod.EventType.ExpectedInactive ||
+                e.event_type == KMod.EventType.NotFound || e.event_type == KMod.EventType.OutOfOrder));
 
         internal static bool IsOnlyNewCompanion(List<KMod.Event> events, KMod.Label expected)
         {

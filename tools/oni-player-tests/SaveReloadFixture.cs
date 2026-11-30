@@ -153,16 +153,43 @@ namespace OniPlayerTests
                 (int)written["tile"]!["lowK"]! != tl || (int)written["tile"]!["highK"]! != th)
                 throw new InvalidOperationException("The marked targets did not apply the requested checkpoint bounds.");
             // A manual save skips autosave pruning and keeps the selected source pointer. Stock ONI also creates its normal colony summary/preview.
-            string saved = SaveLoader.Instance.Save(Checkpoint, false, false);
+            string saved;
+            using (var history = new PrivateSaveHistory(Checkpoint, Path.GetFileName(Path.GetDirectoryName(Checkpoint))))
+            {
+                saved = history.Save(Checkpoint);
+                if (!history.Detached) throw new InvalidOperationException("The private history redirect did not detach.");
+                Facts["historyPrivate"] = true;
+            }
             if (!string.Equals(Path.GetFullPath(saved), Checkpoint, StringComparison.OrdinalIgnoreCase) || !File.Exists(Checkpoint) ||
                 !string.Equals(Path.GetFullPath(SaveLoader.GetActiveSaveFilePath()), original, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The native save did not finish at the private output with the original copy still selected.");
             CheckpointHash = Hash(Checkpoint); Facts["checkpointSha256"] = CheckpointHash;
+            WriteProgress("saved");
         }
 
-        internal void EnterMenu()
+        internal void WriteProgress(string stage)
+        {
+            string path = Path.Combine(Path.GetDirectoryName(Checkpoint)!, "save-" + stage + ".json");
+            RequireOrdinaryPath(path);
+            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var writer = new StreamWriter(file, new System.Text.UTF8Encoding(false));
+            writer.Write(Facts.ToString(Newtonsoft.Json.Formatting.None));
+        }
+
+        internal bool PreviewFinished()
+        {
+            var preview = new FileInfo(Path.ChangeExtension(Checkpoint, ".png"));
+            return !Game.Instance.timelapser.CapturingTimelapseScreenshot && preview.Exists && preview.Length > 0;
+        }
+
+        internal void EnterMenu(string stage)
         {
             var pause = PauseScreen.Instance ?? throw new InvalidOperationException("ONI's normal exit-to-menu route is unavailable.");
+            if (!pause.IsScreenActive() || !SpeedControlScreen.Instance.IsPaused) throw new InvalidOperationException("ONI's native pause menu is not active.");
+            // StopBE dereferences every registered SaveLoadRoot. Never invoke it on an already destroyed entry.
+            int stale = SaveLoader.Instance.saveManager.GetLists().Values.Sum(list => list.Count(root => root == null));
+            Facts[stage + "StaleRoots"] = stale; WriteProgress(stage + "-before-menu");
+            if (stale != 0) throw new InvalidOperationException($"ONI's scene teardown contains {stale} destroyed save roots. The private checkpoint is retained.");
             AccessTools.DeclaredMethod(typeof(PauseScreen), "OnQuitConfirm", new[] { typeof(bool) }).Invoke(pause, new object[] { false });
         }
         internal void SawMenu()
@@ -179,6 +206,7 @@ namespace OniPlayerTests
                 b.GetComponent<KPrefabID>().InstanceID == (int)plan["bin"]!["id"]!);
             if ((string?)state["colony"] != (string?)plan["sentinelColony"] || (string?)state["loadedHash"] != (string?)plan["sentinelHash"])
                 throw new InvalidOperationException("The intervening colony differs from its independent identity.");
+            WriteProgress("sentinel");
         }
         internal void ObserveReload(JObject ticks)
         {
@@ -187,6 +215,7 @@ namespace OniPlayerTests
             if ((string?)state["loadedHash"] != CheckpointHash) throw new InvalidOperationException("The reloaded private checkpoint bytes changed.");
             BinStorage = Find(plan["bin"]!, StorageLockerConfig.ID).GetComponent<Storage>();
             TileStorage = Find(chosenTile!, StorageTileConfig.ID).GetComponent<Storage>();
+            WriteProgress("reloaded");
         }
         internal (int Low, int High) Bounds(Storage s)
         {

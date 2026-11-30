@@ -14,7 +14,7 @@ namespace OniPlayerTests
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
-        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, SideScreen, SaveMenu, SaveNext, SaveSupply, Quit }
+        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, SideScreen, SaveReady, SaveQuiesce, SaveMenu, SaveNext, SaveSupply, Quit }
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
@@ -43,6 +43,8 @@ namespace OniPlayerTests
         private string saveStage = "source", nextSaveStage = "";
         private JObject? transitionTicks;
         private Game? departingGame;
+        private int pauseFrame;
+        private float transitionStarted, nextMenuDiagnostic;
         private JObject? constructionStartup;
         private JObject? finalBounded;
         private GameClock? sampledClock;
@@ -91,8 +93,37 @@ namespace OniPlayerTests
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
                     PrepareBinTrial();
                 }
+                else if (phase == Phase.SaveReady || phase == Phase.SaveQuiesce)
+                {
+                    VerifySampleSource();
+                    try
+                    {
+                        if (Time.realtimeSinceStartup - transitionStarted > 45) throw new InvalidOperationException("The native safe-save or preview completion control did not settle.");
+                        var pause = PauseScreen.Instance;
+                        if (Time.frameCount <= pauseFrame + 1 || pause == null || !pause.IsScreenActive() || !SpeedControlScreen.Instance.IsPaused) return;
+                        if (phase == Phase.SaveReady)
+                        {
+                            if (!Game.Instance.CanSave()) return;
+                            saveTrial!.Save();
+                            UnityEngine.Debug.Log("[ONI Player Tests] wrote native checkpoint " + attempt);
+                            ReturnForSave("sentinel");
+                        }
+                        else
+                        {
+                            if (saveStage == "source" && !saveTrial!.PreviewFinished()) return;
+                            saveTrial!.EnterMenu(saveStage); nextMenuDiagnostic = Time.realtimeSinceStartup + 4; phase = Phase.SaveMenu;
+                        }
+                    }
+                    catch (Exception ex) { FinishSave(ex); }
+                }
                 else if (phase == Phase.SaveMenu)
                 {
+                    if (Time.realtimeSinceStartup >= nextMenuDiagnostic)
+                    {
+                        nextMenuDiagnostic = Time.realtimeSinceStartup + 15;
+                        UnityEngine.Debug.Log("[ONI Player Tests] awaiting main menu " + attempt + " game=" + (Game.Instance != null) +
+                            " menu=" + (MainMenu.Instance != null && MainMenu.Instance.gameObject.activeInHierarchy));
+                    }
                     if (Game.Instance != null)
                     {
                         if (!ReferenceEquals(Game.Instance, departingGame) || (!string.IsNullOrEmpty(SaveLoader.GetActiveSaveFilePath()) && !IsActiveFixture()))
@@ -226,9 +257,7 @@ namespace OniPlayerTests
                 {
                     SaveReloadFixture.RequireOrdinaryPath(saveTrial.Sentinel);
                     if (Hash(saveTrial.Sentinel) != (string?)permit.SavePlan["sentinelHash"]) throw new InvalidOperationException("The private intervening save changed.");
-                    saveTrial.Save();
-                    UnityEngine.Debug.Log("[ONI Player Tests] wrote native checkpoint " + attempt);
-                    ReturnForSave("sentinel");
+                    OpenSavePause(); phase = Phase.SaveReady;
                 }
                 catch (Exception ex) { FinishSave(ex); }
             }
@@ -300,7 +329,14 @@ namespace OniPlayerTests
         private void ReturnForSave(string stage)
         {
             VerifySampleSource(); nextSaveStage = stage; departingGame = Game.Instance;
-            saveTrial!.EnterMenu(); phase = Phase.SaveMenu;
+            OpenSavePause(); phase = Phase.SaveQuiesce;
+        }
+
+        private void OpenSavePause()
+        {
+            var pause = PauseScreen.Instance ?? throw new InvalidOperationException("The game's pause screen is unavailable.");
+            if (!pause.IsScreenActive()) pause.Show(true);
+            pauseFrame = Time.frameCount; transitionStarted = Time.realtimeSinceStartup;
         }
 
         private void FinishSave(Exception? error)

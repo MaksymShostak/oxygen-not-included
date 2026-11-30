@@ -44,13 +44,13 @@ foreach ($trial in 'companion-only','similar-title','steam-copy','missing-mod','
 }
 'Only the single newly enabled Local QA event was admitted.'
 $savedPolicy = $qa.GetType('OniPlayerTests.FixtureNoticePolicy', $true).GetMethod('IsSavedModAdvisory', [Reflection.BindingFlags]'NonPublic,Static')
-foreach ($change in 'ExpectedActive','ExpectedInactive','LoadError','RestartRequested','OutOfOrder') {
+foreach ($change in 'ExpectedActive','ExpectedInactive','NotFound','OutOfOrder','LoadError','RestartRequested','InstallFailed') {
     $events = [Activator]::CreateInstance($listType)
     $entry = [Activator]::CreateInstance($eventType)
     $eventType.GetField('mod').SetValue($entry, $expected)
     $eventType.GetField('event_type').SetValue($entry, [Enum]::Parse($kind, $change))
     $events.Add($entry)
     $arguments = [object[]]::new(1); $arguments[0] = $events
-    if ($savedPolicy.Invoke($null, $arguments) -ne ($change -in 'ExpectedActive','ExpectedInactive')) { throw "Unexpected saved-mod advisory decision for $change." }
+    if ($savedPolicy.Invoke($null, $arguments) -ne ($change -in 'ExpectedActive','ExpectedInactive','NotFound','OutOfOrder')) { throw "Unexpected saved-mod advisory decision for $change." }
 }
-'Only expected active or inactive saved-mod entries qualified for the scoped notice.'
+'Only expected loadout differences, missing saved entries and saved order differences qualified for the scoped notice.'

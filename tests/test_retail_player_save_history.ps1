@@ -1,0 +1,41 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)] [string] $CompanionAssembly, [Parameter(Mandatory)] [string] $ManagedDirectory)
+
+# Verify the QA transformation on actual Harmony instructions. The probe never invokes a game save.
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath $ManagedDirectory).Path
+$game = [Reflection.Assembly]::LoadFrom([IO.Path]::Combine($root, 'Assembly-CSharp.dll'))
+$first = [Reflection.Assembly]::LoadFrom([IO.Path]::Combine($root, 'Assembly-CSharp-firstpass.dll'))
+$h = [Reflection.Assembly]::LoadFrom([IO.Path]::Combine($root, '0Harmony.dll'))
+$qa = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $CompanionAssembly).Path)
+$flags = [Reflection.BindingFlags]'Static,NonPublic,Public'
+$util = $game.GetType('Util')
+if ($null -eq $util) { $util = $first.GetType('Util', $true) }
+$original = $util.GetMethod('RootFolder', $flags, $null, [Type[]]@(), $null)
+$type = $qa.GetType('OniPlayerTests.PrivateSaveHistory', $true)
+$replace = $type.GetMethod('ReplaceRoot', $flags)
+$route = $type.GetMethod('HistoryRoot', $flags)
+$instruction = $h.GetType('HarmonyLib.CodeInstruction', $true)
+$constructor = $instruction.GetConstructor([Type[]]@([Reflection.Emit.OpCode], [object]))
+$listType = [Collections.Generic.List`1].MakeGenericType($instruction)
+foreach ($count in 2,3,4) {
+    $items = [Activator]::CreateInstance($listType)
+    for ($i = 0; $i -lt $count; $i++) {
+        $items.Add($constructor.Invoke([object[]]@([Reflection.Emit.OpCodes]::Call, $original)))
+    }
+    $arguments = [object[]]::new(1); $arguments[0] = $items
+    $refused = $false
+    try { $changed = $replace.Invoke($null, $arguments) } catch { $refused = $true }
+    if ($refused -ne ($count -ne 3)) { throw "Unexpected history rewrite decision for $count root accesses." }
+    if (!$refused) {
+        foreach ($op in $changed) {
+            if ($instruction.GetField('operand').GetValue($op) -ne $route) { throw 'An original shared history root survived the replacement.' }
+        }
+    }
+}
+$inactiveRefused = $false
+try { $null = $route.Invoke($null, $null) } catch {
+    if ($_.Exception.GetBaseException().Message -like '*no longer owns*') { $inactiveRefused = $true } else { throw }
+}
+if (!$inactiveRefused) { throw 'An inactive route supplied a history path.' }
+'Only the exact three native root reads redirect, and an inactive route supplies no shared path.'
