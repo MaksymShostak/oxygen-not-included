@@ -12,9 +12,9 @@ Hot rock stays with the hot rock. Cold supplies stay cold. Duplicants remain fre
 [img]https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc3Yes.png[/img] [img]https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc4Yes.png[/img] [img]https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc5Yes.png[/img]
 
 [b]Localisation:[/b] English + 18 translated locales, selected automatically from ONI's language setting.
-Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Italian, Japanese, Korean, Polish, Portuguese & Brazilian Portuguese, Spanish, Thai, Turkish, Ukrainian and Vietnamese.
+Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Italian, Japanese, Korean, Polish, Brazilian Portuguese (also used for Portuguese), Spanish, Thai, Turkish, Ukrainian and Vietnamese.
 
-[b]Targets the November Quality of Life update (U60).[/b] Automated checks exercise the released game's delivery and storage code.
+[b]Requires the November Quality of Life update, build 764025 or later.[/b] Automated checks exercise the released game's delivery and storage code.
 
 [hr][/hr]
 
@@ -26,9 +26,9 @@ Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Itali
 
 [*] [b]Optional Construction Limits:[/b] Apply the same rules to construction materials so Duplicants do not carry furnace-hot building material into the cold room you have spent forty cycles cooling.
 
-[*] [b]Thermo Sensor-Style Controls:[/b] Set independent [b]At least[/b] and [b]Below[/b] thresholds directly from the building side-screen, with °C / °F / K labels, copy-settings support, a one-click [b]Clear[/b] button, and a live plain-language summary of the active range.
+[*] [b]Thermo Sensor-Style Controls:[/b] Set independent [b]At least[/b] and [b]Below[/b] thresholds directly from the building side-screen, with °C / °F / K labels, copy-settings support, a one-click [b]Clear[/b] button, and a [b]?[/b] button that explains the active range. Hover, focus, or pin the help to read it.
 
-[*] [b]Keyboard-Friendly UI:[/b] Tab between fields, Enter to commit and Escape to cancel without sacrificing WASD panning or Space to pause. The camera controls have been formally released from temperature-box custody.
+[*] [b]Keyboard-Friendly UI:[/b] Tab between fields, Enter to commit and Escape to cancel. WASD panning and Space to pause work when you are outside the temperature fields. The camera controls have been formally released from temperature-box custody.
 [/list]
 
 [hr][/hr]
@@ -44,11 +44,11 @@ Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Itali
 
 [*] [b]Clean Colony State Between Loads:[/b] Transient runtime tracking is cleared between colony sessions while saved temperature limits and mod settings remain intact. No haunted Storage Bins; no accidental exorcism of your actual settings.
 
-[*] [b]Rebuilt Temperature UI:[/b] The side-screen now uses independent [b]At least[/b] and [b]Below[/b] values, external unit labels, live range summaries, warning feedback for inverted limits, dedicated clearing, and reliable keyboard handling.
+[*] [b]Rebuilt Temperature UI:[/b] The side-screen now uses independent [b]At least[/b] and [b]Below[/b] values, external unit labels, range help, a warning for equal limits, validation for reversed limits, dedicated clearing, and reliable keyboard handling.
 
 [*] [b]Safer Startup & Storage Discovery:[/b] Defensive checks protect the mod's game hooks during startup and colony refreshes, while compatible storage targets introduced by other mods can be discovered dynamically.
 
-[*] [b]Fast Track Compatibility:[/b] Peter Han's [url=https://github.com/peterhaneve/ONIMods/tree/main/FastTrack][i]Fast Track[/i][/url] is optional. Support is best-effort. Fast Track Beta 0.18.6.0 calls game APIs that changed in U60 when its default pickup and reachability options are enabled. No Fast Track settings combination has completed in-game checks for this release. Leave Fast Track disabled when using it on U60.
+[*] [b]Fast Track Compatibility:[/b] Peter Han's [url=https://github.com/peterhaneve/ONIMods/tree/main/FastTrack][i]Fast Track[/i][/url] is optional. Support is best-effort. Fast Track Beta 0.18.6.0 calls game APIs that changed in the November Quality of Life update when its default pickup and reachability options are enabled. No Fast Track settings combination has completed in-game checks for this release. Leave Fast Track disabled when playing with this release.
 
 [*] [b]Built-In Localisation:[/b] English plus 18 translated locales are bundled with the mod and follow ONI's selected language automatically. Meep's interpretive-dance translation programme has been retired.
 [/list]
@@ -63,7 +63,7 @@ The in-game Mod Options dialog provides:
 
 [*] [b]Construction Material Limits:[/b] Choose whether temperature restrictions also apply to materials delivered to blueprints.
 
-[*] [b]Temperature Previews:[/b] Preview values in Celsius, Fahrenheit, or Kelvin with automatic conversion, and reset the mod's options to their defaults in one click.
+[*] [b]Temperature Previews:[/b] Preview values in Celsius, Fahrenheit, or Kelvin using ONI's display units. Restore defaults changes the draft. Choose [b]Save settings[/b] and restart ONI to apply your changes.
 [/list]
 
 [hr][/hr]
@@ -74,7 +74,7 @@ If something goes thermally sideways, open Mod Options and choose [b]Report a bu
 
 Reports are generated locally and nothing is uploaded automatically. The standard report does not read [i]Player.log[/i]; the clearly labelled [b]Include game log (optional)[/b] can include a bounded, best-effort-redacted log excerpt for harder failures.
 
-Review the report on your computer, then attach it to the GitHub bug-report form.
+Choose [b]Continue to GitHub[/b] to create a fresh local report and prefill the bug form with its summary. To inspect a report first, choose [b]Advanced troubleshooting[/b] and [b]Create local report[/b]. The reporting screen shows whether the log excerpt was included, shortened, or unavailable. You decide whether to attach the full file.
 
 Duplicants cannot currently be included in the diagnostic bundle, despite repeated requests from colony management.
 

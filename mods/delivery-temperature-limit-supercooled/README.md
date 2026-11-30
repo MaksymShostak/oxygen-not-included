@@ -20,9 +20,9 @@ Duplicants remain free to make entirely different mistakes.
 ![Base game supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/VanillaYes.png) ![Spaced Out! supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc1Yes.png) ![The Frosty Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc2Yes.png) ![The Bionic Booster Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc3Yes.png) ![The Prehistoric Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc4Yes.png) ![The Aquatic Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc5Yes.png)
 
 **Localisation:** English + 18 translated locales, selected automatically from ONI's language setting.
-Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Italian, Japanese, Korean, Polish, Portuguese & Brazilian Portuguese, Spanish, Thai, Turkish, Ukrainian and Vietnamese.
+Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Italian, Japanese, Korean, Polish, Brazilian Portuguese (also used for Portuguese), Spanish, Thai, Turkish, Ukrainian and Vietnamese.
 
-**Targets the November Quality of Life update (U60).**
+**Requires the November Quality of Life update, build 764025 or later.**
 Automated checks exercise the released game's delivery and storage code.
 
 ---
@@ -34,8 +34,10 @@ Automated checks exercise the released game's delivery and storage code.
 - **Temperature-Aware Errands:** Materials outside a target's allowed range are excluded from its delivery errands.
   "It's the nearest rock" is no longer a valid defence when the nearest rock is trying to cook the Sleet Wheat.
 - **Optional Construction Limits:** Apply the same rules to construction materials so Duplicants do not carry furnace-hot building material into the cold room you have spent forty cycles cooling.
-- **Thermo Sensor-Style Controls:** Set independent **At least** and **Below** thresholds directly from the building side-screen, with °C / °F / K labels, copy-settings support, a one-click **Clear** button, and a live plain-language summary of the active range.
-- **Keyboard-Friendly UI:** Tab between fields, Enter to commit and Escape to cancel without sacrificing WASD panning or Space to pause.
+- **Thermo Sensor-Style Controls:** Set independent **At least** and **Below** thresholds directly from the building side-screen, with °C / °F / K labels, copy-settings support, a one-click **Clear** button, and a **?** button that explains the active range.
+  Hover, focus, or pin the help to read it.
+- **Keyboard-Friendly UI:** Tab between fields, Enter to commit and Escape to cancel.
+  WASD panning and Space to pause work when you are outside the temperature fields.
   The camera controls have been formally released from temperature-box custody.
 
 ---
@@ -53,13 +55,13 @@ The basic idea is unchanged; quite a lot underneath it is not.
   Thanks to [ShyLion](https://steamcommunity.com/id/shylion) for helping prevent the next unexpected orbital sauna.
 - **Clean Colony State Between Loads:** Transient runtime tracking is cleared between colony sessions while saved temperature limits and mod settings remain intact.
   No haunted Storage Bins; no accidental exorcism of your actual settings.
-- **Rebuilt Temperature UI:** The side-screen now uses independent **At least** and **Below** values, external unit labels, live range summaries, warning feedback for inverted limits, dedicated clearing, and reliable keyboard handling.
+- **Rebuilt Temperature UI:** The side-screen now uses independent **At least** and **Below** values, external unit labels, range help, a warning for equal limits, validation for reversed limits, dedicated clearing, and reliable keyboard handling.
 - **Safer Startup & Storage Discovery:** Defensive checks protect the mod's game hooks during startup and colony refreshes, while compatible storage targets introduced by other mods can be discovered dynamically.
 - **Fast Track Compatibility:** Peter Han's [*Fast Track*](https://github.com/peterhaneve/ONIMods/tree/main/FastTrack) is optional.
   Support is best-effort.
-  Fast Track Beta 0.18.6.0 calls game APIs that changed in U60 when its default pickup and reachability options are enabled.
+  Fast Track Beta 0.18.6.0 calls game APIs that changed in the November Quality of Life update when its default pickup and reachability options are enabled.
   No Fast Track settings combination has completed in-game checks for this release.
-  Leave Fast Track disabled when using it on U60.
+  Leave Fast Track disabled when playing with this release.
 - **Built-In Localisation:** English plus 18 translated locales are bundled with the mod and follow ONI's selected language automatically.
   Meep's interpretive-dance translation programme has been retired.
 
@@ -72,7 +74,9 @@ The in-game Mod Options dialog provides:
 - **Temperature-Aware "Lacks Resources":** Choose whether the warning also considers your temperature limits.
   Disable it if you prefer the lightest possible late-game warning checks.
 - **Construction Material Limits:** Choose whether temperature restrictions also apply to materials delivered to blueprints.
-- **Temperature Previews:** Preview values in Celsius, Fahrenheit, or Kelvin with automatic conversion, and reset the mod's options to their defaults in one click.
+- **Temperature Previews:** Preview values in Celsius, Fahrenheit, or Kelvin using ONI's display units.
+  Restore defaults changes the draft.
+  Choose **Save settings** and restart ONI to apply your changes.
 
 ---
 
@@ -83,7 +87,10 @@ If something goes thermally sideways, open Mod Options and choose **Report a bug
 Reports are generated locally and nothing is uploaded automatically.
 The standard report does not read *Player.log*; the clearly labelled **Include game log (optional)** can include a bounded, best-effort-redacted log excerpt for harder failures.
 
-Review the report on your computer, then attach it to the GitHub bug-report form.
+Choose **Continue to GitHub** to create a fresh local report and prefill the bug form with its summary.
+To inspect a report first, choose **Advanced troubleshooting** and **Create local report**.
+The reporting screen shows whether the log excerpt was included, shortened, or unavailable.
+You decide whether to attach the full file.
 
 Duplicants cannot currently be included in the diagnostic bundle, despite repeated requests from colony management.
 
