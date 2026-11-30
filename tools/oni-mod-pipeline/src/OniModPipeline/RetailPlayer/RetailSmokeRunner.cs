@@ -200,7 +200,7 @@ internal static class RetailSmokeRunner
                     "checkpoint" => Path.Combine(workspace.PrivateDirectory, "checkpoint.sav"), _ => throw new InvalidDataException("Unknown terminal save stage.") };
                 if (saveRow.Value.TryGetProperty("checkpointSha256", out _))
                     disk = SaveReloadEvidence.Checkpoint(saved, Path.Combine(workspace.PrivateDirectory, "checkpoint.sav"), saveRow.Value, token);
-                var examined = SaveReloadEvidence.Evaluate(saved, saveRow.Value, disk, identity.Value.GetProperty("gameBuild").GetInt32());
+                var examined = SaveReloadEvidence.Evaluate(saved, saveRow.Value, disk, identity.Value.GetProperty("gameBuild").GetInt32(), SaveReloadEvidence.CurrentEvaluationVersion);
                 saveResults = JsonSerializer.SerializeToElement(examined, StorageBinDelivery.Wire);
                 verdict = examined.Combined;
             }
@@ -308,6 +308,7 @@ internal static class RetailSmokeRunner
                 sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
                 sessionLog = logReview, supportReport = supportRow, supportFiles, supportResults,
                 savePlan, saveReload = saveRow, checkpoint = disk, saveResults, privateHistoryThroughQuit = protectedHistory,
+                saveEvaluationVersion = saved != null ? SaveReloadEvidence.CurrentEvaluationVersion : (int?)null,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");

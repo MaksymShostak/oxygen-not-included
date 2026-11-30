@@ -92,7 +92,8 @@ internal static class SmokeResultReader
                 if (!string.Equals(plan.SourceHash, fixture, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The planned save differs from the selected input.");
                 if (plan.HistoryProtocol == 2 && (!record.TryGetProperty("privateHistoryThroughQuit", out var protectedHistory) || protectedHistory.ValueKind != JsonValueKind.True))
                     throw new InvalidDataException("The terminal save result lacks full-session private history protection.");
-                var observed = SaveReloadEvidence.Evaluate(plan, record.GetProperty("saveReload"), record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32());
+                var observed = SaveReloadEvidence.Evaluate(plan, record.GetProperty("saveReload"), record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(),
+                    record.TryGetProperty("saveEvaluationVersion", out var saveVersion) ? saveVersion.GetInt32() : 1);
                 var terminal = StorageBinDelivery.Reconcile(observed.Combined, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
                     record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
                 if (!JsonElement.DeepEquals(record.GetProperty("saveResults"), JsonSerializer.SerializeToElement(observed, StorageBinDelivery.Wire)) ||

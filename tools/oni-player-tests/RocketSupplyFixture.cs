@@ -139,8 +139,10 @@ namespace OniPlayerTests
         {
             if (Facts["enteredAt"] == null || Facts["tileSource"]?["element"] == null || Facts["binSource"]?["element"] == null) return false;
             bool At(JToken t, string source) => (int?)t["binId"] == (int?)Facts[source]!["id"] && (string?)t["element"] == (string?)Facts[source]!["element"];
-            return transfers.Any(t => At(t, "binSource")) && transfers.Any(t => At(t, "tileSource") &&
-                (int?)t["worker"] == (int?)Facts["worker"] && (double?)t["time"] >= (double?)Facts["enteredAt"]);
+            bool Traced(JToken t) => (int?)t["worker"] >= 0 && (int?)t["chore"] >= 0 && (bool?)t["nativeTakeStore"] == true &&
+                (int?)t["workerWorldAtDeposit"] == (int?)t["world"];
+            return transfers.Any(t => At(t, "binSource") && Traced(t)) && transfers.Any(t => At(t, "tileSource") && Traced(t) &&
+                (double?)t["time"] >= (double?)Facts["enteredAt"]);
         }
 
         // Only the chosen worker, capsule and tile are sampled repeatedly. Fetch observers independently witness the actual deposits.

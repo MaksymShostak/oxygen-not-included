@@ -56,6 +56,7 @@ internal sealed record PersistenceResults(SmokeVerdict FirstLoad, SmokeVerdict R
 internal static class SaveReloadEvidence
 {
     internal const string Scenario = "save-load-temperature-limits";
+    internal const int CurrentEvaluationVersion = 2;
 
     internal static JsonElement Checkpoint(SaveReloadPlan p, string file, JsonElement facts, CancellationToken token)
     {
@@ -73,8 +74,9 @@ internal static class SaveReloadEvidence
             row.GetProperty("lowK").GetInt32() == (low ?? 0) && row.GetProperty("highK").GetInt32() == (high ?? 0);
     }
 
-    internal static PersistenceResults Evaluate(SaveReloadPlan p, JsonElement f, JsonElement? checkpoint, int gameBuild)
+    internal static PersistenceResults Evaluate(SaveReloadPlan p, JsonElement f, JsonElement? checkpoint, int gameBuild, int version = 1)
     {
+        if (version is not (1 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown save qualification evaluation version.");
         p.Validate();
         SmokeVerdict Missing(string step) => new("inconclusive", "Missing " + step + ". " + SmokeEvidence.Text(f, "issue"));
         var first = Missing("producer comparison"); var trip = Missing("native round trip"); var delivery = Missing("ordinary post-reload delivery controls");
@@ -127,7 +129,7 @@ internal static class SaveReloadEvidence
             else if (boarding.ValueKind != JsonValueKind.Object || !boarding.TryGetProperty("enteredAt", out _))
                 delivery = new("inconclusive", "The requested Duplicant was not observed boarding the restored rocket.");
             else
-                delivery = CheckBoarding(boarding, reload, f, delivery);
+                delivery = CheckBoarding(boarding, reload, f, delivery, version);
         }
         return new(first, trip, delivery);
 
@@ -147,7 +149,25 @@ internal static class SaveReloadEvidence
         }
     }
 
-    internal static SmokeVerdict CheckBoarding(JsonElement board, JsonElement reloaded, JsonElement facts, SmokeVerdict deliveries)
+    internal sealed record Reassessment(PersistenceResults Gameplay, int? BoardedWorker, int[]? VerifiedTileWorkers, bool? BoardedWorkerSuppliedTile);
+
+    internal static Reassessment Reassess(JsonElement record)
+    {
+        var plan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing save roles.");
+        var facts = record.GetProperty("saveReload");
+        var gameplay = Evaluate(plan, facts, record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(), CurrentEvaluationVersion);
+        if (!plan.BoardForSupply || !facts.TryGetProperty("boarding", out var board) || !board.TryGetProperty("enteredAt", out var entered))
+            return new(gameplay, null, null, null);
+        int selected = board.GetProperty("worker").GetInt32();
+        if (gameplay.Deliveries.Status != "passed") return new(gameplay, selected, null, null);
+        int tile = board.GetProperty("tileId").GetInt32();
+        int[] workers = facts.GetProperty("supply").GetProperty("transfers").EnumerateArray()
+            .Where(t => t.GetProperty("binId").GetInt32() == tile && t.GetProperty("time").GetDouble() >= entered.GetDouble())
+            .Select(t => t.GetProperty("worker").GetInt32()).Distinct().Order().ToArray();
+        return new(gameplay, selected, workers, workers.Contains(selected));
+    }
+
+    internal static SmokeVerdict CheckBoarding(JsonElement board, JsonElement reloaded, JsonElement facts, SmokeVerdict deliveries, int version = 1)
     {
         var tile = reloaded.GetProperty("tile");
         var bin = reloaded.GetProperty("bin");
@@ -175,10 +195,14 @@ internal static class SaveReloadEvidence
                 source.GetProperty("availableKg").GetDouble() <= 0 || source.GetProperty("kelvin").GetDouble() < target.GetProperty("lowK").GetInt32() ||
                 (int)source.GetProperty("kelvin").GetDouble() >= target.GetProperty("highK").GetInt32() ||
                 !transfers.Any(t => t.GetProperty("binId").GetInt32() == target.GetProperty("id").GetInt32() && SmokeEvidence.Text(t, "element") == SmokeEvidence.Text(source, "element") &&
-                    (name != "tileSource" || (t.GetProperty("worker").GetInt32() == worker && t.GetProperty("time").GetDouble() >= entered))))
+                    (name != "tileSource" || (t.GetProperty("time").GetDouble() >= entered &&
+                        (t.GetProperty("worker").GetInt32() == worker ||
+                         (version == CurrentEvaluationVersion && t.GetProperty("worker").GetInt32() >= 0 &&
+                          WorkerReachedTarget(t, world, version: 1)))))))
                 return new("inconclusive", "The selected material and worker could not be matched to both restored targets.");
         }
-        return new("passed", "One Duplicant boarded the grounded rocket and delivered the selected material to the restored tile. The restored bin also received an in-range delivery.");
+        return new("passed", version == 1 ? "One Duplicant boarded the grounded rocket and delivered the selected material to the restored tile. The restored bin also received an in-range delivery."
+            : "The assigned Duplicant boarded the grounded rocket. ONI scheduled verified in-range deliveries to both restored targets.");
     }
 
     private static bool WorkerReachedTarget(JsonElement transfer, int targetWorld, int version)

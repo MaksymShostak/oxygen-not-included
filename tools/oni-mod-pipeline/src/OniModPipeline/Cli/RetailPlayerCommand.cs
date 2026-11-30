@@ -125,7 +125,7 @@ internal static class RetailPlayerCommand
         var launch = new Option<string>("--launch-mode") { Required = true };
         var scope = new Option<string>("--profile-scope") { Required = true, Description = "Expected isolated or case-specific shared profile scope." };
         var scenario = new Option<string>("--scenario") { DefaultValueFactory = _ => "smoke", Description = "Expected retail scenario." };
-        var reassess = new Option<bool>("--reassess") { Description = "Replay a complete UI or construction arm with the current evaluator and report the original verdict alongside it." };
+        var reassess = new Option<bool>("--reassess") { Description = "Replay complete UI, construction or save observations and report the original verdict alongside the current assessment." };
         var playerMode = new Option<string>("--player-mode") { DefaultValueFactory = _ => "windowed", Description = "windowed, batch or batch-nographics." };
         var baseline = new Option<string?>("--windowed-baseline") { Description = "Exact windowed result for an isolated batch comparison." };
         foreach (Option option in new Option[] { file, candidate, fixture, launch, scope, scenario, reassess, playerMode, baseline }) inspect.Options.Add(option);
@@ -139,6 +139,7 @@ internal static class RetailPlayerCommand
                 {
                     if (SmokeEvidence.Text(record, "phase") != "complete") throw new InvalidDataException("Only a reconciled gameplay record can be reassessed.");
                     SideScreenResults? controls = null;
+                    SaveReloadEvidence.Reassessment? saveControls = null;
                     SmokeVerdict outcome;
                     int version;
                     if (result.GetValue(scenario) == SideScreenEvidence.Scenario)
@@ -152,10 +153,17 @@ internal static class RetailPlayerCommand
                         version = SideScreenEvidence.CurrentEvaluationVersion;
                     }
                     else if (result.GetValue(scenario) == ConstructionDelivery.Scenario) { outcome = ConstructionDelivery.Reassess(record); version = ConstructionDelivery.CurrentEvaluationVersion; }
-                    else throw new InvalidDataException("Select the side-screen or construction scenario for offline reassessment.");
+                    else if (result.GetValue(scenario) == SaveReloadEvidence.Scenario)
+                    {
+                        saveControls = SaveReloadEvidence.Reassess(record);
+                        outcome = StorageBinDelivery.Reconcile(saveControls.Gameplay.Combined, record.GetProperty("gameExitCode").GetInt32(),
+                            record.GetProperty("workingCopyVerified").GetBoolean(), record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
+                        version = SaveReloadEvidence.CurrentEvaluationVersion;
+                    }
+                    else throw new InvalidDataException("Select a side-screen, construction or save scenario for offline reassessment.");
                     result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, evaluationVersion = version,
                         attemptId = record.GetProperty("attemptId"), candidateDigest = result.GetValue(candidate), fixtureSha256 = result.GetValue(fixture),
-                        recordedStatus = record.GetProperty("status"), status = outcome.Status, reason = outcome.Reason, controls }, StorageBinDelivery.Wire));
+                        recordedStatus = record.GetProperty("status"), status = outcome.Status, reason = outcome.Reason, controls = (object?)controls ?? saveControls }, StorageBinDelivery.Wire));
                     return outcome.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
                 }
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(record));
