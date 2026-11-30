@@ -60,6 +60,15 @@ try {
             $client = $connect.Invoke($null, [object[]]@($permit))
             if (!$waiting.Wait(5000)) { throw "No actual pipe connection in $trial." }
             if (($null -ne $client) -ne ($trial -eq 'matching-server')) { throw "Unexpected decision in $trial." }
+            if ($client) {
+                # PowerShell's CLR implements the managed owner check that throws in retail Mono.
+                # Inspect the effective client option so a host-only pass cannot hide that regression.
+                $instance = [Reflection.BindingFlags]'Instance,NonPublic'
+                $stream = $client.GetType().GetField('pipe', $instance).GetValue($client)
+                $managedCheck = [IO.Pipes.PipeStream].GetProperty('IsCurrentUserOnly', $instance)
+                if ($managedCheck.GetValue($stream)) { throw 'The client selects the unsupported retail Mono owner check.' }
+                if (!$managedCheck.GetValue($server)) { throw 'The current-user-only server ACL is missing.' }
+            }
         } finally {
             if ($client) { $client.Dispose() }
             $server.Dispose()
