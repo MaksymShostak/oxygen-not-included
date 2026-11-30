@@ -94,6 +94,8 @@ internal static class StorageBinDelivery
             if (!StorageBinFallback.ValidBoundedCopy(plan, copy))
                 return new("failed", "The bounded receiver did not establish a genuine independent native copy.");
             receiverPlan = plan with { BinId = copy.GetProperty("receiverId").GetInt32(), Cell = copy.GetProperty("receiverCell").GetInt32() };
+            if (plan.UsesIntermediate && StorageBinFallback.CheckOriginalDeposits(plan, copy, bounded) is { Status: "failed" } forbidden)
+                return forbidden;
         }
         var first = CheckPhase(receiverPlan, bounded, false, lastTick);
         if (first.Status is "failed" or "unavailable") return first;

@@ -39,15 +39,7 @@ internal static class StorageBinFallback
         var target = p.UsesIntermediate ? original : copied;
         int pile = p.UsesIntermediate ? p.FallbackSourceId : p.ColdId;
         var deposits = bounded.GetProperty(p.UsesIntermediate ? "fallbackTransfers" : "transfers");
-        bool missingTransfer = false;
-        foreach (var deposit in deposits.EnumerateArray())
-        {
-            if (!StorageBinDelivery.IsPhysicalDeposit(target, deposit, "bounded", start, end, start) ||
-                SmokeEvidence.Text(deposit, "assignmentPhase") != "bounded") missingTransfer = true;
-            else if (!StorageBinDelivery.Allows(target, deposit.GetProperty("kelvin").GetDouble()))
-                return new("failed", "A Duplicant supplied ceramic outside the fallback bin's active range.");
-        }
-        if (missingTransfer) return new("inconclusive", "A fallback-bin transfer could not be reconciled to its bin, errand, time or measured mass.");
+        if (p.UsesIntermediate && CheckOriginalDeposits(p, copy, bounded) is { } adverse) return adverse;
         foreach (var sweep in bounded.GetProperty("sweeps").EnumerateArray())
         {
             double k = sweep.GetProperty("kelvin").GetDouble(), chosen = sweep.GetProperty("time").GetDouble();
@@ -74,6 +66,23 @@ internal static class StorageBinFallback
             }
         }
         return new("inconclusive", "The native sweep did not establish a rejected-first, accepted-second path tied to the completed Duplicant errand.");
+    }
+
+    // A measured forbidden transfer is decisive even if the other bin never supplies its positive control.
+    internal static SmokeVerdict? CheckOriginalDeposits(StorageBinPlan p, JsonElement copy, JsonElement bounded)
+    {
+        var target = p with { LowK = copy.GetProperty("sourceAfterLow").GetInt32(), HighK = copy.GetProperty("sourceAfterHigh").GetInt32() };
+        double start = bounded.GetProperty("startTime").GetDouble();
+        double end = Math.Min(start + p.PhaseSeconds, bounded.GetProperty("endTime").GetDouble());
+        bool missingTransfer = false;
+        foreach (var deposit in bounded.GetProperty("fallbackTransfers").EnumerateArray())
+        {
+            if (!StorageBinDelivery.IsPhysicalDeposit(target, deposit, "bounded", start, end, start) ||
+                SmokeEvidence.Text(deposit, "assignmentPhase") != "bounded") missingTransfer = true;
+            else if (!StorageBinDelivery.Allows(target, deposit.GetProperty("kelvin").GetDouble()))
+                return new("failed", "A Duplicant supplied ceramic outside the fallback bin's active range.");
+        }
+        return missingTransfer ? new("inconclusive", "A fallback-bin transfer could not be reconciled to its bin, errand, time or measured mass.") : null;
     }
 
     private static bool OnlyCeramic(JsonElement filters)
