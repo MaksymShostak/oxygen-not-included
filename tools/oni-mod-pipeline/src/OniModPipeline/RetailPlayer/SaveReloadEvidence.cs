@@ -181,6 +181,15 @@ internal static class SaveReloadEvidence
         return new("passed", "One Duplicant boarded the grounded rocket and delivered the selected material to the restored tile. The restored bin also received an in-range delivery.");
     }
 
+    private static bool WorkerReachedTarget(JsonElement transfer, int targetWorld, int version)
+    {
+        bool hasStart = transfer.TryGetProperty("assignmentWorld", out var from);
+        bool hasEnd = transfer.TryGetProperty("workerWorldAtDeposit", out var at);
+        if (!hasStart && !hasEnd) return version == 0;
+        return hasStart && from.ValueKind == JsonValueKind.Number && from.TryGetInt32(out int fromWorld) && fromWorld >= 0 &&
+            hasEnd && at.ValueKind == JsonValueKind.Number && at.TryGetInt32(out int atWorld) && atWorld == targetWorld;
+    }
+
     private static SmokeVerdict CheckSupply(JsonElement row, JsonElement bin, JsonElement tile, int seconds, double reloadedTick, int workerWorldVersion)
     {
         if (workerWorldVersion is not (0 or 1)) throw new InvalidDataException("Unknown worker world evidence version.");
@@ -196,8 +205,7 @@ internal static class SaveReloadEvidence
                 0, 0, 1, 1, lo, hi, seconds, false);
             if (!StorageBinDelivery.IsPhysicalDeposit(role, t, "bounded", start, end, start) || SmokeEvidence.Text(t, "assignmentPhase") != "bounded" ||
                 t.GetProperty("persistedLowK").GetInt32() != lo || t.GetProperty("effectiveHighK").GetInt32() != hi ||
-                (workerWorldVersion == 1 && (t.GetProperty("assignmentWorld").GetInt32() < 0 ||
-                    t.GetProperty("workerWorldAtDeposit").GetInt32() != target.GetProperty("world").GetInt32())) ||
+                !WorkerReachedTarget(t, target.GetProperty("world").GetInt32(), workerWorldVersion) ||
                 string.IsNullOrEmpty(SmokeEvidence.Text(t, "element"))) { lost = true; continue; }
             if (!StorageBinDelivery.Allows(role, t.GetProperty("kelvin").GetDouble())) return new("failed", "A Duplicant delivered outside a restored building's range.");
             if (isBin) atBin = true; else atTile = true;

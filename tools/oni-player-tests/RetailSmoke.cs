@@ -156,7 +156,8 @@ namespace OniPlayerTests
                                 () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
                             if ((bool?)permit.SavePlan["boardForSupply"] == true)
                             {
-                                rocketSupply = new RocketSupplyFixture(saveTrial);
+                                rocketSupply = new RocketSupplyFixture(saveTrial,
+                                    () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture());
                                 saveTrial.Facts["boarding"] = rocketSupply.Facts;
                                 try { rocketSupply.Prepare(); }
                                 catch (InvalidOperationException ex) { rocketSupply.Facts["issue"] = ex.Message; }

@@ -11,21 +11,26 @@ namespace OniPlayerTests
     internal sealed class RocketSupplyFixture
     {
         private readonly SaveReloadFixture fixture;
+        private readonly Func<bool> owns;
         private readonly Storage bin, tile;
         private Clustercraft? craft;
         private MinionIdentity? worker;
         private int inside;
         internal readonly JObject Facts = new JObject();
 
-        internal RocketSupplyFixture(SaveReloadFixture fixture)
+        internal RocketSupplyFixture(SaveReloadFixture fixture, Func<bool> owns)
         {
-            this.fixture = fixture;
+            this.fixture = fixture; this.owns = owns;
             bin = fixture.BinStorage ?? throw new InvalidOperationException("The restored bin is unavailable.");
             tile = fixture.TileStorage ?? throw new InvalidOperationException("The restored tile is unavailable.");
         }
 
+        private bool CanPrepare() => owns() && craft != null && craft.Status == Clustercraft.CraftStatus.Grounded &&
+            !craft.ModuleInterface.IsLaunchRequested() && (bool?)Facts["groundedThroughout"] == true;
+
         internal void Prepare()
         {
+            if (!owns()) throw new InvalidOperationException("The private boarding permit is no longer live.");
             inside = Grid.WorldIdx[Grid.PosToCell(tile.gameObject)];
             var world = ClusterManager.Instance.GetWorld(inside);
             craft = Components.Clustercrafts.Items.Single(c => c != null && world != null && world.IsModuleInterior &&
@@ -67,6 +72,7 @@ namespace OniPlayerTests
                     .Select(c => c.ModuleInterface?.GetPassengerModule()?.GetComponent<PassengerRocketModule>());
                 if (passengers.Any(p => p != null && p.ShouldCrewGetIn()))
                     throw new InvalidOperationException("Another active crew order prevents a single-worker roster edit.");
+                if (!CanPrepare()) throw new InvalidOperationException("The private grounded roster is no longer available.");
                 group.SetMember(proxy, true);
             }
             Facts["assignedMembers"] = group.GetMembers().Count;
@@ -75,6 +81,7 @@ namespace OniPlayerTests
             // The capsule's group command can eject existing occupants. Address the native Move To order solely to this Duplicant.
             var move = worker.gameObject.GetSMI<MoveToLocationMonitor.Instance>();
             if (move == null || !worker.GetComponent<Navigator>().CanReach(insideCell)) throw new InvalidOperationException("The assigned Duplicant cannot walk to the interior door.");
+            if (!CanPrepare()) throw new InvalidOperationException("The private boarding request expired.");
             move.MoveToLocation(insideCell); Facts["order"] = "move-one";
             SelectMaterial(bin, false);
         }
@@ -117,6 +124,7 @@ namespace OniPlayerTests
             choice["source"] = source.KPrefabID.InstanceID; choice["cell"] = Grid.PosToCell(source.gameObject);
             choice["element"] = source.PrimaryElement.ElementID.ToString(); choice["kelvin"] = source.PrimaryElement.Temperature;
             choice["availableKg"] = source.UnreservedFetchAmount;
+            if (!CanPrepare()) throw new InvalidOperationException("The material selection no longer owns a grounded private rocket.");
             if (isTile)
             {
                 if (tileState == null) throw new InvalidOperationException("The restored tile lacks its normal material control.");
@@ -124,7 +132,7 @@ namespace OniPlayerTests
                 if (tileState.TargetTag != tag) tileState.SetTargetItem(tag);
             }
             else if (!filter.ContainsTag(tag)) filter.AddTagToFilter(tag);
-            source.GetComponent<Clearable>().MarkForClear(false, false);
+            if (CanPrepare()) source.GetComponent<Clearable>().MarkForClear(false, false);
         }
 
         internal bool HasSelectedDeposits(IEnumerable<JToken> transfers)
@@ -140,6 +148,7 @@ namespace OniPlayerTests
         {
             if (craft == null || worker == null || Facts["order"] == null) return;
             if (craft.Status != Clustercraft.CraftStatus.Grounded || craft.ModuleInterface.IsLaunchRequested()) Facts["groundedThroughout"] = false;
+            if (!CanPrepare()) return;
             if (Facts["enteredAt"] == null && StorageBinFixture.InWorld(worker.gameObject, inside, out int cell))
             {
                 Facts["enteredAt"] = GameClock.Instance.GetTimeAsDouble();
