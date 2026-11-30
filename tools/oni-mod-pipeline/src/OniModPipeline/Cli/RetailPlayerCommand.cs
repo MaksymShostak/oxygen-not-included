@@ -50,6 +50,40 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreatePlayerCommand(SideScreenEvidence.Scenario));
         command.Subcommands.Add(CreateConstructionComparison());
         command.Subcommands.Add(CreateInspectResultCommand());
+        command.Subcommands.Add(CreateLogReview());
+        return command;
+    }
+
+    private static Command CreateLogReview()
+    {
+        var command = new Command("review-log", "Review one exact player's log, returning marker positions and diagnostic categories only.");
+        var resultFile = new Option<string>("--result") { Required = true };
+        var log = new Option<string>("--log") { Required = true };
+        var digest = new Option<string>("--candidate-digest") { Required = true };
+        var fixture = new Option<string>("--fixture-sha256") { Required = true };
+        var launch = new Option<string>("--launch-mode") { Required = true };
+        var scope = new Option<string>("--profile-scope") { Required = true };
+        var scenario = new Option<string>("--scenario") { Required = true };
+        foreach (Option item in new Option[] { resultFile, log, digest, fixture, launch, scope, scenario }) command.Options.Add(item);
+        command.SetAction(async (args, token) =>
+        {
+            try
+            {
+                var record = SmokeResultReader.Read(args.GetValue(resultFile)!, args.GetValue(digest)!, args.GetValue(fixture)!,
+                    args.GetValue(launch)!, args.GetValue(scope)!, args.GetValue(scenario)!);
+                string attempt = record.GetProperty("attemptId").GetString()!;
+                var content = await SessionLogReview.ReadAsync(args.GetValue(log)!, attempt, args.GetValue(scenario)!, token).ConfigureAwait(false);
+                var result = SessionLogReview.VerifyBinding(record, content);
+                args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, attemptId = attempt,
+                    candidateDigest = args.GetValue(digest), status = result.Status, reason = result.Reason, content }, StorageBinDelivery.Wire));
+                return result.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                args.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
         return command;
     }
 

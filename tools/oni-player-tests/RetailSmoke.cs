@@ -102,6 +102,7 @@ namespace OniPlayerTests
                         var reply = Envelope("construction-observed");
                         reply["observations"] = binTrial.Report();
                         binTrial.Dispose();
+                        UnityEngine.Debug.Log("[ONI Player Tests] observed construction " + attempt);
                         phase = Phase.Quit; pending = channel.ExchangeAsync(reply);
                     }
                 }
@@ -171,6 +172,7 @@ namespace OniPlayerTests
                 var reply = Envelope("bin-fixture");
                 reply["beforePlay"] = binFixture;
                 reply["facts"] = ReadBinFixture();
+                UnityEngine.Debug.Log("[ONI Player Tests] observed storage inventory " + attempt);
                 sentBinFixture = true;
                 pending = channel.ExchangeAsync(reply);
             }
@@ -522,6 +524,7 @@ namespace OniPlayerTests
                 terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
                 terminal["world"] = ClusterManager.Instance.activeWorldId;
                 terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached) && (sideScreen == null || sideScreen.Detached);
+                UnityEngine.Debug.Log("[ONI Player Tests] quitting verified fixture " + attempt);
                 // The already-waiting host reads this small frame. A lost reader must not hang the game during teardown.
                 channel.SendAsync(terminal).Wait(TimeSpan.FromSeconds(2));
             }

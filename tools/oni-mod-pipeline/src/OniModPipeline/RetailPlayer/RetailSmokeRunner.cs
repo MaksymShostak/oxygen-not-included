@@ -62,6 +62,7 @@ internal static class RetailSmokeRunner
         JsonElement? identity = null, ticks = null, binInventory = null, bounded = null, relaxed = null;
         JsonElement? constructionRow = null;
         JsonElement? uiRow = null, uiResults = null;
+        JsonElement? logReview = null;
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
@@ -183,7 +184,9 @@ internal static class RetailSmokeRunner
                 throw new InvalidDataException("The indexed build provenance changed during this attempt.");
             var working = await new ContentHasher().HashFileAsync(workspace.FixtureCopy, token);
             workingCopyVerified = working.Sha256 == rechecked.Fixture.Sha256;
-            observedLogMarkers = await HasRunMarkersAsync(logPath, attempt, token);
+            var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, token);
+            observedLogMarkers = log.HasTickPair;
+            logReview = JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire);
             verdict = StorageBinDelivery.Reconcile(verdict, exitCode.Value, workingCopyVerified.Value, observedLogMarkers, observersDetached.Value);
             phase = "complete";
         }
@@ -240,6 +243,7 @@ internal static class RetailSmokeRunner
                 constructionPlan, constructionStartup = Field(identity, "constructionStartup"), construction = constructionRow,
                 constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
                 sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
+                sessionLog = logReview,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");
@@ -293,15 +297,4 @@ internal static class RetailSmokeRunner
     }
 
 
-    private static async Task<bool> HasRunMarkersAsync(string path, string attempt, CancellationToken token)
-    {
-        SmokeWorkspace.CheckPath(path);
-        bool loading = false;
-        await foreach (var line in File.ReadLinesAsync(path, token))
-        {
-            if (line.Contains("[ONI Player Tests] loading " + attempt, StringComparison.Ordinal)) loading = true;
-            if (line.Contains("[ONI Player Tests] observed ticks " + attempt, StringComparison.Ordinal)) return loading;
-        }
-        return false;
-    }
 }
