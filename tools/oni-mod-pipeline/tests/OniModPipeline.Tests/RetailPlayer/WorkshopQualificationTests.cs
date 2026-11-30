@@ -1,10 +1,21 @@
 using System.Xml.Linq;
 using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
 public sealed class WorkshopQualificationTests
 {
+    [Test]
+    public async Task ReadAsync_RejectsATrxInsideTheCandidateBeforeInspectingItsContents()
+    {
+        using var temp = new TemporaryDirectory();
+        var root = temp.GetPath("candidate");
+        var ex = await Assert.That(async () => await WorkshopQualification.ReadAsync(root, new string('a',64),
+            Path.Combine(root, "release-evidence", "extra.trx"), new string('b',64), CancellationToken.None)).Throws<InvalidDataException>();
+        await Assert.That(ex!.Message).Contains("outside the candidate");
+    }
+
     [Test]
     [Arguments("exact", true)]
     [Arguments("different-digest", false)]

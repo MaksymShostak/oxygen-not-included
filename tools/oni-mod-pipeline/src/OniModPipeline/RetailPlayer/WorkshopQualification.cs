@@ -17,6 +17,9 @@ internal static class WorkshopQualification
     internal static async Task<Evidence> ReadAsync(string candidate, string expectedDigest, string trx, string expectedTrx, CancellationToken token)
     {
         SmokeWorkspace.CheckPath(candidate); SmokeWorkspace.CheckPath(trx);
+        string relative = Path.GetRelativePath(Path.GetFullPath(candidate), Path.GetFullPath(trx));
+        if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("Select the external post-preparation TRX outside the candidate directory.");
         var source = await ModInstaller.ReadCandidateSourceAsync(candidate, new ContentHasher(), token, requireIndexedProvenance: true).ConfigureAwait(false);
         if (!string.Equals(source.ContentDigest, expectedDigest, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Candidate digest mismatch.");
         ReleaseCandidateVerifier.CreateDefault().InspectListingForQualification(source);
