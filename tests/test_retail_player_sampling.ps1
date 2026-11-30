@@ -8,21 +8,38 @@ $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Companio
 $type = $assembly.GetType('OniPlayerTests.SmokeSamplingStart', $true)
 $flags = [Reflection.BindingFlags]'Instance,NonPublic'
 $evaluate = $type.GetMethod('Evaluate', $flags)
-function Check($tracker, [bool]$started, [bool]$paused, [bool]$modal, [string]$expected) {
-    $actual = $evaluate.Invoke($tracker, [object[]]@($started, $paused, $modal)).ToString()
+function Check($tracker, [bool]$started, [bool]$paused, [bool]$modal, [bool]$loadOwnsPause, [string]$expected) {
+    $actual = $evaluate.Invoke($tracker, [object[]]@($started, $paused, $modal, $loadOwnsPause)).ToString()
     if ($actual -ne $expected) { throw "Expected $expected, observed $actual." }
 }
 
 $tracker = [Activator]::CreateInstance($type, $true)
-Check $tracker $false $false $false 'WaitForColony'
-Check $tracker $false $true $false 'WaitForColony'
-Check $tracker $true $true $true 'WaitForModal'
-Check $tracker $true $true $false 'Resume'
-Check $tracker $true $true $false 'WaitForPlay'
-Check $tracker $true $false $false 'Observe'
+Check $tracker $false $false $false $false 'WaitForColony'
+Check $tracker $false $true $false $true 'WaitForColony'
+Check $tracker $true $true $true $true 'WaitForModal'
+Check $tracker $true $true $false $false 'WaitForPauseOwner'
+Check $tracker $true $true $false $true 'Resume'
+Check $tracker $true $true $false $true 'WaitForPlay'
+Check $tracker $true $false $false $false 'Observe'
 
 $latePause = [Activator]::CreateInstance($type, $true)
-Check $latePause $true $false $false 'Observe'
-Check $latePause $true $true $false 'Resume'
-Check $latePause $true $true $false 'WaitForPlay'
-'Startup, modal, ordinary pause and late-pause controls passed.'
+Check $latePause $true $false $false $false 'Observe'
+Check $latePause $true $true $false $false 'WaitForPauseOwner'
+
+$ledgerType = $assembly.GetType('OniPlayerTests.LoadPauseOwnership', $true)
+$change = $ledgerType.GetMethod('Record', $flags)
+$owns = $ledgerType.GetMethod('Owns', $flags)
+$origin = $change.GetParameters()[2].ParameterType
+function Record($ledger, [int]$before, [int]$after, [string]$source) {
+    $change.Invoke($ledger, [object[]]@($before, $after, [Enum]::Parse($origin, $source)))
+}
+$ledger = [Activator]::CreateInstance($ledgerType, $true)
+Record $ledger 0 1 'Load'
+Record $ledger 1 2 'NoticeOpened'
+if ($owns.Invoke($ledger, [object[]]@(2))) { throw 'Nested modal pause cannot be consumed.' }
+Record $ledger 2 1 'NoticeClosed'
+if (!$owns.Invoke($ledger, [object[]]@(1))) { throw 'The original single load pause was lost.' }
+Record $ledger 1 2 'Other'
+Record $ledger 2 1 'Other'
+if ($owns.Invoke($ledger, [object[]]@(1))) { throw 'A later alarm or unrelated pause cannot be consumed.' }
+'Startup, modal, ordinary load pause and unrelated pause controls passed.'

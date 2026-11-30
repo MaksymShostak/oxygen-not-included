@@ -41,6 +41,9 @@ Close ONI before arming the runner.
 The runner checks ONI's preferences and game settings for automatic resume, scripted save loading and automatic world generation before launch.
 Resolve a pending startup operation in ONI before retrying.
 The QA companion stays idle when there is no local runner waiting at startup.
+ONI may show **Mod Differences** when a fixture was saved before the QA companion was enabled.
+During an authorized load the companion can acknowledge that notice when the single change is the newly enabled Local QA mod and the original one-button dialog still has no configured actions.
+Other differences and dialogs require separate operator review.
 
 ## Run the smoke
 

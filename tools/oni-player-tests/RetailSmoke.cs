@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -29,7 +28,7 @@ namespace OniPlayerTests
         private System.DateTime expiresUtc;
         private float nextHostCheck;
         private readonly SmokeSamplingStart samplingStart = new SmokeSamplingStart();
-        private static readonly FieldInfo? ScreenStack = typeof(KScreenManager).GetField("screenStack", BindingFlags.Instance | BindingFlags.NonPublic);
+        private FixtureLoadControls? loadControls;
         private Game? sampledGame;
         private GameClock? sampledClock;
         private GameScheduler? sampledScheduler;
@@ -161,6 +160,10 @@ namespace OniPlayerTests
             if (!string.Equals(Hash(fixturePath), fixtureHash, StringComparison.Ordinal))
                 throw new InvalidDataException("QA save changed before load.");
             phase = Phase.Scene;
+            var companion = mods.Single(m => m.staticID == "MaksymShostak.OniPlayerTests" && m.IsLocal && m.IsEnabledForActiveDlc());
+            loadControls = FixtureLoadControls.Install(attempt, companion.label, () =>
+                enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
+                (phase == Phase.Scene || phase == Phase.Sampling) && Game.Instance != null && IsActiveFixture());
             UnityEngine.Debug.Log("[ONI Player Tests] loading " + attempt);
             // This retail overload accepts the named copy directly, without enumerating the player's colonies.
             LoadScreen.DoLoad(fixturePath);
@@ -175,10 +178,11 @@ namespace OniPlayerTests
             if (game == null || clock == null || scheduler == null || ClusterManager.Instance == null || speed == null) return;
             if (phase == Phase.Sampling) VerifySampleSource();
             else VerifyActiveFixture();
+            loadControls!.AcknowledgeCompanionNotice();
             bool started = game.GameStarted();
             bool paused = speed.IsPaused;
-            string? modal = started && paused ? ActiveModal() : null;
-            var decision = samplingStart.Evaluate(started, paused, modal != null);
+            string? modal = started && paused ? FixtureLoadControls.ActiveModal() : null;
+            var decision = samplingStart.Evaluate(started, paused, modal != null, loadControls.OwnsLoadPause(speed));
             if (decision != lastDecision)
             {
                 if (readinessMessages < 12)
@@ -206,16 +210,6 @@ namespace OniPlayerTests
             scheduler.ScheduleNextGameTick("QA smoke first observation", FirstTick);
         }
 
-        private static string? ActiveModal()
-        {
-            var manager = KScreenManager.Instance;
-            if (manager == null || !(ScreenStack?.GetValue(manager) is List<KScreen> stack)) return "unknown";
-            // ONI's screen manager treats a modal still on this stack as a barrier to the screens below it.
-            for (int i = stack.Count - 1; i >= 0; i--)
-                if (stack[i] != null && stack[i].IsModal()) return stack[i].GetType().Name;
-            return null;
-        }
-
         private void VerifySampleSource()
         {
             VerifyActiveFixture();
@@ -233,7 +227,8 @@ namespace OniPlayerTests
                 firstFrame = Time.frameCount;
                 world = ClusterManager.Instance.activeWorldId;
                 UnityEngine.Debug.Log($"[ONI Player Tests] first native tick {attempt} frame={firstFrame} sim={firstTime:R}");
-                GameScheduler.Instance.ScheduleNextGameTick("QA smoke second observation", SecondTick);
+                // Two zero-delay entries can both be dequeued in one Scheduler.Update.
+                GameScheduler.Instance.Schedule("QA smoke second observation", 1f, SecondTick);
             }
             catch (Exception ex) { Fail(ex); }
         }
@@ -254,6 +249,8 @@ namespace OniPlayerTests
                 observed["firstWorld"] = world;
                 observed["lastWorld"] = ClusterManager.Instance.activeWorldId;
                 phase = Phase.Quit;
+                loadControls?.Dispose();
+                if (loadControls?.Detached != true) throw new InvalidOperationException("The QA load observers did not detach.");
                 UnityEngine.Debug.Log("[ONI Player Tests] observed ticks " + attempt);
                 pending = channel.ExchangeAsync(observed);
             }
@@ -299,6 +296,7 @@ namespace OniPlayerTests
             enabled = false;
             quitRequested = false;
             channel.Dispose();
+            loadControls?.Dispose();
             // Native scene loading is asynchronous. An authorized isolated load with no live world is also ours to end.
             if (permit.Scope == "isolated" && (IsActiveFixture() || (phase == Phase.Scene && Game.Instance == null)))
                 Application.Quit();
@@ -306,6 +304,7 @@ namespace OniPlayerTests
 
         private void OnDestroy()
         {
+            loadControls?.Dispose();
             host?.Dispose();
             channel?.Dispose();
         }

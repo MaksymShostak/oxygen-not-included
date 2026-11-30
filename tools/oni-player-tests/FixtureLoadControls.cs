@@ -1,0 +1,260 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using UnityEngine;
+
+namespace OniPlayerTests
+{
+    /// <summary>Observe Klei's load pause and the exact one-button notice about adding this Local QA companion.</summary>
+    internal sealed class FixtureLoadControls : IDisposable
+    {
+        private static FixtureLoadControls? active;
+        private static readonly BindingFlags Fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        private static readonly FieldInfo? Screens = typeof(KScreenManager).GetField("screenStack", Fields);
+        private static readonly FieldInfo? Count = typeof(SpeedControlScreen).GetField("pauseCount", Fields);
+        private static readonly MethodInfo Notify = AccessTools.DeclaredMethod(typeof(KMod.Manager), nameof(KMod.Manager.NotifyDialog));
+        private static readonly MethodInfo Pause = AccessTools.DeclaredMethod(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Pause));
+        private static readonly MethodInfo Unpause = AccessTools.DeclaredMethod(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Unpause));
+        private static readonly MethodInfo GameSpawn = AccessTools.DeclaredMethod(typeof(Game), "OnSpawn");
+        private static readonly MethodInfo ModalShow = AccessTools.DeclaredMethod(typeof(KModalScreen), "OnShow");
+        private static readonly MethodInfo FormatEvents = AccessTools.DeclaredMethod(typeof(KMod.Manager), "MakeEventList",
+            new[] { typeof(List<KMod.Event>) });
+
+        private readonly Harmony harmony;
+        private readonly Func<bool> ownsFixture;
+        private readonly KMod.Label companion;
+        private readonly string attempt;
+        private readonly LoadPauseOwnership pauses = new LoadPauseOwnership();
+        private SpeedControlScreen? speedOwner;
+        private Notice? opening;
+        private Notice? pending;
+        private bool acknowledging, acknowledged, disabled;
+        private int pauseMessages;
+        internal bool Detached { get; private set; }
+
+        private FixtureLoadControls(string id, KMod.Label label, Func<bool> owns)
+        {
+            attempt = id;
+            companion = label;
+            ownsFixture = owns;
+            harmony = new Harmony("MaksymShostak.OniPlayerTests.load." + id);
+        }
+
+        internal static FixtureLoadControls Install(string attempt, KMod.Label companion, Func<bool> ownsFixture)
+        {
+            if (active != null) throw new InvalidOperationException("A fixture observer is already active.");
+            var controls = new FixtureLoadControls(attempt, companion, ownsFixture);
+            active = controls;
+            try
+            {
+                var h = controls.harmony;
+                h.Patch(Notify, prefix: Hook(nameof(BeforeNotice)), finalizer: Hook(nameof(AfterNotice)));
+                h.Patch(Pause, prefix: Hook(nameof(BeforePause)), postfix: Hook(nameof(AfterChange)));
+                h.Patch(Unpause, prefix: Hook(nameof(BeforeUnpause)), postfix: Hook(nameof(AfterChange)));
+                return controls;
+            }
+            catch { controls.Dispose(); throw; }
+        }
+
+        private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(FixtureLoadControls), name);
+        private static List<KScreen>? Stack => KScreenManager.Instance == null ? null :
+            Screens?.GetValue(KScreenManager.Instance) as List<KScreen>;
+
+        internal static string? ActiveModal() => Stack == null ? "unknown" : TopModal()?.GetType().Name;
+
+        private static KScreen? TopModal()
+        {
+            var stack = Stack;
+            if (stack != null)
+                for (int i = stack.Count - 1; i >= 0; i--)
+                    if (stack[i] != null && stack[i].IsModal()) return stack[i];
+            return null;
+        }
+
+        internal bool OwnsLoadPause(SpeedControlScreen speed) => !disabled && speed == speedOwner && pauses.Owns(PauseCount(speed));
+        private static int PauseCount(SpeedControlScreen speed) => Count?.GetValue(speed) is int count ? count : -1;
+
+        private sealed class Notice
+        {
+            internal readonly Game Game;
+            internal readonly string Title, Body;
+            internal readonly ConfirmDialogScreen[] Previous;
+            internal ConfirmDialogScreen? Dialog;
+            internal Notice(Game game, string title, string body, ConfirmDialogScreen[] previous)
+            { Game = game; Title = title; Body = body; Previous = previous; }
+        }
+
+        private static void BeforeNotice(KMod.Manager __instance, string title, string message_format, out Notice? __state)
+        {
+            __state = null;
+            var self = active;
+            if (self == null || self.disabled || self.acknowledged) return;
+            try
+            {
+                if (self.opening != null) { self.StopObserving(new InvalidOperationException("Nested mod notification.")); return; }
+                if (!self.ownsFixture() || __instance != Global.Instance.modManager ||
+                    title != (string)STRINGS.UI.FRONTEND.MOD_DIALOGS.SAVE_GAME_MODS_DIFFER.TITLE ||
+                    message_format != (string)STRINGS.UI.FRONTEND.MOD_DIALOGS.SAVE_GAME_MODS_DIFFER.MESSAGE ||
+                    !FixtureNoticePolicy.IsOnlyNewCompanion(__instance.events, self.companion)) return;
+                var stack = Stack;
+                if (stack == null) return;
+                var rendered = (string)FormatEvents.Invoke(null, new object[] { new List<KMod.Event>(__instance.events) });
+                __state = new Notice(Game.Instance, title, string.Format(message_format, rendered), stack.OfType<ConfirmDialogScreen>().ToArray());
+                self.opening = __state;
+                UnityEngine.Debug.Log("[ONI Player Tests] observed companion-only mod difference " + self.attempt);
+            }
+            catch (Exception ex) { self.StopObserving(ex); }
+        }
+
+        // The original notification always runs, including its native event clearing and any other mods' callbacks.
+        private static void AfterNotice(Notice? __state, Exception? __exception)
+        {
+            var self = active;
+            if (self == null || __state == null || self.opening != __state) return;
+            self.opening = null;
+            try
+            {
+                if (__exception != null || !(TopModal() is ConfirmDialogScreen dialog) ||
+                    __state.Previous.Contains(dialog)) return;
+                __state.Dialog = dialog;
+                if (MatchesNotice(__state)) self.pending = __state;
+                else UnityEngine.Debug.LogWarning("[ONI Player Tests] companion notice presentation did not match " + self.attempt);
+            }
+            catch (Exception ex) { self.StopObserving(ex); }
+        }
+
+        private static bool MatchesNotice(Notice n)
+        {
+            var d = n.Dialog;
+            if (d == null || d.GetType() != typeof(ConfirmDialogScreen) || !d.deactivateOnConfirmAction || d.onDeactivateCB != null) return false;
+            // A mod can replace callbacks or text even on the original instance. Recheck immediately before OK.
+            foreach (string name in new[] { "confirmAction", "cancelAction", "configurableAction" })
+            {
+                var field = typeof(ConfirmDialogScreen).GetField(name, Fields);
+                if (field == null || field.GetValue(d) != null) return false;
+            }
+            return (typeof(ConfirmDialogScreen).GetField("titleText", Fields)?.GetValue(d) as LocText)?.text == n.Title &&
+                (typeof(ConfirmDialogScreen).GetField("popupMessage", Fields)?.GetValue(d) as LocText)?.text == n.Body;
+        }
+
+        internal void AcknowledgeCompanionNotice()
+        {
+            if (disabled || acknowledged || pending == null || !ownsFixture()) return;
+            var n = pending;
+            if (n.Game != Game.Instance || n.Dialog == null || TopModal() != n.Dialog || !MatchesNotice(n)) return;
+            pending = null;
+            acknowledged = true;
+            acknowledging = true;
+            try
+            {
+                n.Dialog.OnSelect_OK();
+                UnityEngine.Debug.Log("[ONI Player Tests] acknowledged companion-only mod difference " + attempt);
+            }
+            finally { acknowledging = false; }
+        }
+
+        private sealed class Change
+        {
+            internal readonly FixtureLoadControls Owner;
+            internal readonly int Before;
+            internal readonly LoadPauseOwnership.Origin Source;
+            internal Change(FixtureLoadControls owner, int before, LoadPauseOwnership.Origin source)
+            { Owner = owner; Before = before; Source = source; }
+        }
+
+        private static void BeforePause(SpeedControlScreen __instance, out Change? __state) =>
+            __state = BeforeChange(__instance, Pause);
+
+        private static void BeforeUnpause(SpeedControlScreen __instance, out Change? __state) =>
+            __state = BeforeChange(__instance, Unpause);
+
+        private static Change? BeforeChange(SpeedControlScreen speed, MethodInfo method)
+        {
+            var self = active;
+            if (self == null || self.disabled) return null;
+            try
+            {
+                if (speed != SpeedControlScreen.Instance || !self.ownsFixture()) return null;
+                var source = LoadPauseOwnership.Origin.Other;
+                var caller = DirectCaller(method);
+                if (method == Pause && caller == GameSpawn) source = LoadPauseOwnership.Origin.Load;
+                else if (caller == ModalShow && method == Pause && self.opening != null) source = LoadPauseOwnership.Origin.NoticeOpened;
+                else if (caller == ModalShow && method == Unpause && self.acknowledging) source = LoadPauseOwnership.Origin.NoticeClosed;
+                return new Change(self, PauseCount(speed), source);
+            }
+            catch (Exception ex) { self.StopObserving(ex); return null; }
+        }
+
+        private static MethodBase? DirectCaller(MethodInfo target)
+        {
+            bool sawTarget = false;
+            foreach (var frame in new StackTrace(false).GetFrames() ?? Array.Empty<StackFrame>())
+            {
+                var method = Harmony.GetOriginalMethodFromStackframe(frame) ?? frame.GetMethod();
+                if (method == target) { sawTarget = true; continue; }
+                if (sawTarget) return method;
+            }
+            return null;
+        }
+
+        private static void AfterChange(SpeedControlScreen __instance, Change? __state)
+        {
+            if (__state == null || active != __state.Owner) return;
+            var self = __state.Owner;
+            try
+            {
+                int after = PauseCount(__instance);
+                if (!ReferenceEquals(self.speedOwner, __instance)) self.pauses.Reset();
+                self.pauses.Record(__state.Before, after, __state.Source);
+                self.speedOwner = __instance;
+                if (self.pauseMessages < 12)
+                {
+                    self.pauseMessages++;
+                    UnityEngine.Debug.Log($"[ONI Player Tests] {self.attempt} pause {__state.Before}->{after} {__state.Source}");
+                }
+            }
+            catch (Exception ex) { self.StopObserving(ex); }
+        }
+
+        private void StopObserving(Exception error)
+        {
+            disabled = true;
+            pending = null;
+            opening = null;
+            UnityEngine.Debug.LogWarning("[ONI Player Tests] fixture load controls unavailable: " + error.GetType().Name);
+        }
+
+        public void Dispose()
+        {
+            if (active != this) return;
+            active = null;
+            Detached = true;
+            foreach (var target in new[] { Notify, Pause, Unpause })
+            {
+                try
+                {
+                    if (Harmony.GetPatchInfo(target)?.Owners.Contains(harmony.Id) == true)
+                        harmony.Unpatch(target, HarmonyPatchType.All, harmony.Id);
+                    if (Harmony.GetPatchInfo(target)?.Owners.Contains(harmony.Id) == true) Detached = false;
+                }
+                catch (Exception ex) { Detached = false; StopObserving(ex); }
+            }
+        }
+    }
+
+    internal static class FixtureNoticePolicy
+    {
+        internal static bool IsOnlyNewCompanion(List<KMod.Event> events, KMod.Label expected)
+        {
+            if (events.Count != 1 || expected.distribution_platform != KMod.Label.DistributionPlatform.Local ||
+                expected.id != "OniPlayerTests") return false;
+            var change = events[0];
+            return change.event_type == KMod.EventType.ExpectedInactive &&
+                change.mod.distribution_platform == expected.distribution_platform && change.mod.id == expected.id;
+        }
+    }
+}
