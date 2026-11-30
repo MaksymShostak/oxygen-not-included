@@ -49,7 +49,8 @@ namespace OniPlayerTests
             const string construction = "construction-temperature-filter";
             const string ui = "temperature-side-screen";
             const string save = "save-load-temperature-limits";
-            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction && scenario != ui && scenario != save) return null;
+            const string support = "live-support-report";
+            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction && scenario != ui && scenario != save && scenario != support) return null;
             var savePlan = auth["savePlan"] as JObject;
             if ((scenario == save) != (savePlan != null)) return null;
             if (savePlan != null)
@@ -86,7 +87,7 @@ namespace OniPlayerTests
                 double before = (double)masses["beforeKg"]!, after = (double)masses["afterKg"]!;
                 if (!(after > 0 && after < before && before <= float.MaxValue)) return null;
             }
-            string sharedScope = scenario == "smoke" ? "shared-profile-smoke" : scenario == save ? "shared-profile-save-reload" : scenario == ui ? "shared-profile-ui" : scenario == construction ? "shared-profile-construction" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
+            string sharedScope = scenario == support ? "shared-profile-support" : scenario == "smoke" ? "shared-profile-smoke" : scenario == save ? "shared-profile-save-reload" : scenario == ui ? "shared-profile-ui" : scenario == construction ? "shared-profile-construction" : scenario == tile ? "shared-profile-storage-tile" : scenario == fallback ?
                 "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();

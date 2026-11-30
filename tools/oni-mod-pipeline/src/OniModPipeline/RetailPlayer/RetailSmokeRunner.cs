@@ -23,7 +23,7 @@ internal static class RetailSmokeRunner
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         bool ui = scenario == SideScreenEvidence.Scenario;
-        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario or SaveReloadEvidence.Scenario) ||
+        if (scenario is not ("smoke" or StorageBinFixtureEvidence.Scenario or StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario or SaveReloadEvidence.Scenario or SupportDialogEvidence.Scenario) ||
             (scenario == SaveReloadEvidence.Scenario) != (persistence != null) ||
             (scenario == ConstructionDelivery.Scenario) != (construction != null) ||
             (scenario is StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario or SideScreenEvidence.Scenario) != (selection != null) ||
@@ -67,6 +67,8 @@ internal static class RetailSmokeRunner
         JsonElement? identity = null, ticks = null, binInventory = null, bounded = null, relaxed = null;
         JsonElement? constructionRow = null;
         JsonElement? uiRow = null, uiResults = null;
+        JsonElement? supportRow = null, supportResults = null;
+        SupportDialogEvidence.FileFacts[]? supportFiles = null;
         JsonElement? logReview = null;
         JsonElement? saveRow = null, disk = null, saveResults = null;
         string expectedTerminal = workspace.FixtureCopy;
@@ -172,6 +174,14 @@ internal static class RetailSmokeRunner
                 deliveryControls = verdict = ConstructionDelivery.Evaluate(build.Value.Plan, identity.Value.GetProperty("constructionStartup"), constructionRow.Value,
                     ticks.Value.GetProperty("lastWorld").GetInt32(), ticks.Value.GetProperty("lastTime").GetDouble());
             }
+            if (verdict.Status == "passed" && scenario == SupportDialogEvidence.Scenario)
+            {
+                phase = "support-report";
+                await pipe.SendAsync(new { schemaVersion = 1, kind = "start-support", attemptId = attempt, nonce }, token);
+                var response = await pipe.ReceiveAsync(attempt, nonce, "support-observed", token);
+                supportRow = response.GetProperty("observations").Clone();
+                await WritePrivateRecordAsync(workspace.PrivateDirectory, "support-observed.json", supportRow.Value, token);
+            }
             if (verdict.Status == "passed" && saved != null)
             {
                 phase = "native-save-and-reload";
@@ -220,6 +230,13 @@ internal static class RetailSmokeRunner
                 string stagedOther = (await hasher.HashFileAsync(Path.Combine(workspace.PrivateDirectory, "sentinel.sav"), token)).Sha256;
                 workingCopyVerified &= originalOther == saved.SentinelHash && stagedOther == saved.SentinelHash;
                 if (disk.HasValue) workingCopyVerified &= (await hasher.HashFileAsync(Path.Combine(workspace.PrivateDirectory, "checkpoint.sav"), token)).Sha256 == SmokeEvidence.Text(disk.Value, "sha256");
+            }
+            if (supportRow.HasValue)
+            {
+                supportFiles = SupportDialogEvidence.Inspect(workspace.PrivateDirectory, attempt, supportRow.Value);
+                var assessment = SupportDialogEvidence.Evaluate(supportRow.Value, supportFiles);
+                supportResults = JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire);
+                verdict = assessment.Combined;
             }
             var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, token);
             observedLogMarkers = log.HasTickPair;
@@ -280,7 +297,7 @@ internal static class RetailSmokeRunner
                 constructionPlan, constructionStartup = Field(identity, "constructionStartup"), construction = constructionRow,
                 constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
                 sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
-                sessionLog = logReview,
+                sessionLog = logReview, supportReport = supportRow, supportFiles, supportResults,
                 savePlan, saveReload = saveRow, checkpoint = disk, saveResults, privateHistoryThroughQuit = protectedHistory,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };

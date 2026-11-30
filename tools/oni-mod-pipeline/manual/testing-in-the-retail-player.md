@@ -200,6 +200,18 @@ One player start produces separate editing, keyboard and delivery verdicts.
 Use `inspect-result --scenario temperature-side-screen --profile-scope shared-profile-ui` with the exact result, hashes and launch mode to read the original record.
 Add `--reassess` to apply current evaluator rules to that record without another game start.
 
+### Test the support-report dialog
+
+Run `test-in-game support-report` with the smoke inputs and the approved profile scope.
+Use `--isolated-profile` for a disposable account or `--shared-profile-support` for a separately authorized shared account.
+The companion opens the real Options dialog and uses its report controls.
+Standard creation, explicitly included synthetic content, a missing stream, a shortened stream and a failed write share one game start.
+Each report and its private handoff receipt belongs to one case under the attempt's `support-qa` directory.
+The host checks the report bytes, observed consent, redaction, visible status and the captured issue URL after the player exits.
+The published result contains file digests and comparison facts.
+If the final browser call cannot be captured, the companion exercises local creation and records the handoff as unavailable.
+Use `inspect-result --scenario live-support-report` to read back the separate local, extended and handoff verdicts.
+
 ### Inspect a private save before a round trip
 
 ```powershell

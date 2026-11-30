@@ -14,7 +14,7 @@ namespace OniPlayerTests
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
-        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, SideScreen, SaveReady, SaveQuiesce, SaveMenu, SaveNext, SaveSupply, Quit }
+        private enum Phase { Identify, AuthorizeLoad, Menu, Scene, Sampling, BinPreparation, BinBounded, BinRelaxed, Construction, SideScreen, Support, SaveReady, SaveQuiesce, SaveMenu, SaveNext, SaveSupply, Quit }
         private Phase phase;
         private SmokeConnection channel = null!;
         private Task<JObject>? pending;
@@ -39,6 +39,8 @@ namespace OniPlayerTests
         private double placementStart;
         private ConstructionFixture? construction;
         private SideScreenTrial? sideScreen;
+        private SupportDialogTrial? support;
+        private bool supportStarted;
         private SaveReloadFixture? saveTrial;
         private PrivateSaveHistory? privateHistory;
         private string saveStage = "source", nextSaveStage = "";
@@ -161,6 +163,12 @@ namespace OniPlayerTests
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f; VerifySampleSource();
                     if (binTrial!.CanReport) { saveTrial!.Facts["supply"] = binTrial.Report(); FinishSave(null); }
                 }
+                else if (phase == Phase.Support)
+                {
+                    VerifySampleSource();
+                    try { if (!support!.Advance()) FinishSupport(null); }
+                    catch (Exception ex) { FinishSupport(ex); }
+                }
                 else if (phase == Phase.SideScreen)
                 {
                     VerifySampleSource();
@@ -263,6 +271,18 @@ namespace OniPlayerTests
                 }
                 catch (Exception ex) { FinishSave(ex); }
             }
+            else if (kind == "start-support" && phase == Phase.Quit && permit.Scenario == "live-support-report" && !supportStarted)
+            {
+                VerifySampleSource(); supportStarted = true;
+                try
+                {
+                    support = new SupportDialogTrial(attempt, ProductAssembly(),
+                        () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture());
+                    UnityEngine.Debug.Log("[ONI Player Tests] observing support report " + attempt);
+                    phase = Phase.Support;
+                }
+                catch (Exception ex) { FinishSupport(ex); }
+            }
             else if (kind == "start-side-screen" && phase == Phase.Quit && permit.Scenario == "temperature-side-screen" && permit.StorageBinPlan != null &&
                 sideScreen == null && !binStarted && JToken.DeepEquals(message["plan"], permit.StorageBinPlan))
             {
@@ -322,6 +342,7 @@ namespace OniPlayerTests
                 VerifyActiveFixture();
                 binTrial?.Dispose();
                 sideScreen?.Dispose();
+                support?.Dispose();
                 quitRequested = true;
                 Application.Quit();
             }
@@ -353,6 +374,21 @@ namespace OniPlayerTests
             }
             var reply = Envelope("save-observed"); reply["observations"] = facts;
             UnityEngine.Debug.Log("[ONI Player Tests] observed save round trip " + attempt);
+            phase = Phase.Quit; pending = channel.ExchangeAsync(reply);
+        }
+
+        private void FinishSupport(Exception? error)
+        {
+            support?.Dispose();
+            var facts = support?.Facts ?? new JObject();
+            if (error != null)
+            {
+                UnityEngine.Debug.LogWarning("[ONI Player Tests] support dialog " + error);
+                facts["issue"] = "Live support dialog stopped at " + error.GetType().Name;
+            }
+            facts["observersDetached"] = support == null || support.Detached;
+            var reply = Envelope("support-observed"); reply["observations"] = facts;
+            UnityEngine.Debug.Log("[ONI Player Tests] observed support report " + attempt);
             phase = Phase.Quit; pending = channel.ExchangeAsync(reply);
         }
 
@@ -625,6 +661,7 @@ namespace OniPlayerTests
             loadControls?.Dispose();
             binTrial?.Dispose();
             sideScreen?.Dispose();
+            support?.Dispose();
             // Native scene loading is asynchronous. An authorized isolated load with no live world is also ours to end.
             if (permit.Scope == "isolated" && (IsActiveFixture() || (phase == Phase.Scene && Game.Instance == null)))
                 Application.Quit();
@@ -635,6 +672,7 @@ namespace OniPlayerTests
             loadControls?.Dispose();
             binTrial?.Dispose();
             sideScreen?.Dispose();
+            support?.Dispose();
             host?.Dispose();
             channel?.Dispose();
         }
@@ -650,7 +688,7 @@ namespace OniPlayerTests
                 var terminal = Envelope("quitting-fixture");
                 terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
                 terminal["world"] = ClusterManager.Instance.activeWorldId;
-                terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached) && (sideScreen == null || sideScreen.Detached);
+                terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached) && (sideScreen == null || sideScreen.Detached) && (support == null || support.Detached);
                 if (privateHistory != null) terminal["privateHistoryThroughQuit"] = privateHistory.Installed;
                 UnityEngine.Debug.Log("[ONI Player Tests] quitting verified fixture " + attempt);
                 // The already-waiting host reads this small frame. A lost reader must not hang the game during teardown.

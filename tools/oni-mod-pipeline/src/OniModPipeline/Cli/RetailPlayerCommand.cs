@@ -49,6 +49,7 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreatePlayerCommand(ConstructionDelivery.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(SideScreenEvidence.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(SaveReloadEvidence.Scenario));
+        command.Subcommands.Add(CreatePlayerCommand(SupportDialogEvidence.Scenario));
         command.Subcommands.Add(CreateConstructionComparison());
         command.Subcommands.Add(CreateInspectResultCommand());
         command.Subcommands.Add(CreateLogReview());
@@ -197,7 +198,9 @@ internal static class RetailPlayerCommand
         bool ui = scenario == SideScreenEvidence.Scenario;
         bool save = scenario == SaveReloadEvidence.Scenario;
         bool trial = scenario == StorageBinDelivery.Scenario || fallback || tile;
-        var smoke = save ? new Command("save-reload", "Compare producer-stored limits, write a private native checkpoint and reacquire both targets after visiting another colony.")
+        bool support = scenario == SupportDialogEvidence.Scenario;
+        var smoke = support ? new Command("support-report", "Exercise the Options report dialog with private files, synthetic log streams and a captured issue-form URL.")
+            : save ? new Command("save-reload", "Compare producer-stored limits, write a private native checkpoint and reacquire both targets after visiting another colony.")
             : ui ? new Command("side-screen", "Exercise the live bin temperature editor, camera routing and post-clear delivery in one private colony.")
             : construction ? new Command("construction", "Observe a Duplicant supplying a Ceramic Insulated Tile blueprint under one effective startup option.")
             : fallback ? new Command("storage-bin-fallback", "Place one temporary receiver and observe native sweep fallback and Copy Settings.")
@@ -211,7 +214,7 @@ internal static class RetailPlayerCommand
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
-        var shared = new Option<bool>(save ? "--shared-profile-save-reload" : ui ? "--shared-profile-ui" : construction ? "--shared-profile-construction" : tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
+        var shared = new Option<bool>(support ? "--shared-profile-support" : save ? "--shared-profile-save-reload" : ui ? "--shared-profile-ui" : construction ? "--shared-profile-construction" : tile ? "--shared-profile-storage-tile" : fallback ? "--shared-profile-storage-bin-fallback" : inventory || trial ? "--shared-profile-storage-bin" : "--shared-profile-smoke")
             { Description = "Opt in to this specific case on the current player's profile." };
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };

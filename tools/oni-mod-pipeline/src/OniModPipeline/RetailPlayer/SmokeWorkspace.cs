@@ -52,6 +52,7 @@ internal sealed class SmokeWorkspace
             ConstructionDelivery.Scenario => "shared-profile-construction",
             SideScreenEvidence.Scenario => "shared-profile-ui",
             SaveReloadEvidence.Scenario => "shared-profile-save-reload",
+            SupportDialogEvidence.Scenario => "shared-profile-support",
             StorageTileDelivery.Scenario => "shared-profile-storage-tile",
             StorageBinFallback.Scenario => "shared-profile-storage-bin-fallback",
             _ => "shared-profile-storage-bin"

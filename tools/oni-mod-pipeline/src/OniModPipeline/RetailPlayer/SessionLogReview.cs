@@ -30,6 +30,7 @@ internal static partial class SessionLogReview
             using var reader = new StreamReader(file, new UTF8Encoding(false, true), true, leaveOpen: true);
             int lines = 0, init = 0, prefab = 0, load = 0, ticks = 0, activity = 0, complete = 0, quit = 0, diagnosticCount = 0;
             int lastException = -100, engines = 0; bool fatal = false, mixed = false;
+            int faultStart = 0, expectedFault = 0, faultEnd = 0;
             var locations = new List<Diagnostic>();
             void Note(int line, string kind)
             {
@@ -43,6 +44,7 @@ internal static partial class SessionLogReview
                 StorageBinFixtureEvidence.Scenario => ("observed ticks ", "observed storage inventory "),
                 ConstructionDelivery.Scenario => ("observing construction ", "observed construction "),
                 SideScreenEvidence.Scenario => ("observed ticks ", "observed side screen "),
+                SupportDialogEvidence.Scenario => ("observing support report ", "observed support report "),
                 SaveReloadEvidence.Scenario => ("wrote native checkpoint ", "observed save round trip "),
                 StorageBinDelivery.Scenario or StorageTileDelivery.Scenario or StorageBinFallback.Scenario => ("bounded storage-bin trial ", "observed BinRelaxed "),
                 _ => throw new InvalidDataException("Unknown gameplay log scenario.")
@@ -63,6 +65,18 @@ internal static partial class SessionLogReview
                 if (line == Prefix + activityMarker + attempt || (scenario == "smoke" && line.StartsWith(Prefix + activityMarker + attempt + " frame=", StringComparison.Ordinal))) Mark(ref activity);
                 if (line == Prefix + completionMarker + attempt) Mark(ref complete);
                 if (line == Prefix + "quitting verified fixture " + attempt) Mark(ref quit);
+                if (scenario == SupportDialogEvidence.Scenario)
+                {
+                    if (line == Prefix + "beginning expected support writer failure " + attempt) Mark(ref faultStart);
+                    if (line == Prefix + "observed expected support writer failure " + attempt) Mark(ref faultEnd);
+                    string slashes = line.Replace('\\', '/');
+                    if (faultStart > 0 && faultEnd == 0 && expectedFault == 0 &&
+                        (line.Contains("[DTL-OPTIONS]: Local support report creation failed. System.IO.IOException:", StringComparison.Ordinal) ||
+                         line.Contains("[DTL-OPTIONS]: Local support report creation failed. System.IO.DirectoryNotFoundException:", StringComparison.Ordinal)) &&
+                        slashes.Contains("/OniPlayerTests/attempts/" + attempt + "/support-qa/failed", StringComparison.OrdinalIgnoreCase) &&
+                        !line.Contains("[FATAL]", StringComparison.OrdinalIgnoreCase))
+                    { expectedFault = lines; continue; }
+                }
                 if (line.Contains("[DTL-GAMEPLAY-DISABLED]", StringComparison.Ordinal) || line.Contains("[DTL-UI-DISABLED]", StringComparison.Ordinal))
                 { fatal = true; Note(lines, "product-disabled"); }
                 else if (line.Contains("[FATAL]", StringComparison.OrdinalIgnoreCase) || line.Contains("Crash!!!", StringComparison.Ordinal))
@@ -86,6 +100,8 @@ internal static partial class SessionLogReview
             bool scenarioOrder = scenario == "smoke" ? activity > load && complete == ticks && complete > activity :
                 scenario is StorageBinFixtureEvidence.Scenario or SideScreenEvidence.Scenario ? activity == ticks && complete > activity :
                 activity > ticks && complete > activity;
+            if (scenario == SupportDialogEvidence.Scenario)
+                scenarioOrder &= faultStart > activity && expectedFault > faultStart && faultEnd > expectedFault && complete > faultEnd;
             bool sequence = !mixed && init > 0 && prefab > init && load > prefab && ticks > load && scenarioOrder && quit > complete;
             bool attributableFault = fatal && !mixed && init > 0 && load > init && ticks > load;
             string state = attributableFault ? "failed" : sequence && diagnosticCount == 0 ? "passed" : "inconclusive";

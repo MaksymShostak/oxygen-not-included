@@ -7,6 +7,27 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed class SessionLogReviewTests
 {
     [Test]
+    [Arguments("private", "passed")]
+    [Arguments("other-attempt", "inconclusive")]
+    [Arguments("actual-fault", "failed")]
+    public async Task SupportFailure_IsLimitedToTheExpectedPrivateWriterInterval(string trial, string status)
+    {
+        const string id = "8948f40f011c4cc0bcac9415218c8f76";
+        const string prefix = "[ONI Player Tests] ";
+        string folderId = trial == "other-attempt" ? new string('b', 32) : id;
+        var log = new List<string> { "Initialize engine version: 6000", "Delivery Temperature Limit [DTL-SUPPORT-REPORTER-INITIALIZED]",
+            "Delivery Temperature Limit [DTL-PREFAB-CONFIGURATION-COMPLETE]", prefix + "loading " + id, prefix + "observed ticks " + id,
+            prefix + "observing support report " + id, prefix + "beginning expected support writer failure " + id,
+            "[WARNING] Delivery Temperature Limit [DTL-OPTIONS]: Local support report creation failed. System.IO.IOException: '/OniPlayerTests/attempts/" + folderId + "/support-qa/failed' already exists.",
+            prefix + "observed expected support writer failure " + id, prefix + "observed support report " + id, prefix + "quitting verified fixture " + id };
+        if (trial == "actual-fault") log.Insert(8, "Delivery Temperature Limit [DTL-GAMEPLAY-DISABLED]");
+        using var temp = new TemporaryDirectory();
+        string file = temp.GetPath("Player.log"); await File.WriteAllLinesAsync(file, log);
+        var actual = await SessionLogReview.ReadAsync(file, id, SupportDialogEvidence.Scenario, CancellationToken.None);
+        await Assert.That(actual.Status).IsEqualTo(status);
+    }
+
+    [Test]
     [Arguments("complete", "passed")]
     [Arguments("rotated", "inconclusive")]
     [Arguments("missing-quit", "inconclusive")]
