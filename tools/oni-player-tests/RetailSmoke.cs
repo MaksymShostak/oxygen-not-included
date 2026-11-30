@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -27,6 +28,16 @@ namespace OniPlayerTests
         private Process? host;
         private System.DateTime expiresUtc;
         private float nextHostCheck;
+        private readonly SmokeSamplingStart samplingStart = new SmokeSamplingStart();
+        private static readonly FieldInfo? ScreenStack = typeof(KScreenManager).GetField("screenStack", BindingFlags.Instance | BindingFlags.NonPublic);
+        private Game? sampledGame;
+        private GameClock? sampledClock;
+        private GameScheduler? sampledScheduler;
+        private float nextSamplingCheck;
+        private int readinessMessages;
+        private SmokeSamplingStart.Action? lastDecision;
+        private int samplesPendingReported;
+        private float nextPendingReport;
 
         internal void Begin(SmokeConnection connection, IReadOnlyList<KMod.Mod> loadedMods, RunPermit authorization)
         {
@@ -56,13 +67,10 @@ namespace OniPlayerTests
                 }
                 else if (phase == Phase.Menu && MainMenu.Instance != null)
                     LoadFixture();
-                else if (phase == Phase.Scene && Game.Instance != null && GameClock.Instance != null
-                    && GameScheduler.Instance != null && ClusterManager.Instance != null && SpeedControlScreen.Instance != null)
+                else if ((phase == Phase.Scene || phase == Phase.Sampling) && Time.realtimeSinceStartup >= nextSamplingCheck)
                 {
-                    VerifyActiveFixture();
-                    phase = Phase.Sampling;
-                    if (SpeedControlScreen.Instance.IsPaused) SpeedControlScreen.Instance.Unpause(false);
-                    GameScheduler.Instance.ScheduleNextGameTick("QA smoke first observation", FirstTick);
+                    nextSamplingCheck = Time.realtimeSinceStartup + 0.25f;
+                    CheckSimulation();
                 }
             }
             catch (Exception ex) { Fail(ex); }
@@ -158,15 +166,73 @@ namespace OniPlayerTests
             LoadScreen.DoLoad(fixturePath);
         }
 
+        private void CheckSimulation()
+        {
+            var game = Game.Instance;
+            var clock = GameClock.Instance;
+            var scheduler = GameScheduler.Instance;
+            var speed = SpeedControlScreen.Instance;
+            if (game == null || clock == null || scheduler == null || ClusterManager.Instance == null || speed == null) return;
+            if (phase == Phase.Sampling) VerifySampleSource();
+            else VerifyActiveFixture();
+            bool started = game.GameStarted();
+            bool paused = speed.IsPaused;
+            string? modal = started && paused ? ActiveModal() : null;
+            var decision = samplingStart.Evaluate(started, paused, modal != null);
+            if (decision != lastDecision)
+            {
+                if (readinessMessages < 12)
+                {
+                    readinessMessages++;
+                    UnityEngine.Debug.Log($"[ONI Player Tests] {attempt} {decision} started={started} paused={paused} modal={modal ?? "none"} frame={Time.frameCount} sim={clock.GetTimeAsDouble():R}");
+                }
+                lastDecision = decision;
+            }
+            if (phase == Phase.Sampling && samplesPendingReported < 2 && Time.realtimeSinceStartup >= nextPendingReport)
+            {
+                samplesPendingReported++;
+                nextPendingReport = Time.realtimeSinceStartup + 15;
+                UnityEngine.Debug.Log($"[ONI Player Tests] awaiting native tick {attempt} frame={Time.frameCount} sim={clock.GetTimeAsDouble():R} paused={paused}");
+            }
+            if (decision == SmokeSamplingStart.Action.Resume) { speed.Unpause(false); return; }
+            if (decision != SmokeSamplingStart.Action.Observe || phase == Phase.Sampling) return;
+            // OnSpawn pauses the colony during initialization. Queue against its final clock and scheduler only
+            // after ONI has started this loaded game; neither frame progress nor a resume request proves a tick.
+            sampledGame = game;
+            sampledClock = clock;
+            sampledScheduler = scheduler;
+            phase = Phase.Sampling;
+            nextPendingReport = Time.realtimeSinceStartup + 5;
+            scheduler.ScheduleNextGameTick("QA smoke first observation", FirstTick);
+        }
+
+        private static string? ActiveModal()
+        {
+            var manager = KScreenManager.Instance;
+            if (manager == null || !(ScreenStack?.GetValue(manager) is List<KScreen> stack)) return "unknown";
+            // ONI's screen manager treats a modal still on this stack as a barrier to the screens below it.
+            for (int i = stack.Count - 1; i >= 0; i--)
+                if (stack[i] != null && stack[i].IsModal()) return stack[i].GetType().Name;
+            return null;
+        }
+
+        private void VerifySampleSource()
+        {
+            VerifyActiveFixture();
+            if (sampledGame != Game.Instance || sampledClock != GameClock.Instance || sampledScheduler != GameScheduler.Instance)
+                throw new InvalidOperationException("The native simulation source changed during sampling.");
+        }
+
         private void FirstTick(object _)
         {
             if (phase != Phase.Sampling || !enabled) return;
             try
             {
-                VerifyActiveFixture();
+                VerifySampleSource();
                 firstTime = GameClock.Instance.GetTimeAsDouble();
                 firstFrame = Time.frameCount;
                 world = ClusterManager.Instance.activeWorldId;
+                UnityEngine.Debug.Log($"[ONI Player Tests] first native tick {attempt} frame={firstFrame} sim={firstTime:R}");
                 GameScheduler.Instance.ScheduleNextGameTick("QA smoke second observation", SecondTick);
             }
             catch (Exception ex) { Fail(ex); }
@@ -177,7 +243,7 @@ namespace OniPlayerTests
             if (phase != Phase.Sampling || !enabled) return;
             try
             {
-                VerifyActiveFixture();
+                VerifySampleSource();
                 var observed = Envelope("ticks");
                 observed["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
                 observed["fixtureSha256"] = fixtureHash;
