@@ -136,7 +136,7 @@ internal sealed class SteamLibraryCatalog
         }
     }
 
-    private sealed record VdfEntry(
+    internal sealed record VdfEntry(
         string Key,
         string? Value,
         IReadOnlyList<VdfEntry>? Children);
@@ -150,7 +150,7 @@ internal sealed class SteamLibraryCatalog
 
     private sealed record VdfToken(VdfTokenKind Kind, string? Value = null);
 
-    private static class VdfParser
+    internal static class VdfParser
     {
         internal static IReadOnlyList<VdfEntry> Parse(string text)
         {
