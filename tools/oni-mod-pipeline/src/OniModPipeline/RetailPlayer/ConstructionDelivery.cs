@@ -147,6 +147,17 @@ internal static class ConstructionDelivery
 
     internal static SmokeVerdict Compare(JsonElement enabled, JsonElement disabled, SmokeVerdict onVerdict, SmokeVerdict offVerdict)
     {
+        RequireMatchingInputs(enabled, disabled);
+        if (onVerdict.Status == "failed") return onVerdict;
+        if (offVerdict.Status == "failed") return offVerdict;
+        if (onVerdict.Status != "passed" || offVerdict.Status != "passed")
+            return new("inconclusive", "Both independent construction arms must complete with their required controls.");
+        RequireMatchingNativeSetup(enabled, disabled);
+        return new("passed", "The enabled construction limit admitted an in-range delivery and rejected the hot source. A second process delivered that hot source with the option off.");
+    }
+
+    internal static void RequireMatchingInputs(JsonElement enabled, JsonElement disabled)
+    {
         ConstructionPlan Plan(JsonElement record) => record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire)
             ?? throw new InvalidDataException("Missing construction arm.");
         var on = Plan(enabled); var off = Plan(disabled);
@@ -158,10 +169,10 @@ internal static class ConstructionDelivery
         if (SmokeEvidence.Text(enabled, "runId") == SmokeEvidence.Text(disabled, "runId") ||
             SmokeEvidence.Text(enabled, "attemptId") == SmokeEvidence.Text(disabled, "attemptId"))
             throw new InvalidDataException("Construction controls must come from distinct runs, attempts and player processes.");
-        if (onVerdict.Status == "failed") return onVerdict;
-        if (offVerdict.Status == "failed") return offVerdict;
-        if (onVerdict.Status != "passed" || offVerdict.Status != "passed")
-            return new("inconclusive", "Both independent construction arms must complete with their required controls.");
+    }
+
+    internal static void RequireMatchingNativeSetup(JsonElement enabled, JsonElement disabled)
+    {
         foreach (string field in new[] { "gameBuild", "observedGameSha256", "activeMods", "activeDlc" })
             if (!JsonElement.DeepEquals(enabled.GetProperty(field), disabled.GetProperty(field))) throw new InvalidDataException("Different construction loadout: " + field);
         if (enabled.GetProperty("processId").GetInt32() == disabled.GetProperty("processId").GetInt32() &&
@@ -173,6 +184,5 @@ internal static class ConstructionDelivery
             !JsonElement.DeepEquals(enabled.GetProperty("construction").GetProperty("setup").GetProperty("workers"),
                 disabled.GetProperty("construction").GetProperty("setup").GetProperty("workers")))
             throw new InvalidDataException("Different native blueprint priorities or fixture Duplicants.");
-        return new("passed", "The enabled construction limit admitted an in-range delivery and rejected the hot source. A second process delivered that hot source with the option off.");
     }
 }

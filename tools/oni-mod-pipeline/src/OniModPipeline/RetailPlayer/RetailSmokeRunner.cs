@@ -246,7 +246,8 @@ internal static class RetailSmokeRunner
             }
             var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, token);
             logReview = JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire);
-            observedLogMarkers = log.HasTickPair && (control == null || (BatchQualification.CompleteLog(logReview.Value, scenario) && control.LogSha256 != log.Sha256));
+            observedLogMarkers = log.HasTickPair && (control == null || (BatchQualification.CompleteLog(logReview.Value, scenario) &&
+                !string.Equals(control.LogSha256, log.Sha256, StringComparison.OrdinalIgnoreCase)));
             verdict = StorageBinDelivery.Reconcile(verdict, exitCode.Value, workingCopyVerified.Value, observedLogMarkers, observersDetached.Value);
             phase = "complete";
         }

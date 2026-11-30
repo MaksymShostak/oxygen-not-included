@@ -11,7 +11,7 @@ internal static class GameplayLogSet
         string ProductSha256, string CompanionSha256, string RuntimeSha256, int Build, string Launch, string Scope, string Gameplay,
         string Binding, string LogStatus, string? LogSha256, long Bytes, int Lines, int Diagnostics, string Status, string Reason,
         string? ConstructionComparison = null, Markers? MarkerLines = null);
-    internal sealed record Report(string CandidateDigest, string Coverage, string Status, string Reason, string[] Missing, IReadOnlyList<Row> Processes);
+    internal sealed record Report(string CandidateDigest, string Coverage, string Status, string Reason, string[] Missing, IReadOnlyList<Row> Processes, int SchemaVersion = 1);
     private static readonly string[] Required = ["bin", "tile", "construction-enabled", "construction-disabled", "side-screen", "save-reload"];
 
     internal static async Task<Report> ReadAsync(string candidate, string[] results, string[] logs, CancellationToken token)
@@ -19,6 +19,7 @@ internal static class GameplayLogSet
         if (results.Length is < 1 or > 32 || results.Length != logs.Length)
             throw new InvalidDataException("Pair each selected result with one log in the same order, up to 32 processes.");
         var rows = new List<Row>();
+        var arms = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         for (int i = 0; i < results.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -39,6 +40,7 @@ internal static class GameplayLogSet
                 SideScreenEvidence.Scenario => "side-screen", SaveReloadEvidence.Scenario => "save-reload",
                 SupportDialogEvidence.Scenario => "support-report", _ => throw new InvalidDataException("Unknown gameplay log-set role.")
             };
+            if (scenario == ConstructionDelivery.Scenario) arms[Field("attemptId")] = record;
             var log = await SessionLogReview.ReadAsync(logs[i], Field("attemptId"), scenario, token).ConfigureAwait(false);
             var bound = SessionLogReview.VerifyBinding(record, log);
             bool captured = record.TryGetProperty("sessionLog", out var recorded) && recorded.ValueKind == JsonValueKind.Object &&
@@ -50,7 +52,15 @@ internal static class GameplayLogSet
                     record.GetProperty("constructionPlan").GetProperty("comparisonId").GetString() : null,
                 new(log.InitializationLine, log.PrefabsLine, log.LoadingLine, log.TicksLine, log.ActivityLine, log.CompletionLine, log.QuitLine)));
         }
-        return Assemble(candidate, rows);
+        var report = Assemble(candidate, rows);
+        foreach (var arm in rows.Where(r => r.Role == "construction-enabled"))
+        {
+            var other = rows.SingleOrDefault(r => r.Role == "construction-disabled" && r.ConstructionComparison == arm.ConstructionComparison);
+            if (other == null) continue;
+            ConstructionDelivery.RequireMatchingInputs(arms[arm.AttemptId], arms[other.AttemptId]);
+            ConstructionDelivery.RequireMatchingNativeSetup(arms[arm.AttemptId], arms[other.AttemptId]);
+        }
+        return report;
     }
 
     internal static Report Assemble(string candidate, IReadOnlyList<Row> rows)
@@ -62,9 +72,11 @@ internal static class GameplayLogSet
             throw new InvalidDataException("The selected cases reuse a process or log, or refer to different game or product bytes.");
         var on = rows.Where(r => r.Role == "construction-enabled").ToArray();
         var off = rows.Where(r => r.Role == "construction-disabled").ToArray();
-        if (on.Length > 0 && off.Length > 0 && !on.Any(a => off.Any(b =>
-            Guid.TryParseExact(a.ConstructionComparison, "N", out _) && a.ConstructionComparison == b.ConstructionComparison &&
-            a.FixtureSha256 == b.FixtureSha256 && a.CompanionSha256 == b.CompanionSha256 && a.Scope == b.Scope)))
+        bool Pairs(Row a, Row b) => a.ConstructionComparison == b.ConstructionComparison && a.FixtureSha256 == b.FixtureSha256 &&
+            a.CompanionSha256 == b.CompanionSha256 && a.Scope == b.Scope;
+        if (on.Concat(off).Any(a => !Guid.TryParseExact(a.ConstructionComparison, "N", out _)) ||
+            on.GroupBy(a => a.ConstructionComparison).Any(g => g.Count() != 1) || off.GroupBy(a => a.ConstructionComparison).Any(g => g.Count() != 1) ||
+            (on.Length > 0 && off.Length > 0 && (on.Any(a => !off.Any(b => Pairs(a,b))) || off.Any(b => !on.Any(a => Pairs(a,b))))))
             throw new InvalidDataException("The selected construction arms lack an equivalent fixture, companion, scope and comparison identity.");
         string[] missing = Required.Except(rows.Select(r => r.Role)).ToArray();
         string status = rows.Any(r => r.Status == "failed") ? "failed" : rows.Any(r => r.Status != "passed") ? "inconclusive" :

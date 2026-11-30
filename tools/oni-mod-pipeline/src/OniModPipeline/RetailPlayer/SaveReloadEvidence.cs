@@ -161,6 +161,10 @@ internal static class SaveReloadEvidence
             order is not ("request-crew" or "move-one") || expectedMembers < 1 || board.GetProperty("assignedMembers").GetInt32() != expectedMembers ||
             (order == "request-crew" && expectedMembers != 1))
             return new("failed", "The crew, timing or grounded craft differs from the private boarding request.");
+        if (order == "request-crew" && (!facts.TryGetProperty("supplyOpportunities", out var opportunities) ||
+            !opportunities.EnumerateArray().Any(o => o.GetProperty("id").GetInt32() == tile.GetProperty("id").GetInt32() &&
+                o.GetProperty("world").GetInt32() == world && o.GetProperty("sameWorldDuplicants").GetInt32() == 0)))
+            return new("inconclusive", "The historical crew request lacks evidence that the capsule had no other occupant.");
         if (deliveries.Status != "passed") return deliveries;
         var transfers = facts.GetProperty("supply").GetProperty("transfers").EnumerateArray().ToArray();
         foreach (var (name, target) in new[] { ("tileSource", tile), ("binSource", bin) })

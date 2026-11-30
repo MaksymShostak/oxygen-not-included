@@ -19,6 +19,7 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("takeoff", "failed")]
     [Arguments("unmarked-source", "inconclusive")]
     [Arguments("recalled-group", "failed")]
+    [Arguments("other-occupant", "inconclusive")]
     public async Task Boarding_RequiresOneIdentifiedWorkerInsideTheSameGroundedCraft(string trial, string expected)
     {
         var bin = new { id = 10, world = 0, lowK = 245, highK = 315 };
@@ -29,7 +30,8 @@ public sealed class SaveReloadEvidenceTests
             alreadyAssigned = false, order = "request-crew", groundedThroughout = trial != "takeoff",
             tileSource = new { source = 3, world = 9, id = 20, availableKg = 200, kelvin = 299, element = "Diamond" },
             binSource = new { source = trial == "unmarked-source" ? -1 : 4, world = 0, id = 10, availableKg = 200, kelvin = 293, element = "SandStone" } });
-        var evidence = JsonSerializer.SerializeToElement(new { supply = new { transfers = new[] {
+        var evidence = JsonSerializer.SerializeToElement(new { supplyOpportunities = new[] { new { id = 20, world = 9, sameWorldDuplicants = trial == "other-occupant" ? 1 : 0 } },
+            supply = new { transfers = new[] {
             new { binId = 10, worker = 101, element = "SandStone", time = 67 }, new { binId = 20, worker = trial == "different-worker" ? 103 : 100, element = "Diamond", time = 70 }} } });
         await Assert.That(SaveReloadEvidence.CheckBoarding(board, restored, evidence, new("passed", "Two observed deposits")).Status).IsEqualTo(expected);
     }
