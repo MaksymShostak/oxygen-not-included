@@ -14,6 +14,7 @@ public sealed class SmokeRuntimeIdentityTests
     [Arguments("duplicate")]
     [Arguments("another-process")]
     [Arguments("shared-cloud")]
+    [Arguments("unknown-dlc")]
     [Arguments("wrong-root")]
     [Arguments("changed-dll")]
     public async Task Verify_RequiresTheSelectedLoaderGraphBeforeAnySaveIsOpened(string trial)
@@ -39,6 +40,7 @@ public sealed class SmokeRuntimeIdentityTests
             kleiRoot = trial == "wrong-root" ? data.GetPath("other-profile") : expected.KleiRoot,
             modsRoot = Path.Combine(expected.KleiRoot, "mods"), persistentData = expected.PersistentData,
             logPath = expected.LogPath, steamCloudEnabled = trial == "shared-cloud", activeMods = ids,
+            activeDlc = trial == "unknown-dlc" ? null : new[] { "EXPANSION1_ID" },
             modules = new[]
             {
                 new { id = SmokeWorkspace.ProductId, name = "DeliveryTemperatureLimit",

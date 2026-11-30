@@ -20,6 +20,9 @@ internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, st
             throw new InvalidDataException("The observed player, game build, profile roots or log destination differ from the request.");
         if (Isolated && frame.GetProperty("steamCloudEnabled").ValueKind != JsonValueKind.False)
             throw new InvalidDataException("The licensed player's disabled Steam Cloud state could not be confirmed.");
+        if (!frame.TryGetProperty("activeDlc", out var dlc) || dlc.ValueKind != JsonValueKind.Array ||
+            dlc.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+            throw new InvalidDataException("The retail DLC selection is unavailable.");
         var active = frame.GetProperty("activeMods").EnumerateArray().Select(m => m.GetString() ?? "").ToArray();
         if (active.Count(id => id == SmokeWorkspace.ProductId) != 1 || active.Count(id => id == SmokeWorkspace.CompanionId) != 1 ||
             active.Any(id => id.Contains("FastTrack", StringComparison.OrdinalIgnoreCase) ||

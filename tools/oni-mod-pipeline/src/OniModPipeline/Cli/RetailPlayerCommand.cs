@@ -47,6 +47,7 @@ internal static class RetailPlayerCommand
         var smoke = new Command("smoke", "Load one QA copy in the windowed retail player and observe advancing simulation.");
         var inputs = new InputOptions(smoke);
         var game = new Option<string>("--game-directory") { Required = true, Description = "Licensed Windows ONI installation." };
+        var runtimeSha = new Option<string?>("--runtime-assembly-sha256") { Description = "Independent Assembly-CSharp.dll SHA-256 for a separate compatibility trial. Defaults to the candidate build reference." };
         var companion = new Option<string>("--companion-directory") { Required = true, Description = "QA bundle containing the compiled DLL and both mod YAML files." };
         var companionSha = new Option<string>("--companion-sha256") { Required = true, Description = "Independent SHA-256 of the trusted QA companion build." };
         var results = new Option<string>("--results-directory") { Required = true, Description = "External QA results root." };
@@ -54,7 +55,7 @@ internal static class RetailPlayerCommand
         var isolated = new Option<string?>("--isolated-profile") { Description = "Operator-provisioned disposable Windows profile record." };
         var mode = new Option<string>("--launch-mode") { DefaultValueFactory = _ => "unattended", Description = "unattended or operator-started." };
         var timeout = new Option<int>("--timeout-seconds") { Required = true, Description = "Wall-clock watchdog for this trial." };
-        foreach (Option option in new Option[] { game, companion, companionSha, results, shared, isolated, mode, timeout }) smoke.Options.Add(option);
+        foreach (Option option in new Option[] { game, runtimeSha, companion, companionSha, results, shared, isolated, mode, timeout }) smoke.Options.Add(option);
         smoke.SetAction(async (result, token) =>
         {
             if (!OperatingSystem.IsWindows())
@@ -65,7 +66,7 @@ internal static class RetailPlayerCommand
             try
             {
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
-                return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(companion)!,
+                return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.InvocationConfiguration.Output,
                     result.InvocationConfiguration.Error, token).ConfigureAwait(false);

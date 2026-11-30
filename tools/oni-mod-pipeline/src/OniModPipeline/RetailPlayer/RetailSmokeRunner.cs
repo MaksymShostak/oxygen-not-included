@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.Diagnostics;
+using MaksymShostak.OniModPipeline.EnvironmentDiscovery;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -12,7 +13,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 [SupportedOSPlatform("windows")]
 internal static class RetailSmokeRunner
 {
-    internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string companion,
+    internal static async Task<int> RunAsync(RetailPlayerInputs inputs, string game, string? runtimeSha, string companion,
         string companionSha, string results, bool shared, string? provision, string launch, int seconds, TextWriter output,
         TextWriter error, CancellationToken cancellation)
     {
@@ -20,7 +21,7 @@ internal static class RetailSmokeRunner
             throw new ArgumentException("Specify a supported launch mode and a positive watchdog within the platform timer range.");
         string run = Guid.NewGuid().ToString("N"), attempt = Guid.NewGuid().ToString("N");
         string nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        var workspace = new SmokeWorkspace(inputs, game, companion, results, attempt, shared, provision);
+        var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision);
         RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
         using var pipe = new SmokePipe("OniPlayerTests.v1." + self.SessionId);
@@ -47,6 +48,7 @@ internal static class RetailSmokeRunner
         DateTime? peerStartedUtc = null;
         JsonElement? identity = null, ticks = null;
         var phase = "startup";
+        var provider = "operator";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
         bool observedLogMarkers = false;
         bool fixtureAuthorized = false;
@@ -60,10 +62,12 @@ internal static class RetailSmokeRunner
             RetailStartup.Verify(game, workspace.KleiRoot);
             if (launch == "unattended")
             {
-                var start = new ProcessStartInfo(workspace.PlayerExecutable)
-                    { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(workspace.PlayerExecutable)! };
-                foreach (var arg in new[] { "-screen-fullscreen", "0", "-logFile", logPath }) start.ArgumentList.Add(arg);
-                started = Process.Start(start) ?? throw new InvalidOperationException("The retail player did not start.");
+                var launchPlan = RetailLaunch.Select(workspace.PlayerExecutable, logPath, GameInstallationCandidateSource.CreateDefault());
+                provider = launchPlan.ThroughSteam ? "steam" : "player";
+                var launched = Process.Start(launchPlan.Start) ?? throw new InvalidOperationException("The launch request did not start.");
+                // Steam's client or short-lived forwarding process is never the owned player.
+                if (launchPlan.ThroughSteam) launched.Dispose();
+                else started = launched;
             }
             else
             {
@@ -111,6 +115,7 @@ internal static class RetailSmokeRunner
             phase = "reconcile";
             await workspace.VerifyProductAsync(token);
             await workspace.VerifyCompanionAsync(token);
+            await workspace.VerifyGameAsync(token);
             var rechecked = await RetailPlayerInputs.ReadAsync(inputs.Candidate.Layout.CandidateDirectory,
                 inputs.Candidate.ContentDigest, inputs.Fixture.Path, inputs.Fixture.Sha256, token);
             var working = await new ContentHasher().HashFileAsync(workspace.FixtureCopy, token);
@@ -149,9 +154,11 @@ internal static class RetailSmokeRunner
             var final = new
             {
                 schemaVersion = 1, runId = run, attemptId = attempt, scenario = "smoke", profileScope = workspace.Scope,
-                launchMode = launch, playerMode = "windowed", candidateRunId = inputs.Candidate.Layout.RunId,
+                launchMode = launch, launchProvider = provider, playerMode = "windowed", candidateRunId = inputs.Candidate.Layout.RunId,
                 candidateDigest = inputs.Candidate.ContentDigest, fixtureSha256 = inputs.Fixture.Sha256,
                 expectedProductSha256 = workspace.ProductHash, expectedCompanionSha256 = workspace.CompanionHash,
+                candidateBuildReferenceSha256 = workspace.BuildReferenceHash,
+                runtimeSelection = runtimeSha == null ? "candidate-reference" : "explicit-compatibility",
                 expectedGameSha256 = workspace.GameHash, observedGameSha256 = Field(identity, "gameSha256"),
                 processId = peer?.Id, armedUtc = armed, processStartedUtc = peerStartedUtc,
                 elapsedSeconds = clock.Elapsed.TotalSeconds, watchdogSeconds = seconds, phase,

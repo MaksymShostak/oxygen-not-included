@@ -129,7 +129,9 @@ namespace OniPlayerTests
             }
             var reply = Envelope("identity");
             reply["processId"] = process.Id;
-            reply["gameBuild"] = KleiVersion.ChangeList;
+            // ChangeList is a const. Direct access would report the companion compiler's build after a game update.
+            reply["gameBuild"] = (uint)(typeof(KleiVersion).GetField(nameof(KleiVersion.ChangeList))?.GetRawConstantValue()
+                ?? throw new InvalidDataException("The game's changelist is unavailable."));
             reply["gameSha256"] = Hash(typeof(Game).Assembly.Location);
             reply["kleiRoot"] = Path.GetFullPath(Util.RootFolder());
             reply["modsRoot"] = Path.GetFullPath(KMod.Manager.GetDirectory());

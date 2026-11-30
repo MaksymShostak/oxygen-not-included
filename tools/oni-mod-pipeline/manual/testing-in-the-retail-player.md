@@ -46,6 +46,9 @@ The QA companion stays idle when there is no local runner waiting at startup.
 Supply the two independently recorded input digests, the QA build digest and an external directory for results.
 Choose a wall-clock deadline appropriate to the host.
 The example allows five minutes for startup, loading and shutdown.
+By default the game assembly must match the candidate's build reference.
+For a separate compatibility trial on another retail build, supply its independently identified `Assembly-CSharp.dll` digest with `--runtime-assembly-sha256`.
+The result records both hashes and the changelist read from the running game.
 
 ```powershell
 $smoke = @(
@@ -76,6 +79,7 @@ oni-mod-pipeline @smoke --shared-profile-smoke
 ```
 
 If Steam needs a person to open the game, finish the first attempt and close the player before retrying.
+For an unattended Steam installation the runner asks its registered Steam client to start ONI and authenticates the new game process using an attempt-specific log destination.
 Add `--launch-mode operator-started` to the applicable command and open the windowed retail player when the runner announces readiness.
 Fixture selection and observation remain automatic.
 The report records the launch mode separately from the profile used.

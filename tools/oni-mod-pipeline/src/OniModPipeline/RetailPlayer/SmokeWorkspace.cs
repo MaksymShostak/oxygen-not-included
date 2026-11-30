@@ -25,6 +25,7 @@ internal sealed class SmokeWorkspace
     internal string CompanionHash { get; private set; } = "";
     internal string ProductHash { get; }
     internal string GameHash { get; }
+    internal string BuildReferenceHash { get; }
 
     private readonly RetailPlayerInputs inputs;
     private readonly string companionBundle;
@@ -32,7 +33,7 @@ internal sealed class SmokeWorkspace
     private IReadOnlyList<ModInstaller.RuntimeFileIdentity> companionInventory = [];
 
     [SupportedOSPlatform("windows")]
-    internal SmokeWorkspace(RetailPlayerInputs inputs, string gameDirectory, string companionBundle,
+    internal SmokeWorkspace(RetailPlayerInputs inputs, string gameDirectory, string? expectedRuntimeSha, string companionBundle,
         string resultRoot, string attempt, bool shared, string? isolatedProfile)
     {
         this.inputs = inputs;
@@ -43,7 +44,8 @@ internal sealed class SmokeWorkspace
         if (source.Layout.StaticId != ProductId || source.Provenance.ManagedDirectoryName != "DeliveryTemperatureLimit")
             throw new InvalidDataException("The smoke scenario requires the Delivery Temperature Limit candidate.");
         ProductHash = source.RuntimeFiles.Single(f => f.RelativePath == "DeliveryTemperatureLimit.dll").Sha256;
-        GameHash = source.Provenance.GameReferences.Single(f => f.Path.EndsWith("/Assembly-CSharp.dll", StringComparison.Ordinal)).Sha256;
+        BuildReferenceHash = source.Provenance.GameReferences.Single(f => f.Path.EndsWith("/Assembly-CSharp.dll", StringComparison.Ordinal)).Sha256;
+        GameHash = expectedRuntimeSha?.ToLowerInvariant() ?? BuildReferenceHash;
         Scope = shared ? "shared-profile-smoke" : "isolated";
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -91,10 +93,7 @@ internal sealed class SmokeWorkspace
     internal async Task PrepareAsync(string expectedCompanionSha256, CancellationToken token)
     {
         if (!File.Exists(PlayerExecutable)) throw new FileNotFoundException("Retail Windows player unavailable.", PlayerExecutable);
-        string managed = Path.Combine(Path.GetDirectoryName(PlayerExecutable)!, "OxygenNotIncluded_Data", "Managed", "Assembly-CSharp.dll");
-        CheckPath(managed);
-        if ((await hasher.HashFileAsync(managed, token)).Sha256 != GameHash)
-            throw new InvalidDataException("The installed game assembly differs from the candidate build references.");
+        await VerifyGameAsync(token);
 
         // Read every source and reconcile existing targets before changing the QA profile.
         var metadata = new OniMetadataReader().Read(companionBundle, "mod.yaml", "mod_info.yaml");
@@ -145,6 +144,14 @@ internal sealed class SmokeWorkspace
 
     internal Task VerifyCompanionAsync(CancellationToken token) =>
         VerifyTreeAsync(CompanionDirectory, companionInventory, null, token);
+
+    internal async Task VerifyGameAsync(CancellationToken token)
+    {
+        string managed = Path.Combine(Path.GetDirectoryName(PlayerExecutable)!, "OxygenNotIncluded_Data", "Managed", "Assembly-CSharp.dll");
+        CheckPath(managed);
+        if ((await hasher.HashFileAsync(managed, token)).Sha256 != GameHash)
+            throw new InvalidDataException("The installed game assembly differs from the selected runtime SHA-256.");
+    }
 
     internal Task VerifyProductAsync(CancellationToken token)
     {
