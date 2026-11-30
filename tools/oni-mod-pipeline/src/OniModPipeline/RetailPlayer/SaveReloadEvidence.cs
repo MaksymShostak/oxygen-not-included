@@ -8,12 +8,12 @@ internal sealed record SavedRole(int Id, float X, float Y, bool Stored, int? Low
     internal static SavedRole From(SaveFixtureInspector.StoredTarget t) => new(t.SavedId!.Value, t.X, t.Y, t.HasStoredLimit, t.LowK, t.HighK);
 }
 internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string SourceHash, string Colony, string SentinelColony, string SentinelHash,
-    SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0)
+    SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0, bool BoardForSupply = false)
 {
     internal void Validate()
     {
         bool Hash(string s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
-        if (HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
+        if ((BoardForSupply && (HistoryProtocol != 2 || Tiles?.Length != 1)) || HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
             !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
             Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
             throw new InvalidDataException("A verified named bin, tile and different intervening colony are required for save qualification.");
@@ -25,7 +25,7 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
     }
 }
 
-internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, string SentinelPath, string SentinelHash, int Seconds, bool AllowSavedModNotice = false)
+internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, string SentinelPath, string SentinelHash, int Seconds, bool AllowSavedModNotice = false, bool BoardForSupply = false)
 {
     internal SaveReloadPlan Read(RetailPlayerInputs inputs, CancellationToken token)
     {
@@ -39,7 +39,7 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
             (!r.HasStoredLimit || (r.LowK != null && r.HighK != null))).Select(SavedRole.From).ToArray();
         var disabled = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != BinId && r.LowK != null && r.HighK == 0);
         var plan = new SaveReloadPlan(Kind, source.Build, source.Sha256, source.ColonyIdentitySha256, sentinel.ColonyIdentitySha256, sentinel.Sha256,
-            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2);
+            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2, BoardForSupply);
         plan.Validate();
         return plan;
     }
@@ -118,6 +118,13 @@ internal static class SaveReloadEvidence
         trip = new("passed", "The marked bin and rocket-interior tile retained their distinct bounds across a native save, another colony and a fresh load.");
         if (f.TryGetProperty("supply", out var supplied)) delivery = CheckSupply(supplied, reload.GetProperty("bin"), reload.GetProperty("tile"),
             p.ObservationSeconds, reload.GetProperty("lastTime").GetDouble());
+        if (p.BoardForSupply && delivery.Status != "failed")
+        {
+            if (!f.TryGetProperty("boarding", out var boarding) || !boarding.TryGetProperty("enteredAt", out _))
+                delivery = new("inconclusive", "The requested Duplicant was not observed boarding the restored rocket.");
+            else
+                delivery = CheckBoarding(boarding, reload, f, delivery);
+        }
         return new(first, trip, delivery);
 
         static long Generation(JsonElement s) => s.GetProperty("generation").GetInt64();
@@ -134,6 +141,36 @@ internal static class SaveReloadEvidence
                 t.GetProperty("craftId").GetInt32() >= 0 && rt.GetProperty("craftId").GetInt32() == t.GetProperty("craftId").GetInt32() &&
                 rt.GetProperty("moduleInterior").GetBoolean() && (p.DisabledBin == null || Target(s.GetProperty("disabled"), p.DisabledBin, "StorageLocker", p.DisabledBin.LowK, 0));
         }
+    }
+
+    internal static SmokeVerdict CheckBoarding(JsonElement board, JsonElement reloaded, JsonElement facts, SmokeVerdict deliveries)
+    {
+        var tile = reloaded.GetProperty("tile");
+        var bin = reloaded.GetProperty("bin");
+        int worker = board.GetProperty("worker").GetInt32(), world = board.GetProperty("insideWorld").GetInt32();
+        double entered = board.GetProperty("enteredAt").GetDouble(), start = board.GetProperty("startedAt").GetDouble();
+        int expectedMembers = board.GetProperty("initialMembers").GetInt32() + (board.GetProperty("alreadyAssigned").GetBoolean() ? 0 : 1);
+        string? order = SmokeEvidence.Text(board, "order");
+        if (worker < 0 || board.GetProperty("outsideWorld").GetInt32() == world || board.GetProperty("enteredCell").GetInt32() < 0 ||
+            board.GetProperty("tileId").GetInt32() != tile.GetProperty("id").GetInt32() || world != tile.GetProperty("world").GetInt32() ||
+            board.GetProperty("craftId").GetInt32() != tile.GetProperty("craftId").GetInt32() || !board.GetProperty("groundedThroughout").GetBoolean() ||
+            !double.IsFinite(start) || !double.IsFinite(entered) || start < reloaded.GetProperty("lastTime").GetDouble() || entered < start ||
+            order is not ("request-crew" or "move-one") || expectedMembers < 1 || board.GetProperty("assignedMembers").GetInt32() != expectedMembers ||
+            (order == "request-crew" && expectedMembers != 1))
+            return new("failed", "The crew, timing or grounded craft differs from the private boarding request.");
+        if (deliveries.Status != "passed") return deliveries;
+        var transfers = facts.GetProperty("supply").GetProperty("transfers").EnumerateArray().ToArray();
+        foreach (var (name, target) in new[] { ("tileSource", tile), ("binSource", bin) })
+        {
+            if (!board.TryGetProperty(name, out var source) || !source.TryGetProperty("source", out var marked) || marked.GetInt32() < 0 ||
+                source.GetProperty("id").GetInt32() != target.GetProperty("id").GetInt32() || source.GetProperty("world").GetInt32() != target.GetProperty("world").GetInt32() ||
+                source.GetProperty("availableKg").GetDouble() <= 0 || source.GetProperty("kelvin").GetDouble() < target.GetProperty("lowK").GetInt32() ||
+                (int)source.GetProperty("kelvin").GetDouble() >= target.GetProperty("highK").GetInt32() ||
+                !transfers.Any(t => t.GetProperty("binId").GetInt32() == target.GetProperty("id").GetInt32() && SmokeEvidence.Text(t, "element") == SmokeEvidence.Text(source, "element") &&
+                    (name != "tileSource" || (t.GetProperty("worker").GetInt32() == worker && t.GetProperty("time").GetDouble() >= entered))))
+                return new("inconclusive", "The selected material and worker could not be matched to both restored targets.");
+        }
+        return new("passed", "One Duplicant boarded the grounded rocket and delivered the selected material to the restored tile. The restored bin also received an in-range delivery.");
     }
 
     private static SmokeVerdict CheckSupply(JsonElement row, JsonElement bin, JsonElement tile, int seconds, double reloadedTick)

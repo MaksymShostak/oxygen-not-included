@@ -242,6 +242,10 @@ The native checkpoint is `checkpoint.sav` in the private attempt folder.
 The runner independently reads its serialized bounds, then separately reports first load, round trip and actual deliveries.
 For explicitly authorized shared use, select `--shared-profile-save-reload`.
 The QA process protects retirement summaries and timelapses for owned worlds and leaves native save previews in the private output.
+For a prepared post-reload delivery control, add `--prepare-rocket-supply --tile-id <saved-id>`.
+Choose an existing grounded capsule and a tile with loose in-range material in its world.
+After the actual reload, the companion assigns a single reachable Duplicant, requests ordinary boarding and enables an existing material on each target.
+The result records the connected worlds, crew member, entry time and selected materials alongside the native delivery evidence.
 The optional `--acknowledge-saved-mod-notice` applies only to original non-actionable saved-mod differences captured from the verified private load.
 
 ### Recheck listing and log evidence offline

@@ -42,6 +42,7 @@ namespace OniPlayerTests
         private SupportDialogTrial? support;
         private bool supportStarted;
         private SaveReloadFixture? saveTrial;
+        private RocketSupplyFixture? rocketSupply;
         private PrivateSaveHistory? privateHistory;
         private string saveStage = "source", nextSaveStage = "";
         private JObject? transitionTicks;
@@ -153,6 +154,13 @@ namespace OniPlayerTests
                             saveTrial!.ObserveReload(transitionTicks!);
                             StorageDeliveryTrial.StartAfterReload(attempt, ProductAssembly(), saveTrial, (int)permit.SavePlan!["observationSeconds"]!,
                                 () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc && Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
+                            if ((bool?)permit.SavePlan["boardForSupply"] == true)
+                            {
+                                rocketSupply = new RocketSupplyFixture(saveTrial);
+                                saveTrial.Facts["boarding"] = rocketSupply.Facts;
+                                try { rocketSupply.Prepare(); }
+                                catch (InvalidOperationException ex) { rocketSupply.Facts["issue"] = ex.Message; }
+                            }
                             phase = Phase.SaveSupply;
                         }
                     }
@@ -161,6 +169,7 @@ namespace OniPlayerTests
                 else if (phase == Phase.SaveSupply && Time.realtimeSinceStartup >= nextSamplingCheck)
                 {
                     nextSamplingCheck = Time.realtimeSinceStartup + 0.25f; VerifySampleSource();
+                    rocketSupply?.Observe();
                     if (binTrial!.CanReport) { saveTrial!.Facts["supply"] = binTrial.Report(); FinishSave(null); }
                 }
                 else if (phase == Phase.Support)

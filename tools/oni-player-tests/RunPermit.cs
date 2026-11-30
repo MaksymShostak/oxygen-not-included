@@ -59,6 +59,8 @@ namespace OniPlayerTests
             if ((scenario == save) != (savePlan != null)) return null;
             if (savePlan != null)
             {
+                if (savePlan["boardForSupply"] != null && (savePlan["boardForSupply"]!.Type != JTokenType.Boolean ||
+                    ((bool)savePlan["boardForSupply"]! && (savePlan["tiles"] as JArray)?.Count != 1))) return null;
                 bool Hash(string key) => (string?)savePlan[key] is string value && value.Length == 64 && value.All(Uri.IsHexDigit);
                 if ((int?)savePlan["historyProtocol"] != 2 || !Hash("sourceHash") || !Hash("colony") || !Hash("sentinelColony") || !Hash("sentinelHash") ||
                     (string?)savePlan["sourceHash"] == (string?)savePlan["sentinelHash"] || (string?)savePlan["colony"] == (string?)savePlan["sentinelColony"] ||

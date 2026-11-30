@@ -258,7 +258,8 @@ internal static class RetailPlayerCommand
         var sentinel = new Option<string>("--intervening-save") { Required = true };
         var sentinelHash = new Option<string>("--intervening-sha256") { Required = true };
         var savedNotice = new Option<bool>("--acknowledge-saved-mod-notice") { Description = "Allow only the verified original informational OK for saved mod differences during this round trip." };
-        if (save) foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice }) smoke.Options.Add(option);
+        var board = new Option<bool>("--prepare-rocket-supply") { Description = "Prepare the specified restored tile and bin in this private copy using existing materials and one ordinary Duplicant boarding order. Requires --tile-id." };
+        if (save) foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board }) smoke.Options.Add(option);
         smoke.SetAction(async (result, token) =>
         {
             if (!OperatingSystem.IsWindows())
@@ -276,7 +277,7 @@ internal static class RetailPlayerCommand
                     "enabled" => true, "disabled" => false, _ => throw new InvalidDataException("Choose the enabled or disabled startup arm.") },
                     result.GetValue(basis)!, result.GetValue(cell), result.GetValue(seconds)) : null;
                 var persistence = save ? new SaveReloadSelection(result.GetValue(fixtureKind)!, result.GetValue(binId), result.GetValue(tileId),
-                    result.GetValue(sentinel)!, result.GetValue(sentinelHash)!, result.GetValue(seconds), result.GetValue(savedNotice)) : null;
+                    result.GetValue(sentinel)!, result.GetValue(sentinelHash)!, result.GetValue(seconds), result.GetValue(savedNotice), result.GetValue(board)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

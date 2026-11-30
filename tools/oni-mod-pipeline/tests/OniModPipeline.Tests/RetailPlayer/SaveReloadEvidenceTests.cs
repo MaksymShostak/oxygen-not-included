@@ -6,6 +6,27 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed class SaveReloadEvidenceTests
 {
     [Test]
+    [Arguments("both", "passed")]
+    [Arguments("different-worker", "inconclusive")]
+    [Arguments("takeoff", "failed")]
+    [Arguments("unmarked-source", "inconclusive")]
+    [Arguments("recalled-group", "failed")]
+    public async Task Boarding_RequiresOneIdentifiedWorkerInsideTheSameGroundedCraft(string trial, string expected)
+    {
+        var bin = new { id = 10, world = 0, lowK = 245, highK = 315 };
+        var tile = new { id = 20, world = 9, craftId = 50, lowK = 283, highK = 323 };
+        var restored = JsonSerializer.SerializeToElement(new { lastTime = 40, bin, tile });
+        var board = JsonSerializer.SerializeToElement(new { worker = 100, insideWorld = 9, outsideWorld = 0, enteredCell = 130, tileId = 20, craftId = 50,
+            enteredAt = 60, startedAt = 42, initialMembers = trial == "recalled-group" ? 1 : 0, assignedMembers = trial == "recalled-group" ? 2 : 1,
+            alreadyAssigned = false, order = "request-crew", groundedThroughout = trial != "takeoff",
+            tileSource = new { source = 3, world = 9, id = 20, availableKg = 200, kelvin = 299, element = "Diamond" },
+            binSource = new { source = trial == "unmarked-source" ? -1 : 4, world = 0, id = 10, availableKg = 200, kelvin = 293, element = "SandStone" } });
+        var evidence = JsonSerializer.SerializeToElement(new { supply = new { transfers = new[] {
+            new { binId = 10, worker = 101, element = "SandStone", time = 67 }, new { binId = 20, worker = trial == "different-worker" ? 103 : 100, element = "Diamond", time = 70 }} } });
+        await Assert.That(SaveReloadEvidence.CheckBoarding(board, restored, evidence, new("passed", "Two observed deposits")).Status).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments("complete", "passed", "passed", "passed")]
     [Arguments("legacy-absent-tile", "passed", "passed", "passed")]
     [Arguments("incorrect-first-load", "failed", "inconclusive", "inconclusive")]
