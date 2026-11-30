@@ -47,13 +47,24 @@ $folder = [IO.Directory]::CreateDirectory([IO.Path]::Combine($root, 'MaksymShost
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $CompanionAssembly).Path)
 $read = $assembly.GetType('OniPlayerTests.RunPermit', $true).GetMethod('Read', [Reflection.BindingFlags]'Static,NonPublic')
 $process = [Diagnostics.Process]::GetCurrentProcess()
+$available = [Diagnostics.Process]::GetProcesses()
 try {
-    # The independent Windows host supplies the actual process session and start time.
-    foreach ($trial in 'matched', 'wrong-session', 'wrong-start') {
+    # A live owner from another session isolates the runner check: the player session and the owner's
+    # PID and start time all match the record, so only the independent owner-session lookup can refuse it.
+    $foreign = $null
+    foreach ($candidate in $available) {
+        try {
+            if ($candidate.Id -gt 0 -and $candidate.SessionId -ne $process.SessionId -and
+                !$candidate.HasExited -and $candidate.StartTime.Year -gt 1970) { $foreign = $candidate; break }
+        } catch { continue } # Protected and already-exited processes cannot supply this control.
+    }
+    if ($null -eq $foreign) { throw 'The owner-session control requires a readable live process in another Windows session.' }
+    foreach ($trial in 'matched', 'wrong-session', 'wrong-start', 'wrong-owner-session') {
+        $owner = if ($trial -eq 'wrong-owner-session') { $foreign } else { $process }
         $record = @{
             schemaVersion = 1; state = 'armed'; attemptId = [Guid]::NewGuid().ToString('N'); nonce = ('a' * 64)
-            hostProcessId = $process.Id; sessionId = $process.SessionId; profileScope = 'shared-profile-smoke'
-            hostStartedMs = [DateTimeOffset]::new($process.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+            hostProcessId = $owner.Id; sessionId = $process.SessionId; profileScope = 'shared-profile-smoke'
+            hostStartedMs = [DateTimeOffset]::new($owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
             deadlineUtc = [DateTime]::UtcNow.AddMinutes(1).ToString('O')
         }
         if ($trial -eq 'wrong-session') { $record.sessionId++ }
@@ -62,5 +73,8 @@ try {
         $permit = $read.Invoke($null, [object[]]@($root))
         if (($null -ne $permit) -ne ($trial -eq 'matched')) { throw "Unexpected permit decision for $trial." }
     }
-} finally { $process.Dispose() }
-'Retail session contract and all three permit decisions passed.'
+} finally {
+    foreach ($candidate in $available) { $candidate.Dispose() }
+    $process.Dispose()
+}
+'Retail session contract and all four permit decisions passed.'

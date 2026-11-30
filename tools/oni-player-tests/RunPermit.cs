@@ -41,9 +41,10 @@ namespace OniPlayerTests
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();
             if (!Guid.TryParseExact(id, "N", out _) || nonce.Length != 64 || !nonce.All(Uri.IsHexDigit) ||
                 (scope != "isolated" && scope != "shared-profile-smoke") || pid <= 0 || deadline <= System.DateTime.UtcNow) return null;
+            if (!InSession(pid, session.Value)) return null;
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
-            if (owner.HasExited || !InSession(owner.Id, session.Value) || (long?)auth["hostStartedMs"] != startMs) return null;
+            if (owner.HasExited || (long?)auth["hostStartedMs"] != startMs) return null;
             return new RunPermit(id, nonce, scope, pid, deadline);
         }
 
