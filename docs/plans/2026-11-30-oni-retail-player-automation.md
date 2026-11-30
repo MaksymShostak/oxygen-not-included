@@ -54,7 +54,11 @@ The one-bin trial on build 764961 observed the product change an eligible hot pi
 Duplicants delivered 1,000 kg from the cold source while the range was active and 200 kg from the same formerly excluded hot source after relaxation.
 Keep the original save, the managed product and formal release evidence separate from the trial's working data and results.
 The scope of this amendment ends at the Storage Bin trial.
-Rocket, construction, save/reload, UI, support reporting and headless qualification retain their original requirements.
+The maintainer subsequently approved one ordinary Storage Tile delivery trial in a fresh Blueprints copy on this account.
+The trial may place one tile if needed, select Ceramic through the tile's normal material control, adjust its temperature limits and mark the fixture piles for sweep.
+Record the actual tile and world.
+The separate human release check explicitly covers a rocket-interior tile.
+Construction, save/reload, UI, support reporting and headless qualification retain their original requirements.
 [Retail test procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md)
 
 ### Storage Bin results on retail build 764961
@@ -140,7 +144,7 @@ No retail session or gameplay scenario was executed to prepare this plan.
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
 | REQ-001 · Isolated launch and exact candidate            | AC-001 The result records the launch mode. The intended mod loads in the isolated profile, the companion loads the selected colony, and the simulation advances.                                      | QA-001 A wrong root, duplicate mod, stale result or stalled scene prevents a pass. An operator-started run cannot qualify unattended launch. | SLICE-001                       |
 | REQ-002 · `storage-bin-temperature-filter`               | AC-002 A Duplicant delivers eligible mass to the marked bin. The excluded material is deliverable after the range is relaxed.                                                                         | QA-002 A forbidden transfer fails. An idle or unreachable control is inconclusive.                                                           | SLICE-002                       |
-| REQ-003 · `storage-tile-rocket-temperature-filter`       | AC-003 Real errands obey the marked tile's range in the designated rocket interior.                                                                                                                   | QA-003 A transfer in a parent world or another craft cannot satisfy the interior result.                                                     | SLICE-003                       |
+| REQ-003 · `storage-tile-temperature-filter`              | AC-003 A Duplicant supplies eligible ceramic to the designated ordinary Storage Tile and delivers the formerly refused material after relaxation.                                                     | QA-003 A pending material change, a different tile or a transfer in a different world cannot satisfy the tile result.                        | SLICE-003                       |
 | REQ-004 · `construction-temperature-filter`              | AC-004 The real construction site exhibits the expected change across two effective startup configurations.                                                                                           | QA-004 An unsaved option, stale process or unreachable blueprint cannot supply the comparison.                                               | SLICE-004                       |
 | REQ-005 · `save-load-temperature-limits`                 | AC-005 On first U60 load, the legacy bin and tile match their producer-recorded limits. Distinct limits and their delivery effects survive native save, colony switching and reload on both fixtures. | QA-005 A stale reference or wrong-generation save invalidates either run. Missing provenance or a mismatched hash prevents a legacy pass.    | SLICE-005                       |
 | REQ-006 · `temperature-side-screen-editing`              | AC-006 The live panel commits high-first edits, clears the fields and keeps advancing frames.                                                                                                         | QA-006 Invalid drafts, wrong units, uncommitted values or a stalled UI are visible in the result.                                            | SLICE-006                       |
@@ -275,20 +279,21 @@ Let ONI generate, pick up and transfer the material.
 Directly calling `Storage.Store`, forcing a chore or consulting the mod's own eligibility predicate would invalidate the gameplay proof.
 [Temperature semantics](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureConstraints/DeliveryTemperatureConstraint.cs) · [Independent reference cases](../../mods/delivery-temperature-limit-supercooled/Tests/ReferenceTemperatureModels/ReferenceTemperatureEligibilityModel.cs) · [Fetch and copy acceptance](2026-11-25-oni-u60-mod-compatibility.md)
 
-### SLICE-003. Verify a Storage Tile in a particular rocket interior
+### SLICE-003. Verify the ordinary Storage Tile delivery path
 
 **REQ-003 · DEC-004, DEC-005.**
-Register the fixture's craft, interior Storage Tile, sources, Duplicant and competing destination.
-Confirm the grid world of the tile, its interior status and its association with that craft.
-On U60, compare `Grid.WorldIdx` for the tile cell, `WorldContainer.IsModuleInterior` and the world returned by the designated craft's `CraftModuleInterface.GetInteriorWorld`.
-Capture the actual world and destination on the completed transfer.
-An identically configured parent-world tile is a negative control.
-A missing expansion, ineffective loadout or dormant interior yields `unavailable` or `inconclusive` with the reason.
-Compare accepted and refused materials, then relax the tile's limit for the positive reversal as in SLICE-002.
-Use native world identity and storage contents.
-A matching prefab name or parent-world ID alone is insufficient.
-Reacquire objects on each load and keep subscriptions scoped to the active colony generation.
-[World topology](../../mods/delivery-temperature-limit-supercooled/Source/WorldParentTopology/WorldParentTopologyCatalog.cs) · [Rocket scenario](../../mods/delivery-temperature-limit-supercooled/oni-mod-pipeline.toml)
+Use one identified Storage Tile, a reachable Duplicant and two ceramic piles in the same world.
+Record the tile's prefab, serialized identity and cell.
+Storage Tiles have a dedicated prefab registration path and a single-material selector.
+The game may create a Duplicant errand to apply a changed selection.
+Wait for the native target tag and ordinary filter to agree on Ceramic, with no pending switch.
+Reuse the Storage Bin trial's measured cold deposit, product-attributed hot refusal and subsequent delivery of that hot source after relaxation.
+Track the actual Duplicant, item or split, destination and mass increase for both deliveries.
+A full tile cannot establish a reversal.
+The routine trial can run on the colony floor.
+An eventual rocket-specific result also requires observed craft/interior ownership and the transfer's actual world.
+The fixed candidate's human rocket and save/load rows retain their listed prerequisites.
+[Prefab eligibility](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/TemperatureLimitedDeliveryTargetPrefabConfigurator.cs) · [Release acceptance profile](../../mods/delivery-temperature-limit-supercooled/oni-mod-pipeline.toml)
 
 ### SLICE-004. Compare construction delivery across two real starts
 
@@ -361,7 +366,7 @@ Detect log rotation, missing intervals, exceptions, disabled gameplay and missin
 A previously healthy session, a silent startup or a truncated excerpt cannot prove a clean session.
 Tie every interval to its own process.
 Preserve the relationship between the main windowed session and the separate construction restart.
-Run the bin, rocket, enabled-construction, editing and save/load scenarios in one windowed player process for the declared log-review sequence, then collect the matching disabled-construction process separately.
+Run the bin, Storage Tile, enabled-construction, editing and save/load scenarios in one windowed player process for the declared log-review sequence, then collect the matching disabled-construction process separately.
 When enforcement or its UI disables itself, retain the actual `DTL-GAMEPLAY-DISABLED` or `DTL-UI-DISABLED` event and observe the warning count and restart behavior.
 
 Open the real Options dialog in the isolated player.
@@ -414,7 +419,7 @@ Ordinary CI can continue checking the controller and evidence-contract fixtures 
 The host/companion integrator owns the local request and result contract and the first isolated run.
 SLICE-001 precedes live work.
 SLICE-002 proves the end-to-end delivery oracle.
-The rocket, construction, reload, UI and support cases can then develop against independent fixture copies.
+The Storage Tile, construction, reload, UI and support cases can then develop against independent fixture copies.
 Changes to shared observers or result interpretation go through their single owner.
 SLICE-008 integrates the cases for a maintainer.
 SLICE-009 depends on a reproducible windowed baseline.
