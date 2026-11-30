@@ -18,6 +18,8 @@ namespace OniPlayerTests
             var examples = new JArray();
             JObject? selected = null;
             var otherStorage = new JArray();
+            var tiles = new JArray();
+            int tileCount = 0;
             int bins = 0, eligible = 0, allWorldBins = 0, allWorldBuildings = 0;
             foreach (var building in Components.BuildingCompletes.Items)
             {
@@ -30,6 +32,11 @@ namespace OniPlayerTests
                 if (key == null || !InWorld(building.gameObject, world, out int cell)) continue;
                 if (!standard)
                 {
+                    if (definition == StorageTileConfig.ID)
+                    {
+                        tileCount++;
+                        if (tiles.Count < 8) tiles.Add(StorageTileFixture.Observe(building, limits, ceramic));
+                    }
                     if (otherStorage.Count < 8 && building.GetComponent<StorageLocker>() != null)
                         otherStorage.Add(new JObject { ["definition"] = definition, ["cell"] = cell, ["id"] = key.InstanceID });
                     continue;
@@ -88,6 +95,8 @@ namespace OniPlayerTests
                 ["bins"] = bins, ["eligibleBins"] = eligible, ["binExamples"] = examples,
                 ["eligibleBin"] = eligible == 1 ? (JToken?)selected : JValue.CreateNull(),
                 ["looseCeramicStacks"] = sources, ["looseCeramicKg"] = totalKg,
+                ["tileCount"] = tileCount, ["tileExamples"] = tiles, ["suggestedTileCell"] = tileCount == 0 && cold != null
+                    ? StorageTileFixture.FindPlacementCell(world, examples.Count > 0 ? (int)examples[0]!["cell"]! : Grid.PosToCell(cold.gameObject)) : -1,
                 ["coldest"] = Source(cold), ["hottest"] = Source(hot), ["ceramicExamples"] = sourceExamples };
         }
 
