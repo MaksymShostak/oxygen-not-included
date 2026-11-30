@@ -77,6 +77,7 @@ internal static class RetailSmokeRunner
         int? exitCode = null;
         bool? workingCopyVerified = null, observersDetached = null;
         bool observedLogMarkers = false;
+        bool? protectedHistory = null;
         bool fixtureAuthorized = false;
         bool conflictingColony = false;
         bool launchRequested = false, acknowledged = false, requiresRecovery = false;
@@ -194,6 +195,11 @@ internal static class RetailSmokeRunner
                 terminal.GetProperty("world").GetInt32() != (saveRow?.GetProperty("terminalWorld").GetInt32() ?? ticks.Value.GetProperty("lastWorld").GetInt32()))
                 throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
             acknowledged = true;
+            if (saved?.HistoryProtocol == 2)
+            {
+                protectedHistory = terminal.TryGetProperty("privateHistoryThroughQuit", out var protectedUntilQuit) && protectedUntilQuit.GetBoolean();
+                if (protectedHistory != true) throw new InvalidDataException("The private save-history guards did not remain active through the terminal acknowledgement.");
+            }
             observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) ? cleanup.GetBoolean() : plan == null && !build.HasValue;
             await peer.WaitForExitAsync(token);
             exitCode = peer.ExitCode;
@@ -275,7 +281,7 @@ internal static class RetailSmokeRunner
                 constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
                 sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
                 sessionLog = logReview,
-                savePlan, saveReload = saveRow, checkpoint = disk, saveResults,
+                savePlan, saveReload = saveRow, checkpoint = disk, saveResults, privateHistoryThroughQuit = protectedHistory,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };
             string target = Path.Combine(workspace.ResultDirectory, "result.json");

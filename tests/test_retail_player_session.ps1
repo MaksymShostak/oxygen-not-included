@@ -75,7 +75,7 @@ try {
             $record.scenario = 'save-load-temperature-limits'
             $record.profileScope = if ($trial -eq 'save-with-bin-scope') { 'shared-profile-storage-bin' } else { 'shared-profile-save-reload' }
             $sentinel = if ($trial -eq 'save-with-same-colony') { 'a' * 64 } else { 'b' * 64 }
-            $record.savePlan = @{ kind='legacy'; sourceBuild=679336; sourceHash=('f' * 64); colony=('a' * 64); sentinelColony=$sentinel; sentinelHash=('c' * 64);
+            $record.savePlan = @{ kind='legacy'; historyProtocol=2; sourceBuild=679336; sourceHash=('f' * 64); colony=('a' * 64); sentinelColony=$sentinel; sentinelHash=('c' * 64);
                 bin=@{id=10;x=11;y=12;stored=$true;lowK=0;highK=303}; tiles=@(@{id=11;x=21;y=22;stored=$false;lowK=$null;highK=$null}); observationSeconds=45 }
         }
         if ($trial -like 'side-screen*') {

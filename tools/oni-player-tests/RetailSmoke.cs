@@ -40,6 +40,7 @@ namespace OniPlayerTests
         private ConstructionFixture? construction;
         private SideScreenTrial? sideScreen;
         private SaveReloadFixture? saveTrial;
+        private PrivateSaveHistory? privateHistory;
         private string saveStage = "source", nextSaveStage = "";
         private JObject? transitionTicks;
         private Game? departingGame;
@@ -104,7 +105,7 @@ namespace OniPlayerTests
                         if (phase == Phase.SaveReady)
                         {
                             if (!Game.Instance.CanSave()) return;
-                            saveTrial!.Save();
+                            saveTrial!.Save(privateHistory ?? throw new InvalidOperationException("The private profile writers are not protected."));
                             UnityEngine.Debug.Log("[ONI Player Tests] wrote native checkpoint " + attempt);
                             ReturnForSave("sentinel");
                         }
@@ -236,6 +237,7 @@ namespace OniPlayerTests
                 // Only this attempt's fixed private copy can be selected by the protocol.
                 fixturePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "MaksymShostak", "OniPlayerTests", "attempts", attempt, "colony.sav");
+                if (permit.SavePlan != null) privateHistory = PrivateSaveHistory.Install(Path.Combine(Path.GetDirectoryName(fixturePath)!, "checkpoint.sav"), attempt);
                 phase = Phase.Menu;
             }
             else if (kind == "inspect-bin-fixture" && phase == Phase.Quit && permit.Scenario == "storage-bin-fixture" &&
@@ -649,6 +651,7 @@ namespace OniPlayerTests
                 terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
                 terminal["world"] = ClusterManager.Instance.activeWorldId;
                 terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached) && (sideScreen == null || sideScreen.Detached);
+                if (privateHistory != null) terminal["privateHistoryThroughQuit"] = privateHistory.Installed;
                 UnityEngine.Debug.Log("[ONI Player Tests] quitting verified fixture " + attempt);
                 // The already-waiting host reads this small frame. A lost reader must not hang the game during teardown.
                 channel.SendAsync(terminal).Wait(TimeSpan.FromSeconds(2));

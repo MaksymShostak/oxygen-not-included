@@ -55,7 +55,7 @@ namespace OniPlayerTests
             if (savePlan != null)
             {
                 bool Hash(string key) => (string?)savePlan[key] is string value && value.Length == 64 && value.All(Uri.IsHexDigit);
-                if (!Hash("sourceHash") || !Hash("colony") || !Hash("sentinelColony") || !Hash("sentinelHash") ||
+                if ((int?)savePlan["historyProtocol"] != 2 || !Hash("sourceHash") || !Hash("colony") || !Hash("sentinelColony") || !Hash("sentinelHash") ||
                     (string?)savePlan["sourceHash"] == (string?)savePlan["sentinelHash"] || (string?)savePlan["colony"] == (string?)savePlan["sentinelColony"] ||
                     ((string?)savePlan["kind"] != "legacy" && (string?)savePlan["kind"] != "current") || !(savePlan["bin"] is JObject bin) || ((int?)bin["id"] ?? -1) < 0 ||
                     !(savePlan["tiles"] is JArray tiles) || tiles.Count < 1 || tiles.Count > 16 || ((int?)savePlan["observationSeconds"] ?? 0) <= 0) return null;

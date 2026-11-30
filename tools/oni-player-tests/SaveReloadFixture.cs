@@ -114,7 +114,7 @@ namespace OniPlayerTests
             if (plan["disabledBin"] is JObject disabled) session["disabled"] = State(Find(disabled, StorageLockerConfig.ID));
         }
 
-        internal void Save()
+        internal void Save(PrivateSaveHistory history)
         {
             var before = Session(original, false);
             if ((string?)before["colony"] != (string?)plan["colony"]) throw new InvalidOperationException("Wrong source colony.");
@@ -153,13 +153,8 @@ namespace OniPlayerTests
                 (int)written["tile"]!["lowK"]! != tl || (int)written["tile"]!["highK"]! != th)
                 throw new InvalidOperationException("The marked targets did not apply the requested checkpoint bounds.");
             // A manual save skips autosave pruning and keeps the selected source pointer. Stock ONI also creates its normal colony summary/preview.
-            string saved;
-            using (var history = new PrivateSaveHistory(Checkpoint, Path.GetFileName(Path.GetDirectoryName(Checkpoint))))
-            {
-                saved = history.Save(Checkpoint);
-                if (!history.Detached) throw new InvalidOperationException("The private history redirect did not detach.");
-                Facts["historyPrivate"] = true;
-            }
+            string saved = history.SaveCheckpoint(Checkpoint);
+            Facts["historyPrivate"] = history.Installed;
             if (!string.Equals(Path.GetFullPath(saved), Checkpoint, StringComparison.OrdinalIgnoreCase) || !File.Exists(Checkpoint) ||
                 !string.Equals(Path.GetFullPath(SaveLoader.GetActiveSaveFilePath()), original, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The native save did not finish at the private output with the original copy still selected.");
@@ -179,7 +174,7 @@ namespace OniPlayerTests
         internal bool PreviewFinished()
         {
             var preview = new FileInfo(Path.ChangeExtension(Checkpoint, ".png"));
-            return !Game.Instance.timelapser.CapturingTimelapseScreenshot && preview.Exists && preview.Length > 0;
+            return !Game.Instance.timelapser.CapturingTimelapseScreenshot && !Game.Instance.timelapser.HasPendingScreenshotWrites && preview.Exists && preview.Length > 0;
         }
 
         internal void EnterMenu(string stage)
@@ -215,7 +210,31 @@ namespace OniPlayerTests
             if ((string?)state["loadedHash"] != CheckpointHash) throw new InvalidOperationException("The reloaded private checkpoint bytes changed.");
             BinStorage = Find(plan["bin"]!, StorageLockerConfig.ID).GetComponent<Storage>();
             TileStorage = Find(chosenTile!, StorageTileConfig.ID).GetComponent<Storage>();
+            Facts["supplyOpportunities"] = new JArray(Opportunity(BinStorage, false), Opportunity(TileStorage, true));
             WriteProgress("reloaded");
+        }
+
+        private JObject Opportunity(Storage storage, bool tile)
+        {
+            int w = Grid.WorldIdx[Grid.PosToCell(storage.gameObject)];
+            var (low, high) = Bounds(storage);
+            var filter = storage.GetComponent<TreeFilterable>();
+            var tileState = tile ? storage.gameObject.GetSMI<StorageTile.Instance>() : null;
+            float free = storage.RemainingCapacity();
+            if (tileState != null) free = Math.Min(free, tileState.UserMaxCapacity - tileState.AmountStored);
+            else if (storage.GetComponent<StorageLocker>() is StorageLocker bin) free = Math.Min(free, bin.UserMaxCapacity - storage.MassStored());
+            int piles = 0;
+            if (filter != null)
+                foreach (var item in Components.Pickupables.Items)
+                {
+                    if (item == null || item.storage != null || item.KPrefabID == null || item.UnreservedFetchAmount <= 0 ||
+                        !StorageBinFixture.InWorld(item.gameObject, w, out _) || item.PrimaryElement.Temperature < low || item.PrimaryElement.Temperature >= high) continue;
+                    if (filter.AcceptedTags.Any(tag => item.KPrefabID.HasTag(tag))) piles++;
+                }
+            return new JObject { ["world"] = w, ["id"] = storage.GetComponent<KPrefabID>().InstanceID, ["freeKg"] = free,
+                ["sameWorldDuplicants"] = Components.LiveMinionIdentities.Items.Count(d => d != null && StorageBinFixture.InWorld(d.gameObject, w, out _)),
+                ["inRangeLooseUnreservedPiles"] = piles, ["acceptedTags"] = filter?.AcceptedTags.Count ?? 0,
+                ["tileTargetTag"] = tileState?.TargetTag.Name };
         }
         internal (int Low, int High) Bounds(Storage s)
         {

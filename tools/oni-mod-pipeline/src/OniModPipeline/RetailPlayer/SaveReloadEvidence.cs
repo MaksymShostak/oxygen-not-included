@@ -8,12 +8,12 @@ internal sealed record SavedRole(int Id, float X, float Y, bool Stored, int? Low
     internal static SavedRole From(SaveFixtureInspector.StoredTarget t) => new(t.SavedId!.Value, t.X, t.Y, t.HasStoredLimit, t.LowK, t.HighK);
 }
 internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string SourceHash, string Colony, string SentinelColony, string SentinelHash,
-    SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false)
+    SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0)
 {
     internal void Validate()
     {
         bool Hash(string s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
-        if (Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
+        if (HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
             !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
             Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
             throw new InvalidDataException("A verified named bin, tile and different intervening colony are required for save qualification.");
@@ -39,7 +39,7 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
             (!r.HasStoredLimit || (r.LowK != null && r.HighK != null))).Select(SavedRole.From).ToArray();
         var disabled = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != BinId && r.LowK != null && r.HighK == 0);
         var plan = new SaveReloadPlan(Kind, source.Build, source.Sha256, source.ColonyIdentitySha256, sentinel.ColonyIdentitySha256, sentinel.Sha256,
-            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice);
+            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2);
         plan.Validate();
         return plan;
     }
@@ -96,7 +96,8 @@ internal static class SaveReloadEvidence
             return new(first, new("failed", "The write observations do not belong to the initial source session and designated settings."), delivery);
         if (checkpoint == null || checkpoint.Value.ValueKind != JsonValueKind.Object) return new(first, trip, delivery);
         string? sha = SmokeEvidence.Text(f, "checkpointSha256");
-        if (sha is not { Length: 64 } || !sha.All(Uri.IsHexDigit) || SmokeEvidence.Text(checkpoint.Value, "sha256") != sha ||
+        if ((p.HistoryProtocol == 2 && (!f.TryGetProperty("historyPrivate", out var history) || history.ValueKind != JsonValueKind.True)) ||
+            sha is not { Length: 64 } || !sha.All(Uri.IsHexDigit) || SmokeEvidence.Text(checkpoint.Value, "sha256") != sha ||
             SmokeEvidence.Text(checkpoint.Value, "colonyIdentitySha256") != p.Colony || checkpoint.Value.GetProperty("build").GetInt32() != gameBuild ||
             !DiskRole(p.Bin, "StorageLocker", bl, bh) || !DiskRole(tile, "StorageTile", tl, th) ||
             (p.DisabledBin != null && !DiskRole(p.DisabledBin, "StorageLocker", p.DisabledBin.LowK!.Value, 0)))

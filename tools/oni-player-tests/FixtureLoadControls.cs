@@ -138,7 +138,7 @@ namespace OniPlayerTests
                     self.matchedSaveEvents.SequenceEqual(__instance.events) && FixtureNoticePolicy.IsSavedModAdvisory(__instance.events);
                 if (!own && !saved)
                 {
-                    if (self.allowSavedModNotice) UnityEngine.Debug.LogWarning("[ONI Player Tests] saved-mod notice awaiting operator " + self.attempt +
+                    if (self.allowSavedModNotice && __instance.events.Count > 0) UnityEngine.Debug.LogWarning("[ONI Player Tests] saved-mod notice awaiting operator " + self.attempt +
                         " events=" + string.Join(",", __instance.events.Select(e => e.event_type.ToString()).Distinct().Take(8).ToArray()));
                     return;
                 }

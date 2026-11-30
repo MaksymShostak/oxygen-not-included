@@ -18,6 +18,14 @@ $route = $type.GetMethod('HistoryRoot', $flags)
 $instruction = $h.GetType('HarmonyLib.CodeInstruction', $true)
 $constructor = $instruction.GetConstructor([Type[]]@([Reflection.Emit.OpCode], [object]))
 $listType = [Collections.Generic.List`1].MakeGenericType($instruction)
+$getCode = $h.GetType('HarmonyLib.PatchProcessor', $true).GetMethod('GetOriginalInstructions', [Type[]]@([Reflection.MethodBase], [Reflection.Emit.ILGenerator]))
+foreach ($owner in 'RetireColonyUtility','Timelapser') {
+    $method = if ($owner -eq 'Timelapser') { 'BuildScreenshotPath' } else { 'SaveColonySummaryData' }
+    $target = $game.GetType($owner, $true).GetMethod($method, [Reflection.BindingFlags]'Public,NonPublic,Static,Instance')
+    $native = $getCode.Invoke($null, [object[]]@($target, $null))
+    $readCount = @($native | Where-Object { $instruction.GetField('operand').GetValue($_) -eq $original }).Count
+    if ($readCount -ne 3) { throw "$owner contains $readCount native root accesses." }
+}
 foreach ($count in 2,3,4) {
     $items = [Activator]::CreateInstance($listType)
     for ($i = 0; $i -lt $count; $i++) {
@@ -38,4 +46,4 @@ try { $null = $route.Invoke($null, $null) } catch {
     if ($_.Exception.GetBaseException().Message -like '*no longer owns*') { $inactiveRefused = $true } else { throw }
 }
 if (!$inactiveRefused) { throw 'An inactive route supplied a history path.' }
-'Only the exact three native root reads redirect, and an inactive route supplies no shared path.'
+'Both installed native history writers have exactly three root reads. The redirect rejects other layouts and inactive calls.'
