@@ -49,14 +49,20 @@ namespace OniPlayerTests
             var filter = Building.GetComponent<TreeFilterable>();
             int id = Building.GetComponent<KPrefabID>().InstanceID;
             if (id < 0 || tile == null || limit == null || filter == null || !Components.BuildingCompletes.Items.Contains(Building)) return false;
-            bool effective = tile.TargetTag == ceramic && !tile.IsPendingChange && filter.ContainsTag(ceramic);
+            bool effective = tile.TargetTag == ceramic && filter.AcceptedTags.Count == 1 && filter.ContainsTag(ceramic) && !tile.IsPendingChange;
             if (!selected)
             {
                 bool needsRequest = tile.TargetTag != ceramic;
                 if (!effective && ((bool?)plan["enableCeramic"] != true || Building.GetComponent<Storage>().MassStored() > 0))
                     throw new InvalidOperationException("The tile cannot switch material within the authorized fixture settings.");
-                limitType.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { (int)plan["lowK"]! });
-                limitType.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { (int)plan["highK"]! });
+                // Equal nonzero bounds are the product's empty enabled interval. This prevents native fetch
+                // assignments during the material switch, before the trial's worker observers are installed.
+                limitType.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { 1 });
+                limitType.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { 1 });
+                int setupLow = (int)limitType.GetProperty("LowLimit")!.GetValue(limit);
+                int setupHigh = (int)limitType.GetProperty("HighLimit")!.GetValue(limit);
+                if (setupLow != 1 || setupHigh != 1) throw new InvalidOperationException("The tile did not hold deliveries during material selection.");
+                Setup["setupLowK"] = setupLow; Setup["setupHighK"] = setupHigh;
                 Setup["id"] = id; Setup["initialEffective"] = effective; Setup["selectionRequested"] = needsRequest;
                 Setup["initiallyPendingCeramic"] = !needsRequest && tile.IsPendingChange;
                 selected = true;
@@ -64,7 +70,7 @@ namespace OniPlayerTests
                 // The tile's normal game state machine and Duplicants carry out any pending switch.
                 if (needsRequest) tile.SetTargetItem(ceramic);
             }
-            if (tile.TargetTag != ceramic || tile.IsPendingChange || !filter.ContainsTag(ceramic)) return false;
+            if (tile.TargetTag != ceramic || filter.AcceptedTags.Count != 1 || !filter.ContainsTag(ceramic) || tile.IsPendingChange) return false;
             Setup["settledTime"] = GameClock.Instance.GetTimeAsDouble();
             return true;
         }
@@ -72,15 +78,25 @@ namespace OniPlayerTests
         internal static JObject Observe(BuildingComplete building, Type limitType, Tag ceramic)
         {
             var tile = building.gameObject.GetSMI<StorageTile.Instance>();
-            var filter = building.GetComponent<TreeFilterable>();
             var storage = building.GetComponent<Storage>();
             int cell = Grid.PosToCell(building.gameObject);
-            return new JObject { ["definition"] = building.Def.PrefabID, ["id"] = building.GetComponent<KPrefabID>().InstanceID,
-                ["cell"] = cell, ["world"] = (int)Grid.WorldIdx[cell], ["hasLimit"] = building.gameObject.GetComponent(limitType) != null,
-                ["targetTag"] = tile == null ? null : tile.TargetTag.Name, ["pending"] = tile == null || tile.IsPendingChange,
+            var facts = Material(building, ceramic);
+            facts["definition"] = building.Def.PrefabID; facts["id"] = building.GetComponent<KPrefabID>().InstanceID;
+            facts["cell"] = cell; facts["world"] = (int)Grid.WorldIdx[cell]; facts["hasLimit"] = building.gameObject.GetComponent(limitType) != null;
+            facts["storedKg"] = storage == null ? -1 : storage.MassStored();
+            facts["freeKg"] = tile == null || storage == null ? 0 : Mathf.Max(0, Mathf.Min(storage.RemainingCapacity(), tile.UserMaxCapacity - tile.AmountStored));
+            return facts;
+        }
+
+        internal static JObject Material(BuildingComplete building, Tag ceramic)
+        {
+            var tile = building.gameObject.GetSMI<StorageTile.Instance>();
+            var filter = building.GetComponent<TreeFilterable>();
+            var accepted = filter?.AcceptedTags;
+            return new JObject { ["targetTag"] = tile == null ? null : tile.TargetTag.Name,
+                ["pending"] = tile == null || accepted == null || accepted.Count != 1 || tile.IsPendingChange,
                 ["acceptsCeramic"] = filter != null && filter.ContainsTag(ceramic),
-                ["storedKg"] = storage == null ? -1 : storage.MassStored(), ["freeKg"] = tile == null || storage == null ? 0 :
-                    Mathf.Max(0, Mathf.Min(storage.RemainingCapacity(), tile.UserMaxCapacity - tile.AmountStored)) };
+                ["acceptedTags"] = accepted == null ? new JArray() : JArray.FromObject(accepted.Take(2).Select(tag => tag.Name).ToArray()) };
         }
 
         internal static int FindPlacementCell(int world, int near)

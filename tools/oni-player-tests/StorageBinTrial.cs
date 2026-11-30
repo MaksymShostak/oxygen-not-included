@@ -154,11 +154,8 @@ namespace OniPlayerTests
                     trial.sweeps.Install(trial.harmony, trial.hooks);
                 }
                 trial.start = Now;
-                if (tile == null)
-                {
-                    type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
-                    type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
-                }
+                type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
+                type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
                 if ((int)type.GetProperty("LowLimit")!.GetValue(limit) != low || (int)type.GetProperty("HighLimit")!.GetValue(limit) != high)
                     throw new InvalidOperationException("The building did not apply the bounded range.");
                 if (copy != null && !receiverFilter.ContainsTag(trial.ceramic))
@@ -291,7 +288,7 @@ namespace OniPlayerTests
                 if (t.seenDecisions.Add(key))
                     t.decisions.Add(new JObject { ["source"] = e.Root, ["kelvin"] = e.Kelvin, ["binId"] = e.Bin, ["world"] = e.World,
                         ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After, ["allowed"] = __result,
-                        ["originalRan"] = __runOriginal, ["time"] = Now });
+                        ["tileMaterial"] = t.TileMaterial(), ["originalRan"] = __runOriginal, ["time"] = Now });
                 if (e.Root == t.hotId && __runOriginal && e.Before && !e.After && !__result && (int)e.Kelvin >= t.high)
                     t.hotRefused = true;
             }
@@ -392,6 +389,7 @@ namespace OniPlayerTests
             internal Job? Assignment;
             internal bool NativeTakeStore;
             internal bool SelectedLineage;
+            internal JObject? TileMaterial;
         }
 
         private bool DescendedFrom(int item, int source)
@@ -450,7 +448,7 @@ namespace OniPlayerTests
                     NativePatchCallers.DirectCaller(StoreMethod) == CompleteMethod;
                 var assignment = paired ? t.delivering?.Worker : null;
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
-                    Before = __instance.GetMassAvailable(SimHashes.Ceramic), NativeTakeStore = paired, Assignment = assignment,
+                    Before = __instance.GetMassAvailable(SimHashes.Ceramic), NativeTakeStore = paired, Assignment = assignment, TileMaterial = t.TileMaterial(),
                     SelectedLineage = assignment != null && t.DescendedFrom(Id(pickup), assignment.PickedItem) };
                 if (paired) t.delivering!.Taken = null;
             }
@@ -473,7 +471,7 @@ namespace OniPlayerTests
                 rows.Add(new JObject { ["phase"] = t.phase, ["assignmentPhase"] = job?.Phase,
                     ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
                     ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,
-                    ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass,
+                    ["source"] = __state.Source, ["item"] = __state.Item, ["kelvin"] = __state.Kelvin, ["kg"] = __state.Mass, ["tileMaterial"] = __state.TileMaterial,
                     ["generation"] = job?.Generation ?? 0, ["pickedItem"] = job?.PickedItem ?? -1, ["selectedLineage"] = __state.SelectedLineage,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
@@ -487,6 +485,8 @@ namespace OniPlayerTests
             }
             catch (Exception) { t.lost = true; }
         }
+
+        private JObject? TileMaterial() => tileFixture == null ? null : StorageTileFixture.Material(tileFixture.Building, ceramic);
 
         internal bool CanReport => lost || (phase == "bounded" && sweeps?.Lost == true) || forbidden || Now - start >= seconds ||
             (phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(alternateStorage == null ? transfers : fallbackTransfers)) : hotDelivered);

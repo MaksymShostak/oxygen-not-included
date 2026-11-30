@@ -20,7 +20,7 @@ internal static class StorageTileDelivery
         double free = row.GetProperty("freeKg").GetDouble();
         if (id < 0 || SmokeEvidence.Text(row, "definition") != "StorageTile" || row.GetProperty("world").GetInt32() != world ||
             !row.GetProperty("hasLimit").GetBoolean() || !double.IsFinite(free) || free <= 0 ||
-            (!Effective(row) && (!selectCeramic || row.GetProperty("storedKg").GetDouble() != 0)))
+            (!Effective(row, exactTags: true) && (!selectCeramic || row.GetProperty("storedKg").GetDouble() != 0)))
             throw new InvalidDataException("The tile must have a limit, free capacity and either effective Ceramic or an empty store approved for selection.");
         return id;
     }
@@ -35,11 +35,17 @@ internal static class StorageTileDelivery
             (plan.PlaceTile ? created && setup.GetProperty("siteVerified").GetBoolean() : !created && id == plan.BinId) &&
             (requested ? plan.EnableCeramic : setup.GetProperty("initialEffective").GetBoolean() ||
                 (plan.EnableCeramic && setup.GetProperty("initiallyPendingCeramic").GetBoolean())) &&
+            (plan.TileEvidenceVersion == 0 || (setup.GetProperty("setupLowK").GetInt32() == 1 && setup.GetProperty("setupHighK").GetInt32() == 1)) &&
             double.IsFinite(settled) && settled >= earliest && settled <= phase.GetProperty("startTime").GetDouble() &&
             SmokeEvidence.Text(tile, "definition") == "StorageTile" && tile.GetProperty("world").GetInt32() == plan.World &&
-            tile.GetProperty("cell").GetInt32() == plan.Cell && tile.GetProperty("hasLimit").GetBoolean() && Effective(tile);
+            tile.GetProperty("cell").GetInt32() == plan.Cell && tile.GetProperty("hasLimit").GetBoolean() && Effective(tile, plan.TileEvidenceVersion >= 2);
     }
 
-    private static bool Effective(JsonElement tile) => SmokeEvidence.Text(tile, "targetTag") == "Ceramic" &&
-        !tile.GetProperty("pending").GetBoolean() && tile.GetProperty("acceptsCeramic").GetBoolean();
+    internal static bool ValidEventMaterial(StorageBinPlan plan, JsonElement observed) => plan.TileEvidenceVersion == 0 ||
+        (observed.TryGetProperty("tileMaterial", out var material) && material.ValueKind == JsonValueKind.Object && Effective(material, exactTags: true));
+
+    private static bool Effective(JsonElement tile, bool exactTags) => SmokeEvidence.Text(tile, "targetTag") == "Ceramic" &&
+        !tile.GetProperty("pending").GetBoolean() && tile.GetProperty("acceptsCeramic").GetBoolean() &&
+        (!exactTags || (tile.TryGetProperty("acceptedTags", out var tags) && tags.ValueKind == JsonValueKind.Array &&
+            tags.GetArrayLength() == 1 && tags[0].GetString() == "Ceramic"));
 }

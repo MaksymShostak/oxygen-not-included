@@ -5,13 +5,14 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Independent roles and whole-Kelvin thresholds fixed before starting a delivery trial.</summary>
 internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
     int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false, int FallbackSourceId = -1, int FallbackSourceCell = -1,
-    bool IsStorageTile = false, bool PlaceTile = false)
+    bool IsStorageTile = false, bool PlaceTile = false, int TileEvidenceVersion = 0)
 {
     internal bool UsesIntermediate => FallbackSourceId >= 0;
 
     internal void Validate()
     {
         if (World < 0 || (PlaceTile ? BinId != -1 || !IsStorageTile || !EnableCeramic : BinId < 0) || (IsStorageTile && AddFallback) ||
+            (TileEvidenceVersion != 0 && (!IsStorageTile || TileEvidenceVersion != 2)) ||
             Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
             LowK < 0 || HighK > 10000 || HighK <= LowK || PhaseSeconds <= 0 ||
             (UsesIntermediate ? !AddFallback || FallbackSourceCell < 0 || FallbackSourceId == ColdId || FallbackSourceId == HotId
@@ -58,7 +59,7 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         }
         var plan = new StorageBinPlan(world, target, Cell, cold.GetProperty("id").GetInt32(),
             cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
-            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1);
+            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1, IsStorageTile ? 2 : 0);
         plan.Validate();
         if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
             StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
@@ -165,7 +166,7 @@ internal static class StorageBinDelivery
                 decision.TryGetProperty("afterProduct", out var product) && product.ValueKind == JsonValueKind.False &&
                 !decision.GetProperty("allowed").GetBoolean() &&
                 decision.GetProperty("binId").GetInt32() == plan.BinId && decision.GetProperty("cell").GetInt32() == plan.Cell &&
-                decision.GetProperty("world").GetInt32() == plan.World) refused = true;
+                decision.GetProperty("world").GetInt32() == plan.World && StorageTileDelivery.ValidEventMaterial(plan, decision)) refused = true;
         }
         foreach (var transfer in row.GetProperty("transfers").EnumerateArray())
         {
@@ -201,7 +202,7 @@ internal static class StorageBinDelivery
         double before = transfer.GetProperty("beforeKg").GetDouble(), after = transfer.GetProperty("afterKg").GetDouble();
         double kg = transfer.GetProperty("kg").GetDouble(), k = transfer.GetProperty("kelvin").GetDouble();
         double choreStart = transfer.GetProperty("choreStart").GetDouble(), completed = transfer.GetProperty("time").GetDouble();
-        return Flag(transfer, "nativeTakeStore") && transfer.GetProperty("worker").GetInt32() >= 0 &&
+        return Flag(transfer, "nativeTakeStore") && StorageTileDelivery.ValidEventMaterial(plan, transfer) && transfer.GetProperty("worker").GetInt32() >= 0 &&
             transfer.GetProperty("chore").GetInt32() >= 0 && transfer.GetProperty("cell").GetInt32() == plan.Cell &&
             transfer.GetProperty("item").GetInt32() >= 0 && SmokeEvidence.Text(transfer, "phase") == phase &&
             transfer.GetProperty("world").GetInt32() == plan.World && transfer.GetProperty("binId").GetInt32() == plan.BinId &&

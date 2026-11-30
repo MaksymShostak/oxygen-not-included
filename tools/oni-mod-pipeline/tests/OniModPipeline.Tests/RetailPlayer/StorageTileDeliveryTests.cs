@@ -18,26 +18,34 @@ public sealed class StorageTileDeliveryTests
     [Arguments("forbidden-deposit", "failed")]
     [Arguments("no-native-refusal", "inconclusive")]
     [Arguments("missing-hot-delivery", "inconclusive")]
+    [Arguments("extra-tag", "failed")]
+    [Arguments("pending-at-deposit", "inconclusive")]
+    [Arguments("pending-at-refusal", "inconclusive")]
     public async Task Evaluate_RequiresSettledCeramicAndRealDeliveriesOnTheSameTile(string trial, string expected)
     {
         bool created = trial is "new" or "invalid-site";
-        var plan = new StorageBinPlan(0, created ? -1 : 40, 301, 11, 298, 12, 299, 250, 295, 90, true, IsStorageTile: true, PlaceTile: created);
+        var plan = new StorageBinPlan(0, created ? -1 : 40, 301, 11, 298, 12, 299, 250, 295, 90, true,
+            IsStorageTile: true, PlaceTile: created, TileEvidenceVersion: 2);
         JsonElement Row(bool relaxed)
         {
             int id = relaxed && trial == "different-receiver" ? 41 : 40;
             int world = trial == "wrong-world" ? 1 : 0, cell = trial == "wrong-cell" ? 310 : 301;
             var setup = new { id, created, siteVerified = created && trial != "invalid-site", initiallyPendingCeramic = false,
-                initialEffective = !created, selectionRequested = created, settledTime = trial == "before-settlement" ? 105 : 99 };
+                initialEffective = !created, selectionRequested = created, setupLowK = 1, setupHighK = 1, settledTime = trial == "before-settlement" ? 105 : 99 };
             var tile = new { definition = trial == "wrong-prefab" ? "StorageLocker" : "StorageTile", id, cell, world, hasLimit = true,
-                pending = trial == "pending-switch", targetTag = "Ceramic", acceptsCeramic = true };
+                pending = trial == "pending-switch", targetTag = "Ceramic", acceptsCeramic = true,
+                acceptedTags = trial == "extra-tag" ? new[] { "Ceramic", "SandStone" } : ["Ceramic"] };
+            object Material(bool pending) => new { pending, targetTag = "Ceramic", acceptsCeramic = true, acceptedTags = new[] { "Ceramic" } };
             var delivery = new { source = relaxed ? 12 : 11, item = 88, kelvin = relaxed || trial == "forbidden-deposit" ? 336 : 253,
                 kg = 200, beforeKg = 0, afterKg = 200, worker = 71, chore = 89, choreStart = relaxed ? 111 : 101,
-                time = relaxed ? 115 : 106, nativeTakeStore = true, phase = relaxed ? "relaxed" : "bounded", binId = id, cell, world };
+                time = relaxed ? 115 : 106, nativeTakeStore = true, phase = relaxed ? "relaxed" : "bounded", binId = id, cell, world,
+                tileMaterial = Material(trial == "pending-at-deposit") };
             return JsonSerializer.SerializeToElement(new { ready = true, lost = false, phase = delivery.phase, binId = id, cell, world,
                 startTime = relaxed ? 110 : 100, endTime = relaxed ? 118 : 108, lowK = 250, highK = relaxed ? 0 : 295, acceptsCeramic = true,
                 tileSetup = setup, tileState = tile, transfers = relaxed && trial == "missing-hot-delivery" ? [] : new[] { delivery },
                 decisions = new[] { new { source = 12, kelvin = 336, originalRan = true, beforeProduct = trial != "no-native-refusal",
-                    afterProduct = false, allowed = false, binId = id, cell, world, time = relaxed ? 111 : 101 } } });
+                    afterProduct = false, allowed = false, binId = id, cell, world, time = relaxed ? 111 : 101,
+                    tileMaterial = Material(trial == "pending-at-refusal") } } });
         }
         await Assert.That(StorageBinDelivery.Evaluate(plan, Row(false), Row(true), 0, 98).Status).IsEqualTo(expected);
     }
