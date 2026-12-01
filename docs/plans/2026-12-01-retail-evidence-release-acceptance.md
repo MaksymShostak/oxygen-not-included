@@ -125,3 +125,25 @@ Check the mass removed from the donor, the temperatures and identities of both p
 Only a subsequent native decision and a traced Duplicant delivery count toward qualification.
 
 Verify the replacement package and installed DLL, run all retail roles against that candidate, and replay their original evidence before requesting the authenticated Uploader observation.
+
+### Replacement verification on 1 December 2026
+
+The replacement candidate was built from `b132507d`.
+Its run ID is `20261201T031630.4891384Z-156e3d79476fb8db` and its content digest is `01df307ecda8191ba1f1e77a39160e0ca0d8d3b56446feb3b52972a9167b4920`.
+All 1,042 mod tests, four independent exact-package tests and 1,133 pipeline tests passed.
+Listing verification passed for the same candidate.
+
+All seven retail checks passed on build 764961.
+The ordinary bin refused hot ceramic and accepted it after the limit was relaxed.
+The two matched construction starts demonstrated supply with limits disabled and a genuine hot-source refusal with limits enabled.
+The side screen passed editing, keyboard routing and delivery after clearing, and its complete log remained clean through shutdown.
+Both Proto generations retained their bounds through a native save, an intervening colony and reload.
+Each restored bin and rocket-interior tile refused its out-of-range parcel and received a traced in-range Duplicant delivery.
+
+The release verifier replayed the six contributing process results and logs.
+The private gameplay proof has SHA-256 `2709bca0c8fc190d7769943bd5de755790cb2f4dc9b5889b09c4c5b7cbb873ed`.
+It reported `Verified 7/7 retail-player checks` with `human-acceptance-pending` as the sole blocker.
+The remaining check is the authenticated Uploader paste-and-cancel rehearsal.
+
+The installed DLL matched the package, all four original fixture hashes and the normal Proto colony summary matched their pre-run values, and the temporary options directory returned to its prior absence.
+ONI exited and the private QA session returned to idle.
