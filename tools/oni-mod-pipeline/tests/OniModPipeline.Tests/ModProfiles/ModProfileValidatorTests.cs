@@ -5,6 +5,40 @@ using MaksymShostak.OniModPipeline.Tests.Fixtures;
 namespace MaksymShostak.OniModPipeline.Tests.ModProfiles;
 public sealed class ModProfileValidatorTests
 {
+    [Test]
+    [Arguments("mixed", true)]
+    [Arguments("human-only", true)]
+    [Arguments("missing-pin", false)]
+    [Arguments("uppercase-pin", false)]
+    [Arguments("human-only-pinned", false)]
+    [Arguments("unknown-check", false)]
+    [Arguments("optional-retail", false)]
+    [Arguments("partial-bundle", false)]
+    [Arguments("missing-uploader", false)]
+    public async Task ValidateBindsTheWholeRetailBundleAndKeepsTheUploaderHuman(string example, bool valid)
+    {
+        using var temp = new TemporaryDirectory();
+        var profile = CreateValidProfile(temp);
+        var human = new AcceptanceCheckProfile(AcceptanceEvidencePolicy.UploaderCheckId, "Uploader", true, "setup", "action", "expected");
+        var rows = AcceptanceEvidencePolicy.RetailCheckIds.Select(id =>
+            human with { Id = id, Title = id, EvidenceSource = AcceptanceEvidenceSource.RetailPlayer }).ToList();
+        switch (example)
+        {
+            case "human-only": case "human-only-pinned": rows.Clear(); break;
+            case "unknown-check": rows[0] = rows[0] with { Id = "unsupported-qa" }; break;
+            case "optional-retail": rows[0] = rows[0] with { Required = false }; break;
+            case "partial-bundle": rows.RemoveAt(0); break;
+        }
+        if (example != "missing-uploader") rows.Add(human);
+        profile = profile with { AcceptanceChecks = rows, RetailFixtureManifestSha256 = example switch
+        {
+            "human-only" or "missing-pin" => null,
+            "uppercase-pin" => new string('A', 64),
+            _ => new string('a', 64)
+        }};
+        var result = profileValidator.Validate(profile, ValidMetadata);
+        await Assert.That(result.IsSuccess).IsEqualTo(valid);
+    }
     private readonly ModProfileValidator profileValidator = new();
 
     [Test]

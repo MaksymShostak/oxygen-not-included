@@ -8,6 +8,29 @@ public sealed class ModProfileLoaderTests
     private readonly ModProfileLoader profileLoader = new();
 
     [Test]
+    [Arguments(null, true)]
+    [Arguments("\"human\"", true)]
+    [Arguments("\"retail-player\"", true)]
+    [Arguments("\"retal-player\"", false)]
+    [Arguments("\"\"", false)]
+    [Arguments("12", false)]
+    public async Task LoadReadsOnlyDeclaredAcceptanceSources(string? value, bool valid)
+    {
+        using var temp = new TemporaryDirectory();
+        string hash = new('a', 64);
+        string toml = $"retail-fixture-manifest-sha256 = \"{hash}\"\n" + ValidManifest +
+            (value == null ? "" : $"\nevidence-source = {value}\n");
+        var result = profileLoader.Load(WriteManifest(temp, toml));
+        await Assert.That(result.IsSuccess).IsEqualTo(valid);
+        if (valid)
+        {
+            await Assert.That(result.Value!.RetailFixtureManifestSha256).IsEqualTo(hash);
+            await Assert.That(result.Value.AcceptanceChecks.Single().EvidenceSource)
+                .IsEqualTo(value == "\"retail-player\"" ? AcceptanceEvidenceSource.RetailPlayer : AcceptanceEvidenceSource.Human);
+        }
+    }
+
+    [Test]
     public async Task LoadWithCatalogsAcceptsExactDeclaration()
     {
         using var temporaryDirectory = new TemporaryDirectory();

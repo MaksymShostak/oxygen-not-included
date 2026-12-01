@@ -15,4 +15,5 @@ internal sealed record ModProfile(
 {
     internal ReadmeProfile? Readme { get; init; }
     internal CatalogsProfile? Catalogs { get; init; }
+    internal string? RetailFixtureManifestSha256 { get; init; }
 }

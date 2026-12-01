@@ -22,6 +22,7 @@ internal sealed class ModProfileLoader
                     "local-install",
                     "test-projects",
                     "acceptance-checks",
+                    "retail-fixture-manifest-sha256",
                     "readme",
                     "catalogs"
                 ],
@@ -62,7 +63,7 @@ internal sealed class ModProfileLoader
                 ["id", "path", "required"],
                 StringComparer.Ordinal),
             ["acceptance-checks[]"] = new HashSet<string>(
-                ["id", "title", "required", "setup", "action", "expected"],
+                ["id", "title", "required", "setup", "action", "expected", "evidence-source"],
                 StringComparer.Ordinal)
         };
 
@@ -170,7 +171,8 @@ internal sealed class ModProfileLoader
                     ReadRequiredBoolean(table, "required", $"acceptance-checks[{index}].required"),
                     ReadOptionalString(table, "setup", $"acceptance-checks[{index}].setup"),
                     ReadOptionalString(table, "action", $"acceptance-checks[{index}].action"),
-                    ReadOptionalString(table, "expected", $"acceptance-checks[{index}].expected")))
+                    ReadOptionalString(table, "expected", $"acceptance-checks[{index}].expected"),
+                    ReadAcceptanceEvidenceSource(table, index)))
                 .ToArray();
 
             var profile = new ModProfile(
@@ -194,7 +196,9 @@ internal sealed class ModProfileLoader
                         ReadRequiredTable(root, "readme", "readme"),
                         "repository-path", "readme.repository-path"))
                     : null,
-                Catalogs = root.ContainsKey("catalogs") ? ReadCatalogs(root) : null
+                Catalogs = root.ContainsKey("catalogs") ? ReadCatalogs(root) : null,
+                RetailFixtureManifestSha256 = root.ContainsKey("retail-fixture-manifest-sha256")
+                    ? ReadRequiredString(root, "retail-fixture-manifest-sha256", "retail-fixture-manifest-sha256") : null
             };
 
             return new OperationResult<ModProfile>(
@@ -391,6 +395,17 @@ internal sealed class ModProfileLoader
 
         return value as string
             ?? throw Invalid(keyPath, "the field must be a string.");
+    }
+
+    private static AcceptanceEvidenceSource ReadAcceptanceEvidenceSource(TomlTable table, int index)
+    {
+        if (!table.TryGetValue("evidence-source", out var value)) return AcceptanceEvidenceSource.Human;
+        return value switch
+        {
+            "human" => AcceptanceEvidenceSource.Human,
+            "retail-player" => AcceptanceEvidenceSource.RetailPlayer,
+            _ => throw Invalid($"acceptance-checks[{index}].evidence-source", "expected 'human' or 'retail-player'.")
+        };
     }
 
     private static string ReadOptionalString(

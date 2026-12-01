@@ -1,4 +1,5 @@
 schema-version = 1
+retail-fixture-manifest-sha256 = "5bd430e7e7e19d599b75ea201192750fbe1cd47fd30a052651d20ab9929f3e4a"
 
 [catalogs]
 directory = "translations"
@@ -60,6 +61,7 @@ required = true
 
 [[acceptance-checks]]
 id = "storage-bin-temperature-filter"
+evidence-source = "retail-player"
 title = "Storage Bin rejects out-of-range deliveries"
 required = true
 setup = "Configure a Storage Bin with a bounded safe temperature range and make one out-of-range material plus one in-range control available."
@@ -68,6 +70,7 @@ expected = "No errand delivers the out-of-range material to the configured bin, 
 
 [[acceptance-checks]]
 id = "storage-tile-rocket-temperature-filter"
+evidence-source = "retail-player"
 title = "Storage Tile aboard a rocket rejects out-of-range deliveries"
 required = true
 setup = "Load the release-test colony, configure a rocket-interior Storage Tile with a bounded safe temperature range, expose out-of-range and in-range control materials, and provide a competing valid destination if errand generation requires it."
@@ -76,6 +79,7 @@ expected = "Duplicants refuse the out-of-range Storage Tile delivery and the in-
 
 [[acceptance-checks]]
 id = "construction-temperature-filter"
+evidence-source = "retail-player"
 title = "Optional construction limits reject out-of-range building materials"
 required = true
 setup = "Enable Apply Limits to Construction Materials, place a blueprint with an applicable temperature limit, and make out-of-range plus in-range construction materials available."
@@ -84,6 +88,7 @@ expected = "The enabled option blocks out-of-range construction delivery without
 
 [[acceptance-checks]]
 id = "temperature-side-screen-editing"
+evidence-source = "retail-player"
 title = "Temperature side-screen fields edit and clear without freezing"
 required = true
 setup = "Select an eligible storage building with no active limits and open the Delivery Temperature Limit side screen."
@@ -92,6 +97,7 @@ expected = "Values update coherently, the interface remains responsive, and clea
 
 [[acceptance-checks]]
 id = "temperature-side-screen-keyboard"
+evidence-source = "retail-player"
 title = "Temperature side screen does not capture camera controls"
 required = true
 setup = "Open the Delivery Temperature Limit side screen on an eligible building."
@@ -100,6 +106,7 @@ expected = "Camera controls work according to ONI's normal focus rules and the p
 
 [[acceptance-checks]]
 id = "save-load-temperature-limits"
+evidence-source = "retail-player"
 title = "Configured limits survive save and load"
 required = true
 setup = "Configure distinct limits on a Storage Bin and a rocket Storage Tile, then save the colony."
@@ -108,9 +115,10 @@ expected = "Both buildings retain their configured limits and continue to apply 
 
 [[acceptance-checks]]
 id = "delivery-temperature-log-review"
+evidence-source = "retail-player"
 title = "Acceptance run produces no relevant game-log exceptions"
 required = true
-setup = "Complete the storage, construction, UI, and save-load acceptance scenarios in one game session."
+setup = "Complete the candidate-bound Storage Bin, both construction starts, side-screen and current and legacy save/reload scenarios in separate verified game processes."
 action = "Exit the game and inspect Player.log for DeliveryTemperatureLimit, Harmony patch, Unity lifecycle, and unhandled exception messages."
 expected = "The log contains the mod's expected initialization messages and no new relevant errors or exceptions."
 

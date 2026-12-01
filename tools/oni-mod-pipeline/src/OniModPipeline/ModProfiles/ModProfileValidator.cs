@@ -370,6 +370,10 @@ internal sealed class ModProfileValidator
                     $"check '{acceptanceCheck.Id}' must have a nonempty title."));
             }
         }
+        var evidenceIssue = AcceptanceEvidencePolicy.Check(profile.AcceptanceChecks.Select(c => (c.Id, c.Required, c.EvidenceSource)),
+            profile.RetailFixtureManifestSha256);
+        if (evidenceIssue != null)
+            diagnostics.Add(DiagnosticCatalog.InvalidProfileSemantics("acceptance-checks.evidence-source", evidenceIssue));
     }
 
     private static void ValidateEvidenceId(
