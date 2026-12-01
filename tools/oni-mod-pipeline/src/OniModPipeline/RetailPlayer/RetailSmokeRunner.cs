@@ -78,7 +78,7 @@ internal static class RetailSmokeRunner
         var phase = "startup";
         var provider = launch == "operator-started" ? "operator" : "unstarted";
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
-        SmokeVerdict? deliveryControls = null;
+        SmokeVerdict? deliveryControls = null, scenarioVerdict = null;
         int? exitCode = null;
         bool? workingCopyVerified = null, observersDetached = null;
         bool observedLogMarkers = false;
@@ -215,7 +215,7 @@ internal static class RetailSmokeRunner
                 protectedHistory = terminal.TryGetProperty("privateHistoryThroughQuit", out var protectedUntilQuit) && protectedUntilQuit.GetBoolean();
                 if (protectedHistory != true) throw new InvalidDataException("Private colony history was not protected through the terminal acknowledgement.");
             }
-            observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) ? cleanup.GetBoolean() : plan == null && !build.HasValue;
+            observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) && cleanup.ValueKind is JsonValueKind.True or JsonValueKind.False ? cleanup.GetBoolean() : null;
             await peer.WaitForExitAsync(token);
             exitCode = peer.ExitCode;
             phase = "reconcile";
@@ -247,7 +247,9 @@ internal static class RetailSmokeRunner
             logReview = JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire);
             observedLogMarkers = log.HasTickPair && (control == null || (BatchQualification.CompleteLog(logReview.Value, scenario) &&
                 !string.Equals(control.LogSha256, log.Sha256, StringComparison.OrdinalIgnoreCase)));
-            verdict = StorageBinDelivery.Reconcile(verdict, exitCode.Value, workingCopyVerified.Value, observedLogMarkers, observersDetached.Value);
+            scenarioVerdict = verdict;
+            verdict = new RetailTerminalEvidence(exitCode, workingCopyVerified, observersDetached, acknowledgedPeer != null,
+                false, observedLogMarkers, logReview).Evaluate(verdict);
             phase = "complete";
         }
         catch (OperationCanceledException)
@@ -282,7 +284,8 @@ internal static class RetailSmokeRunner
         {
             var final = new
             {
-                schemaVersion = 1, runId = run, attemptId = attempt, scenario, profileScope = workspace.Scope,
+                schemaVersion = 1, terminalEvidenceVersion = RetailTerminalEvidence.CurrentVersion, scenarioVerdict,
+                runId = run, attemptId = attempt, scenario, profileScope = workspace.Scope,
                 launchMode = launch, launchProvider = provider, playerMode, windowedControl = control, candidateRunId = inputs.Candidate.Layout.RunId,
                 candidateDigest = inputs.Candidate.ContentDigest, fixtureSha256 = inputs.Fixture.Sha256,
                 buildProvenanceSha256 = inputs.Candidate.PreparedProvenanceSha256,

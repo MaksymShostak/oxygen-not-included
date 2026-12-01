@@ -224,12 +224,5 @@ internal static class StorageBinDelivery
 
     private static bool Flag(JsonElement record, string key) => record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
 
-    internal static SmokeVerdict Reconcile(SmokeVerdict controls, int exitCode, bool copyMatches, bool logMarkers, bool observersDetached = true)
-    {
-        if (!observersDetached) return new("failed", "The QA player could not confirm observer cleanup.");
-        if (!copyMatches) return new("failed", "The working save changed during the smoke.");
-        if (exitCode != 0) return new("failed", "The identified player exited with an error.");
-        if (!logMarkers && controls.Status == "passed") return new("inconclusive", "The player's log does not contain both smoke markers in order.");
-        return controls;
-    }
+
 }

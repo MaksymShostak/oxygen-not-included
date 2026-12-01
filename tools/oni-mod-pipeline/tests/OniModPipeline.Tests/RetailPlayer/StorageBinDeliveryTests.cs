@@ -53,7 +53,8 @@ public sealed class StorageBinDeliveryTests
     public async Task Reconcile_PreservesTheSeparateProcessSaveAndLogOutcomes(int exit, bool copy, bool markers, string expected)
     {
         var controls = new SmokeVerdict("passed", "All delivery controls completed.");
-        await Assert.That(StorageBinDelivery.Reconcile(controls, exit, copy, markers).Status).IsEqualTo(expected);
+        var terminal = new RetailTerminalEvidence(exit, copy, true, true, false, markers, null);
+        await Assert.That(terminal.Evaluate(controls).Status).IsEqualTo(expected);
     }
 
     [Test]

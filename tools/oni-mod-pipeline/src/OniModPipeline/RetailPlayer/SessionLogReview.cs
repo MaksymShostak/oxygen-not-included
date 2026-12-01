@@ -127,6 +127,14 @@ internal static partial class SessionLogReview
             && (tail.Length == folder.Length || tail[folder.Length] is '\'' or '"');
     }
 
+    internal static bool HasBoundTickPair(System.Text.Json.JsonElement log)
+    {
+        int Line(string key) => log.TryGetProperty(key, out var n) && n.ValueKind == System.Text.Json.JsonValueKind.Number && n.TryGetInt32(out int value) ? value : 0;
+        return SmokeEvidence.Text(log, "sha256") is { Length: 64 } hash && hash.All(char.IsAsciiHexDigit) &&
+            log.TryGetProperty("mixedAttempts", out var mixed) && mixed.ValueKind == System.Text.Json.JsonValueKind.False &&
+            Line("loadingLine") > 0 && Line("ticksLine") > Line("loadingLine");
+    }
+
     internal static SmokeVerdict VerifyBinding(System.Text.Json.JsonElement record, Evidence log)
     {
         if (log.Sha256 == null) return new("unavailable", log.Reason);

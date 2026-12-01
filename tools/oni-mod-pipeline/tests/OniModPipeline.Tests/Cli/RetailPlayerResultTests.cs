@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.Cli;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
 
@@ -8,6 +9,13 @@ public sealed class RetailPlayerResultTests
 {
     [Test]
     [Arguments("complete", 0)]
+    [Arguments("absent-exit", 4)]
+    [Arguments("absent-copy", 4)]
+    [Arguments("absent-cleanup", 4)]
+    [Arguments("failed-exit", 4)]
+    [Arguments("changed-copy", 4)]
+    [Arguments("failed-cleanup", 4)]
+    [Arguments("attributed-fault", 4)]
     [Arguments("operator-mode", 2)]
     [Arguments("wrong-fixture", 2)]
     [Arguments("wrong-folder", 2)]
@@ -45,6 +53,7 @@ public sealed class RetailPlayerResultTests
             launchProvider = trial == "wrong-launch-provider" ? "operator" : "steam",
             observedDisplayMode = trial == "fullscreen" ? "FullScreenWindow" : "Windowed", buildProvenanceSha256 = new string('9', 64),
             terminalAcknowledged = trial != "no-ack", operatorRecoveryRequired = trial == "unresolved-player",
+            gameExitCode = trial == "failed-exit" ? 1 : 0, workingCopyVerified = trial != "changed-copy", observersDetached = trial != "failed-cleanup",
             activeDlc = trial == "missing-dlc" ? null : new[] { "EXPANSION1_ID" },
             activeMods = trial == "missing-product" ? new[] { "MaksymShostak.OniPlayerTests" }
                 : ["MaksymShostak.DeliveryTemperatureLimit", "MaksymShostak.OniPlayerTests"],
@@ -56,6 +65,15 @@ public sealed class RetailPlayerResultTests
             phase = trial == "inconclusive" ? "fixture-load-and-ticks" : "complete",
             status = trial == "inconclusive" ? "inconclusive" : "passed", reason = "Fixture observation."
         });
+        if (trial.StartsWith("absent-", StringComparison.Ordinal) || trial == "attributed-fault")
+        {
+            var json = JsonNode.Parse(contents)!.AsObject();
+            if (trial == "attributed-fault")
+                json["sessionLog"] = JsonSerializer.SerializeToNode(new { status = "failed", sha256 = new string('a',64), mixedAttempts = false,
+                    initializationLine = 2, loadingLine = 5, ticksLine = 7, diagnosisCount = 1 });
+            else json.Remove(trial switch { "absent-exit" => "gameExitCode", "absent-copy" => "workingCopyVerified", _ => "observersDetached" });
+            contents = json.ToJsonString();
+        }
         if (trial == "duplicate-outcome")
             contents = contents.Replace("\"status\":\"passed\"", "\"status\":\"failed\",\"status\":\"passed\"", StringComparison.Ordinal);
         await File.WriteAllTextAsync(path, contents);
@@ -65,7 +83,13 @@ public sealed class RetailPlayerResultTests
              "--launch-mode", trial == "operator-mode" ? "operator-started" : "unattended",
              "--profile-scope", "shared-profile-smoke"]);
         await Assert.That(result.ExitCode).IsEqualTo(code).Because(result.StandardError);
-        if (code != 2) await Assert.That(result.StandardOutput).Contains(trial == "inconclusive" ? "inconclusive" : "passed");
+        if (code != 2)
+        {
+            var actual = JsonSerializer.Deserialize<JsonElement>(result.StandardOutput);
+            string expected = trial.StartsWith("absent-", StringComparison.Ordinal) || trial == "inconclusive" ? "inconclusive" : code == 0 ? "passed" : "failed";
+            await Assert.That(actual.GetProperty("status").GetString()).IsEqualTo(expected);
+            if (code == 4 && trial != "inconclusive") await Assert.That(actual.GetProperty("recordedStatus").GetString()).IsEqualTo("passed");
+        }
         else await Assert.That(result.StandardOutput).IsEqualTo("");
         await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(contents);
         await Assert.That(Directory.GetFiles(folder.FullName).Length).IsEqualTo(1);

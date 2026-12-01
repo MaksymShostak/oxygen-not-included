@@ -148,22 +148,20 @@ internal static class RetailPlayerCommand
                         bool firstObservation = !record.TryGetProperty("sideScreenEvaluationVersion", out var originalVersion) || originalVersion.GetInt32() == 1;
                         controls = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(),
                             record.GetProperty("lastTime").GetDouble(), replayFirstObservation: firstObservation);
-                        outcome = StorageBinDelivery.Reconcile(controls.Combined, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
-                            record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
+                        outcome = RetailTerminalEvidence.Read(record).Evaluate(controls.Combined);
                         version = SideScreenEvidence.CurrentEvaluationVersion;
                     }
                     else if (result.GetValue(scenario) == ConstructionDelivery.Scenario) { outcome = ConstructionDelivery.Reassess(record); version = ConstructionDelivery.CurrentEvaluationVersion; }
                     else if (result.GetValue(scenario) == SaveReloadEvidence.Scenario)
                     {
                         saveControls = SaveReloadEvidence.Reassess(record);
-                        outcome = StorageBinDelivery.Reconcile(saveControls.Gameplay.Combined, record.GetProperty("gameExitCode").GetInt32(),
-                            record.GetProperty("workingCopyVerified").GetBoolean(), record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
+                        outcome = RetailTerminalEvidence.Read(record).Evaluate(saveControls.Gameplay.Combined);
                         version = SaveReloadEvidence.CurrentEvaluationVersion;
                     }
                     else throw new InvalidDataException("Select a side-screen, construction or save scenario for offline reassessment.");
                     result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, evaluationVersion = version,
                         attemptId = record.GetProperty("attemptId"), candidateDigest = result.GetValue(candidate), fixtureSha256 = result.GetValue(fixture),
-                        recordedStatus = record.GetProperty("status"), status = outcome.Status, reason = outcome.Reason, controls = (object?)controls ?? saveControls }, StorageBinDelivery.Wire));
+                        recordedStatus = SmokeEvidence.Text(record, "recordedStatus") ?? SmokeEvidence.Text(record, "status"), status = outcome.Status, reason = outcome.Reason, controls = (object?)controls ?? saveControls }, StorageBinDelivery.Wire));
                     return outcome.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
                 }
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(record));

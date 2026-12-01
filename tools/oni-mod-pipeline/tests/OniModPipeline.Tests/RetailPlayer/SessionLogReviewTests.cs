@@ -7,6 +7,25 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed class SessionLogReviewTests
 {
     [Test]
+    [Arguments(false, "failed")]
+    [Arguments(true, "inconclusive")]
+    public async Task ReconcileWindowed_RequiresTheActualFaultToBelongToThisProcess(bool mixed, string expected)
+    {
+        const string id = "8948f40f011c4cc0bcac9415218c8f76";
+        using var temp = new TemporaryDirectory();
+        string file = temp.GetPath("Player.log");
+        var lines = new List<string> { "Initialize engine version: 6000", "Delivery Temperature Limit [DTL-SUPPORT-REPORTER-INITIALIZED]",
+            "Delivery Temperature Limit [DTL-PREFAB-CONFIGURATION-COMPLETE]", "[ONI Player Tests] loading " + id,
+            "[ONI Player Tests] first native tick " + id + " frame=5", "[ONI Player Tests] observed ticks " + id,
+            "Delivery Temperature Limit [DTL-UI-DISABLED]", "[ONI Player Tests] quitting verified fixture " + id };
+        if (mixed) lines.Add("Initialize engine version: 6000");
+        await File.WriteAllLinesAsync(file, lines);
+        var log = await SessionLogReview.ReadAsync(file, id, "smoke", CancellationToken.None);
+        var closure = new RetailTerminalEvidence(0, true, true, true, false, log.HasTickPair, JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire));
+        await Assert.That(closure.Evaluate(new("passed", "Observed both ticks")).Status).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments("private", "passed")]
     [Arguments("other-attempt", "inconclusive")]
     [Arguments("neighbour-path", "inconclusive")]

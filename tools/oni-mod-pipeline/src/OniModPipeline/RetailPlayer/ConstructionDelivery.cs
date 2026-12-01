@@ -141,8 +141,7 @@ internal static class ConstructionDelivery
             !record.TryGetProperty("construction", out var row) || row.ValueKind != JsonValueKind.Object) return recorded;
         var p = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
         var measured = Evaluate(p, record.GetProperty("constructionStartup"), row, record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
-        return StorageBinDelivery.Reconcile(measured, record.GetProperty("gameExitCode").GetInt32(), record.GetProperty("workingCopyVerified").GetBoolean(),
-            record.GetProperty("observedLogMarkers").GetBoolean(), record.GetProperty("observersDetached").GetBoolean());
+        return RetailTerminalEvidence.Read(record).Evaluate(measured);
     }
 
     internal static SmokeVerdict Compare(JsonElement enabled, JsonElement disabled, SmokeVerdict onVerdict, SmokeVerdict offVerdict)
