@@ -16,9 +16,10 @@ internal static class StorageBinFixtureEvidence
         string launch = SmokeEvidence.Text(header, "launchMode") ?? "";
         var record = SmokeResultReader.Read(path, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, launch,
             workspace.Scope == "isolated" ? "isolated" : "shared-profile-storage-bin", Scenario);
+        var terminal = RetailTerminalEvidence.Read(record);
         if (SmokeEvidence.Text(record, "status") is not ("passed" or "unavailable") || SmokeEvidence.Text(record, "phase") != "complete" ||
             SmokeEvidence.Text(record, "observedGameSha256") != workspace.GameHash || SmokeEvidence.Text(record, "expectedProductSha256") != workspace.ProductHash ||
-            !record.GetProperty("workingCopyVerified").GetBoolean() || record.GetProperty("gameExitCode").GetInt32() != 0)
+            !terminal.HasCompleteCustody || !terminal.ObservedLogMarkers)
             throw new InvalidDataException("Select a reconciled inventory for this exact game, product and fixture.");
         return record;
     }

@@ -11,7 +11,13 @@ internal sealed record RetailTerminalEvidence(int? ExitCode, bool? WorkingCopyVe
 
     internal static int Version(JsonElement record)
     {
-        if (!record.TryGetProperty("terminalEvidenceVersion", out var version)) return 1;
+        if (!record.TryGetProperty("terminalEvidenceVersion", out var version))
+        {
+            if (record.TryGetProperty("scenarioVerdict", out _) || record.TryGetProperty("fixtureIdentityMatched", out _) ||
+                record.TryGetProperty("firstFrame", out _) || record.TryGetProperty("lastFrame", out _))
+                throw new InvalidDataException("Current terminal observations require their evidence version.");
+            return 1;
+        }
         if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int value) || value != CurrentVersion)
             throw new InvalidDataException("Unknown terminal evidence version.");
         return value;
@@ -35,17 +41,20 @@ internal sealed record RetailTerminalEvidence(int? ExitCode, bool? WorkingCopyVe
             if (IsAttributed(log)) return new("failed", "The bound player log contains an attributed runtime failure.");
             if (controls.Status != "failed") return new("inconclusive", "The reported log failure lacks a matching process interval.");
         }
-        if (controls.Status == "passed" && (Acknowledged != true || RecoveryRequired != false || !ExitCode.HasValue ||
-            WorkingCopyVerified != true || ObserversDetached != true))
+        if (controls.Status == "passed" && !HasCompleteCustody)
             return new("inconclusive", "The player lacks complete shutdown, working-copy or observer evidence.");
         if (!ObservedLogMarkers && controls.Status == "passed") return new("inconclusive", "The player's log does not contain both smoke markers in order.");
         return controls;
     }
 
+    internal bool HasCompleteCustody =>
+        Acknowledged == true && RecoveryRequired == false && ExitCode == 0 &&
+        WorkingCopyVerified == true && ObserversDetached == true;
+
     private static bool IsAttributed(JsonElement log)
     {
         int Line(string key) => log.TryGetProperty(key, out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out int value) ? value : 0;
-        return SessionLogReview.HasBoundTickPair(log) && Line("diagnosisCount") > 0 &&
+        return SessionLogReview.HasBoundTickPair(log) && Line("diagnosisCount") > 0 && Line("diagnosisCount") <= Line("lines") &&
             Line("initializationLine") > 0 && Line("loadingLine") > Line("initializationLine");
     }
 

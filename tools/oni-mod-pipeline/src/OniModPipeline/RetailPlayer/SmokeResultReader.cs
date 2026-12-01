@@ -60,7 +60,9 @@ internal static class SmokeResultReader
         bool completeSmoke = scenario == "smoke" && SmokeEvidence.Text(record, "phase") == "complete";
         bool completeInventory = scenario == StorageBinFixtureEvidence.Scenario && SmokeEvidence.Text(record, "phase") == "complete" &&
             record.TryGetProperty("storageBinFixture", out var inventory) && inventory.ValueKind == JsonValueKind.Object;
-        if (status == "passed" || (scenario == StorageBinFixtureEvidence.Scenario && status == "unavailable") || completeSmoke || completeInventory || completeTrial || completeConstruction || completeUi || completeSave || completeSupport)
+        bool hasScenarioObservations = completeInventory || completeTrial || completeConstruction || completeUi || completeSave || completeSupport;
+        if (status == "passed" || (scenario == StorageBinFixtureEvidence.Scenario && status == "unavailable") || completeSmoke || hasScenarioObservations ||
+            (terminalVersion == RetailTerminalEvidence.CurrentVersion && SmokeEvidence.Text(record, "phase") == "complete"))
         {
             string? runtime = SmokeEvidence.Text(record, "expectedGameSha256");
             string? reference = SmokeEvidence.Text(record, "candidateBuildReferenceSha256");
@@ -68,6 +70,7 @@ internal static class SmokeResultReader
             SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
             var reported = new SmokeVerdict(status!, SmokeEvidence.Text(record, "reason")!);
             SmokeVerdict? newControl = null;
+            bool tickOnly = false;
             if (terminalVersion == RetailTerminalEvidence.CurrentVersion)
             {
                 newControl = record.GetProperty("scenarioVerdict").Deserialize<SmokeVerdict>(StorageBinDelivery.Wire);
@@ -80,6 +83,10 @@ internal static class SmokeResultReader
                     throw new InvalidDataException("The terminal verdict differs from the process and bound log evidence.");
                 if ((scope != "isolated" || save) && !record.TryGetProperty("privateHistoryProtocol", out _))
                     throw new InvalidDataException("Missing private history protocol on the protected attempt.");
+                var tickVerdict = SmokeEvidence.EvaluateTicks(record, record.GetProperty("fixtureIdentityMatched").GetBoolean());
+                tickOnly = scenario == "smoke" || tickVerdict.Status != "passed";
+                if (tickOnly ? hasScenarioObservations || tickVerdict != newControl : !hasScenarioObservations)
+                    throw new InvalidDataException("The recorded scenario verdict differs from its tick or gameplay observations.");
             }
             SmokeVerdict Replay(SmokeVerdict measured)
             {
@@ -104,17 +111,18 @@ internal static class SmokeResultReader
                     record.GetProperty("gameExitCode").GetInt32() != 0 || !record.GetProperty("workingCopyVerified").GetBoolean() || !record.GetProperty("observersDetached").GetBoolean()))
                     throw new InvalidDataException("A batch pass requires its own complete log, unchanged input and clean shutdown.");
             }
-            if (support)
+            if (support && !tickOnly)
             {
                 if (!completeSupport) throw new InvalidDataException("A passing support result needs its private dialog observations.");
                 var files = record.GetProperty("supportFiles").Deserialize<SupportDialogEvidence.FileFacts[]>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing support file inventory.");
-                var observed = SupportDialogEvidence.Evaluate(record.GetProperty("supportReport"), files);
+                int version = record.TryGetProperty("supportEvaluationVersion", out var supportVersion) ? supportVersion.GetInt32() : 1;
+                var observed = SupportDialogEvidence.Evaluate(record.GetProperty("supportReport"), files, record.GetProperty("gameBuild").GetInt32(), version);
                 var terminal = Replay(observed.Combined);
                 if (!JsonElement.DeepEquals(record.GetProperty("supportResults"), JsonSerializer.SerializeToElement(observed, StorageBinDelivery.Wire)) ||
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The private dialog observations disagree with their recorded result.");
             }
-            if (save)
+            if (save && !tickOnly)
             {
                 if (!completeSave) throw new InvalidDataException("The save qualification lacks a reconciled native observation.");
                 var plan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing producer save roles.");
@@ -128,7 +136,7 @@ internal static class SmokeResultReader
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The save/reload verdict disagrees with producer, checkpoint or live native evidence.");
             }
-            if (ui)
+            if (ui && !tickOnly)
             {
                 if (!completeUi || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("The UI result lacks the selected inventory or observations.");
@@ -140,7 +148,7 @@ internal static class SmokeResultReader
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The UI verdict disagrees with its editing, keyboard, delivery or shutdown evidence.");
             }
-            if (construction)
+            if (construction && !tickOnly)
             {
                 if (!completeConstruction || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("The construction result lacks its independent fixture or observations.");
@@ -153,14 +161,14 @@ internal static class SmokeResultReader
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The construction verdict disagrees with its gameplay observations or process reconciliation.");
             }
-            if (scenario == StorageBinFixtureEvidence.Scenario)
+            if (scenario == StorageBinFixtureEvidence.Scenario && !tickOnly)
             {
                 var measured = StorageBinFixtureEvidence.Evaluate(record.GetProperty("storageBinFixture"),
                     record.GetProperty("firstWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
                 if (Replay(measured) != reported)
                     throw new InvalidDataException("The recorded Storage Bin fixture outcome disagrees with the measured prerequisites.");
             }
-            if (trial)
+            if (trial && !tickOnly)
             {
                 var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire)
                     ?? throw new InvalidDataException("Missing independent bin plan.");
@@ -197,7 +205,8 @@ internal static class SmokeResultReader
                 record.GetProperty("processId").GetInt32() <= 0 || record.GetProperty("gameBuild").GetInt32() < 764025 ||
                 !IsHash(runtime) || SmokeEvidence.Text(record, "observedGameSha256") != runtime ||
                 !IsHash(SmokeEvidence.Text(record, "expectedCompanionSha256")) ||
-                !IsHash(SmokeEvidence.Text(record, "expectedProductSha256")) || ((status == "passed" || !completeSmoke) && !SmokeEvidence.AdvancedInSameWorld(record)))
+                !IsHash(SmokeEvidence.Text(record, "expectedProductSha256")) ||
+                (terminalVersion == 1 && (status == "passed" || !completeSmoke) && !SmokeEvidence.AdvancedInSameWorld(record)))
                 throw new InvalidDataException("The recorded pass lacks reconciled runtime identity, simulation progress or log evidence.");
             if (terminalVersion == 1) return RetailTerminalEvidence.WithAssessment(record, closure.Evaluate(reported));
         }

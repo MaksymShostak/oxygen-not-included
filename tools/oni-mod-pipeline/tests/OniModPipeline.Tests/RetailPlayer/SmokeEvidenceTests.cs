@@ -17,7 +17,7 @@ public sealed class SmokeEvidenceTests
         var observation = JsonSerializer.SerializeToElement(new { firstTime = first, lastTime = last,
             firstFrame = 3, lastFrame = 5, firstWorld = world, lastWorld,
             loadedPath = Path.GetFullPath(observedFile + ".sav"), fixtureSha256 = "abc" });
-        var result = SmokeEvidence.EvaluateTicks(observation, copy, "abc");
+        var result = SmokeEvidence.EvaluateTicks(observation, copy, "abc", out _);
         await Assert.That(result.Status).IsEqualTo(expected);
     }
 

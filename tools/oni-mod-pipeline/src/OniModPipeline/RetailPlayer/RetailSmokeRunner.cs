@@ -80,7 +80,7 @@ internal static class RetailSmokeRunner
         var verdict = new SmokeVerdict("inconclusive", "The smoke did not complete.");
         SmokeVerdict? deliveryControls = null, scenarioVerdict = null;
         int? exitCode = null;
-        bool? workingCopyVerified = null, observersDetached = null;
+        bool? workingCopyVerified = null, observersDetached = null, fixtureIdentityMatched = null;
         bool observedLogMarkers = false;
         bool? protectedHistory = null;
         Process? acknowledgedPeer = null;
@@ -127,7 +127,8 @@ internal static class RetailSmokeRunner
                 fixtureSha256 = inputs.Fixture.Sha256 }, token);
             ticks = await pipe.ReceiveAsync(attempt, nonce, "ticks", token);
             await WritePrivateRecordAsync(workspace.PrivateDirectory, "ticks.json", ticks.Value, token);
-            verdict = SmokeEvidence.EvaluateTicks(ticks.Value, workspace.FixtureCopy, inputs.Fixture.Sha256);
+            verdict = SmokeEvidence.EvaluateTicks(ticks.Value, workspace.FixtureCopy, inputs.Fixture.Sha256, out bool matchedFixture);
+            fixtureIdentityMatched = matchedFixture;
 
             if (verdict.Status == "passed" && scenario == StorageBinFixtureEvidence.Scenario)
             {
@@ -239,7 +240,8 @@ internal static class RetailSmokeRunner
             if (supportRow.HasValue)
             {
                 supportFiles = SupportDialogEvidence.Inspect(workspace.PrivateDirectory, attempt, supportRow.Value);
-                var assessment = SupportDialogEvidence.Evaluate(supportRow.Value, supportFiles);
+                var assessment = SupportDialogEvidence.Evaluate(supportRow.Value, supportFiles,
+                    identity!.Value.GetProperty("gameBuild").GetInt32(), SupportDialogEvidence.CurrentEvaluationVersion);
                 supportResults = JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire);
                 verdict = assessment.Combined;
             }
@@ -299,6 +301,7 @@ internal static class RetailSmokeRunner
                 activeMods = Field(identity, "activeMods"), steamCloudEnabled = Field(identity, "steamCloudEnabled"),
                 observedDisplayMode = Field(identity, "displayMode"), observedBatch = Field(identity, "batch"), graphicsDevice = Field(identity, "graphicsDevice"),
                 batchSwitch = Field(identity, "batchSwitch"), noGraphicsSwitch = Field(identity, "noGraphicsSwitch"),
+                fixtureIdentityMatched, firstFrame = FrameNumber(ticks, "firstFrame"), lastFrame = FrameNumber(ticks, "lastFrame"),
                 firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
                 terminalAcknowledged = acknowledgedPeer != null, operatorRecoveryRequired = requiresRecovery,
@@ -308,6 +311,7 @@ internal static class RetailSmokeRunner
                 constructionEvaluationVersion = build.HasValue ? ConstructionDelivery.CurrentEvaluationVersion : (int?)null,
                 sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
                 sessionLog = logReview, supportReport = supportRow, supportFiles, supportResults,
+                supportEvaluationVersion = scenario == SupportDialogEvidence.Scenario ? SupportDialogEvidence.CurrentEvaluationVersion : (int?)null,
                 savePlan, saveReload = saveRow, checkpoint = disk, saveResults, privateHistoryThroughQuit = protectedHistory,
                 privateHistoryProtocol = Field(identity, "privateHistoryProtocol"),
                 saveEvaluationVersion = saved != null ? SaveReloadEvidence.CurrentEvaluationVersion : (int?)null,
@@ -326,6 +330,9 @@ internal static class RetailSmokeRunner
 
     private static JsonElement? Field(JsonElement? record, string key) =>
         record is { } node && node.TryGetProperty(key, out var field) ? field : null;
+
+    private static int? FrameNumber(JsonElement? ticks, string key) =>
+        Field(ticks, key) is { ValueKind: JsonValueKind.Number } frame && frame.TryGetInt32(out int value) ? value : null;
 
     // The authenticated pipe has already checked the attempt and nonce. Keep the actual peer handle only after native teardown.
     internal static Process ConfirmTeardown(Process peer, JsonElement terminal, string expectedPath, int expectedWorld)

@@ -13,9 +13,15 @@ internal static class SmokeEvidence
         version.TryGetInt32(out int value) && value == 1 &&
         Text(frame, "attemptId") == attempt && Text(frame, "nonce") == nonce && Text(frame, "kind") == kind;
 
-    internal static SmokeVerdict EvaluateTicks(JsonElement frame, string fixture, string sha256)
+    internal static SmokeVerdict EvaluateTicks(JsonElement frame, string fixture, string sha256, out bool fixtureIdentityMatched)
     {
-        if (!SamePath(Text(frame, "loadedPath"), fixture) || Text(frame, "fixtureSha256") != sha256)
+        fixtureIdentityMatched = SamePath(Text(frame, "loadedPath"), fixture) && Text(frame, "fixtureSha256") == sha256;
+        return EvaluateTicks(frame, fixtureIdentityMatched);
+    }
+
+    internal static SmokeVerdict EvaluateTicks(JsonElement frame, bool fixtureIdentityMatched)
+    {
+        if (!fixtureIdentityMatched)
             return new("failed", "The loaded colony did not match the verified working copy.");
         int firstFrame = frame.GetProperty("firstFrame").GetInt32();
         if (!AdvancedInSameWorld(frame) ||
