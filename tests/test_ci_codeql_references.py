@@ -291,13 +291,16 @@ class BuildBackedWorkflowTests(unittest.TestCase):
 class RetailPlayerProbeTests(unittest.TestCase):
     def test_wrapper_builds_locked_projects_and_passes_the_six_probe_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
-            managed = Path(temp)
-            output = managed / "output"
+            managed = Path(temp) / "managed"
+            managed.mkdir()
+            # Use a noncanonical output path on every runner.
+            output = managed / ".." / "output"
             with patch.object(retail_player_probes, "verify_installed") as verify, patch.object(
                 retail_player_probes.subprocess, "run",
             ) as process:
                 retail_player_probes.run(managed, output)
 
+            resolved_output = output.resolve(strict=True)
             commands = [call.args[0] for call in process.call_args_list]
             dotnet_commands, probe_commands = commands[:4], commands[4:]
             self.assertEqual([command[1] for command in dotnet_commands], ["restore", "build"] * 2)
@@ -307,10 +310,10 @@ class RetailPlayerProbeTests(unittest.TestCase):
                              ["sampling", "pipe", "session", "notice", "save_history", "support"])
             self.assertTrue(all(command[:4] == ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
                                 for command in probe_commands))
-            self.assertEqual(probe_commands[1][-2:], ["-EvidenceDirectory", str(output / "pipe")])
-            self.assertEqual(probe_commands[2][-2:], ["-EvidenceDirectory", str(output / "session")])
+            self.assertEqual(probe_commands[1][-2:], ["-EvidenceDirectory", str(resolved_output / "pipe")])
+            self.assertEqual(probe_commands[2][-2:], ["-EvidenceDirectory", str(resolved_output / "session")])
             self.assertEqual(probe_commands[-1][-2:],
-                             ["-ProductAssembly", str(output / "merged" / "DeliveryTemperatureLimit.dll")])
+                             ["-ProductAssembly", str(resolved_output / "merged" / "DeliveryTemperatureLimit.dll")])
             self.assertTrue(all(call.kwargs["check"] for call in process.call_args_list))
             for call in process.call_args_list[:4]:
                 self.assertEqual(call.kwargs["env"]["DOTNET_GENERATE_ASPNET_CERTIFICATE"], "false")
