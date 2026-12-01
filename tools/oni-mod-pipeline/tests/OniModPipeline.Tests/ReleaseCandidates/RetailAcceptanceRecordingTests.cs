@@ -1,9 +1,13 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
+using MaksymShostak.OniModPipeline.Cli;
+using MaksymShostak.OniModPipeline.Diagnostics;
 using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
+using MaksymShostak.OniModPipeline.Tests.Cli;
 using MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
 namespace MaksymShostak.OniModPipeline.Tests.ReleaseCandidates;
@@ -39,25 +43,46 @@ public sealed class RetailAcceptanceRecordingTests
         var recorder = AcceptanceRecorder.CreateDefault(console);
         await candidate.InstallAsync();
         await Assert.That((await candidate.VerifyAsync()).Value!.State).IsEqualTo(ReleaseCandidateState.AwaitingAcceptance);
+        var invalidSelection = await candidate.Verifier.VerifyAsync(candidate.Root, external.GetPath("absent"), CancellationToken.None);
+        await Assert.That(invalidSelection.Value!.BlockingConditions.Single().Id).IsEqualTo("retail-evidence-invalid");
+        await Assert.That(invalidSelection.Value.IrreversibleInvalidation).IsNull();
+        var preHuman = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(),
+            ["verify-release", "--candidate", candidate.Root, "--retail-evidence", bundle, "--format", "json"]);
+        await Assert.That(preHuman.ExitCode).IsEqualTo((int)PipelineExitCode.ReleaseNotReady);
+        using var rendered = JsonDocument.Parse(preHuman.StandardOutput);
+        var report = rendered.RootElement.GetProperty("value");
+        await Assert.That(report.GetProperty("state").GetString()).IsEqualTo("awaiting-acceptance");
+        var pending = report.GetProperty("blockingConditions").EnumerateArray().Single();
+        await Assert.That(pending.GetProperty("id").GetString()).IsEqualTo("human-acceptance-pending");
+        await Assert.That(pending.GetProperty("summary").GetString()).Contains("7/7");
+        await Assert.That(pending.GetProperty("summary").GetString()).Contains(AcceptanceEvidencePolicy.UploaderCheckId);
+        await Assert.That(Directory.Exists(candidate.Layout.RecordedAcceptanceDirectory)).IsFalse();
         await Assert.That((await recorder.RecordAsync(candidate.Root, "Tester", CancellationToken.None)).IsSuccess).IsFalse();
         await Assert.That(console.InteractionCount).IsEqualTo(0);
-        await Assert.That(File.Exists(candidate.Layout.AcceptanceTestResultsPath)).IsFalse();
+        await Assert.That(File.Exists(candidate.Layout.RecordedAcceptanceResultsPath)).IsFalse();
 
         console.Outcomes.Enqueue(AcceptanceOutcome.Passed);
         console.RequiredValues.Enqueue(Observation);
         var recorded = await recorder.RecordAsync(candidate.Root, "Tester", bundle, CancellationToken.None);
         await Assert.That(recorded.IsSuccess).IsTrue().Because(CandidateFixture.Render(recorded.Diagnostics));
+        await Assert.That(recorded.Value!.ResultsPath).IsEqualTo(candidate.Layout.RecordedAcceptanceResultsPath);
+        await Assert.That(File.Exists(candidate.Layout.AcceptanceTestResultsPath)).IsFalse();
         await Assert.That(console.InteractionCount).IsEqualTo(2);
-        var original = await File.ReadAllBytesAsync(candidate.Layout.AcceptanceTestResultsPath);
-        var receipt = await candidate.ReadJsonAsync<AcceptanceTestResults>(candidate.Layout.AcceptanceTestResultsPath);
+        var original = await File.ReadAllBytesAsync(candidate.Layout.RecordedAcceptanceResultsPath);
+        string originalHash = Convert.ToHexStringLower(SHA256.HashData(original));
+        await Assert.That(await File.ReadAllTextAsync(candidate.Layout.RecordedAcceptanceSealPath)).IsEqualTo(originalHash + "\n");
+        var receipt = await candidate.ReadJsonAsync<AcceptanceTestResults>(candidate.Layout.RecordedAcceptanceResultsPath);
         var proof = receipt.RetailEvidence!;
         await Assert.That(proof.Candidate.RunId).IsEqualTo(candidate.Layout.RunId);
         await Assert.That(receipt.Checks.Count(check => check.EvidenceSource == AcceptanceEvidenceSource.RetailPlayer)).IsEqualTo(7);
         await Assert.That(receipt.Checks.Single(check => check.EvidenceSource == AcceptanceEvidenceSource.Human).Note).IsEqualTo(Observation);
-        await Assert.That(await File.ReadAllTextAsync(candidate.Layout.AcceptanceTestResultsPath)).DoesNotContain(bundle);
+        await Assert.That(await File.ReadAllTextAsync(candidate.Layout.RecordedAcceptanceResultsPath)).DoesNotContain(bundle);
         await Assert.That((await candidate.VerifyAsync()).Value!.BlockingConditions.Single().Id).IsEqualTo("retail-evidence-required");
         var verified = await candidate.Verifier.VerifyAsync(candidate.Root, bundle, CancellationToken.None);
         await Assert.That(verified.IsSuccess).IsTrue().Because(CandidateFixture.Render(verified.Diagnostics));
+        var index = verified.Value!.EvidenceIndex.Where(entry => entry.Path.StartsWith("release-evidence/recorded-acceptance/", StringComparison.Ordinal)).ToArray();
+        await Assert.That(index.Length).IsEqualTo(2);
+        await Assert.That(index.Single(entry => entry.Path.EndsWith(".json", StringComparison.Ordinal)).Sha256).IsEqualTo(originalHash);
         var summary = await File.ReadAllTextAsync(candidate.Layout.ReleaseSummaryPath);
         await Assert.That(summary).Contains("Retail player");
         await Assert.That(summary).Contains("Human");
@@ -71,7 +96,7 @@ public sealed class RetailAcceptanceRecordingTests
         await Assert.That(stale.Value.IrreversibleInvalidation).IsNull();
         await File.WriteAllBytesAsync(resultPath, sourceBytes);
         await Assert.That((await candidate.Verifier.VerifyAsync(candidate.Root, bundle, CancellationToken.None)).IsSuccess).IsTrue();
-        await Assert.That(await File.ReadAllBytesAsync(candidate.Layout.AcceptanceTestResultsPath)).IsEquivalentTo(original);
+        await Assert.That(await File.ReadAllBytesAsync(candidate.Layout.RecordedAcceptanceResultsPath)).IsEquivalentTo(original);
     }
 
     [Test]
@@ -113,7 +138,7 @@ public sealed class RetailAcceptanceRecordingTests
         {
             await Assert.That(async () => await recorder.RecordAsync(candidate.Root, "Tester", selection, cancel.Token))
                 .Throws<OperationCanceledException>();
-            await Assert.That(File.Exists(candidate.Layout.AcceptanceTestResultsPath)).IsFalse();
+            await Assert.That(File.Exists(candidate.Layout.RecordedAcceptanceResultsPath)).IsFalse();
             return;
         }
         var result = await recorder.RecordAsync(candidate.Root, "Tester", selection, cancel.Token);
@@ -127,12 +152,12 @@ public sealed class RetailAcceptanceRecordingTests
         if (example is "blank-uploader" or "wrong-run" or "changed-during-uploader")
         {
             await Assert.That(result.IsSuccess).IsFalse();
-            await Assert.That(File.Exists(candidate.Layout.AcceptanceTestResultsPath)).IsFalse();
+            await Assert.That(File.Exists(candidate.Layout.RecordedAcceptanceResultsPath)).IsFalse();
             if (example == "wrong-run") await Assert.That(console.InteractionCount).IsEqualTo(0);
             return;
         }
         await Assert.That(result.IsSuccess).IsTrue().Because(CandidateFixture.Render(result.Diagnostics));
-        var receipt = await candidate.ReadJsonAsync<AcceptanceTestResults>(candidate.Layout.AcceptanceTestResultsPath);
+        var receipt = await candidate.ReadJsonAsync<AcceptanceTestResults>(candidate.Layout.RecordedAcceptanceResultsPath);
         if (example == "changed-embedded-proof")
         {
             var proof = receipt.RetailEvidence!;
@@ -145,11 +170,127 @@ public sealed class RetailAcceptanceRecordingTests
             check.Id == AcceptanceEvidencePolicy.UploaderCheckId ? check with { Note = "" } : check).ToArray() };
         else receipt = receipt with { Checks = receipt.Checks.Select((check, i) => i == 0
             ? check with { EvidenceSource = AcceptanceEvidenceSource.Human } : check).ToArray() };
-        await candidate.WriteJsonAsync(candidate.Layout.AcceptanceTestResultsPath, receipt);
+        await candidate.WriteJsonAsync(candidate.Layout.RecordedAcceptanceResultsPath, receipt);
+        // Exercise the independent semantic and private-evidence gates even for a deliberately reconstructed pair.
+        await File.WriteAllTextAsync(candidate.Layout.RecordedAcceptanceSealPath,
+            Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(candidate.Layout.RecordedAcceptanceResultsPath))) + "\n");
         var tampered = await candidate.Verifier.VerifyAsync(candidate.Root, selection, cancel.Token);
         await Assert.That(tampered.Value!.State).IsEqualTo(ReleaseCandidateState.VerificationFailed);
         if (example == "changed-embedded-proof")
             await Assert.That(tampered.Value.BlockingConditions.Single().Id).IsEqualTo("retail-evidence-mismatch");
         else await Assert.That(tampered.Value.IrreversibleInvalidation).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("human-outcome")]
+    [Arguments("human-note")]
+    [Arguments("unsealed-flat")]
+    [Arguments("missing-seal")]
+    [Arguments("extra-file")]
+    public async Task MixedReceipt_RejectsChangesBeforeFirstVerification(string change)
+    {
+        await using var candidate = await CandidateFixture.CreateMixedAsync();
+        using var external = new TemporaryDirectory();
+        string bundle = await RetailAcceptanceEvidenceTests.CaptureSyntheticBundleAsync(candidate, external.Path);
+        await candidate.InstallAsync();
+        var console = new FakeAcceptanceConsole(true);
+        console.Outcomes.Enqueue(change == "human-outcome" ? AcceptanceOutcome.Failed : AcceptanceOutcome.Passed);
+        if (change == "human-outcome") console.Notes.Enqueue("The pasted lines joined. Cancelled.");
+        else console.RequiredValues.Enqueue(Observation);
+        var recorder = AcceptanceRecorder.CreateDefault(console);
+        var recorded = await recorder.RecordAsync(candidate.Root, "Tester", bundle, CancellationToken.None);
+        await Assert.That(recorded.Value).IsNotNull();
+        switch (change)
+        {
+            case "unsealed-flat":
+                File.Copy(candidate.Layout.RecordedAcceptanceResultsPath, candidate.Layout.AcceptanceTestResultsPath);
+                Directory.Move(candidate.Layout.RecordedAcceptanceDirectory, external.GetPath("preserved-receipt"));
+                break;
+            case "missing-seal":
+                File.Delete(candidate.Layout.RecordedAcceptanceSealPath);
+                break;
+            case "extra-file":
+                await File.WriteAllTextAsync(Path.Combine(candidate.Layout.RecordedAcceptanceDirectory, "extra.txt"), "extra");
+                break;
+            default:
+                var receipt = await candidate.ReadJsonAsync<AcceptanceTestResults>(candidate.Layout.RecordedAcceptanceResultsPath);
+                var edited = receipt with { Checks = receipt.Checks.Select(check => check.EvidenceSource == AcceptanceEvidenceSource.Human
+                    ? check with { Outcome = AcceptanceOutcome.Passed, Note = "Changed observation after recording." } : check).ToArray() };
+                await candidate.WriteJsonAsync(candidate.Layout.RecordedAcceptanceResultsPath, edited);
+                break;
+        }
+
+        var result = await candidate.Verifier.VerifyAsync(candidate.Root, bundle, CancellationToken.None);
+        await Assert.That(result.Value!.State).IsEqualTo(ReleaseCandidateState.VerificationFailed);
+        await Assert.That(result.Value.IrreversibleInvalidation).IsNotNull();
+        if (change is "human-outcome" or "human-note")
+            await Assert.That(result.Value.IrreversibleInvalidation).Contains("sealed by the recorder");
+        await Assert.That((await recorder.RecordAsync(candidate.Root, "Other tester", bundle, CancellationToken.None)).IsSuccess).IsFalse();
+    }
+
+    [Test]
+    public async Task MixedReceipt_ConcurrentRecordersPublishOneCompleteHumanDisposition()
+    {
+        await using var candidate = await CandidateFixture.CreateMixedAsync();
+        using var external = new TemporaryDirectory();
+        string bundle = await RetailAcceptanceEvidenceTests.CaptureSyntheticBundleAsync(candidate, external.Path);
+        await candidate.InstallAsync();
+        using var both = new Barrier(2);
+        Task<OperationResult<AcceptanceRecordingResult>> Start(string name) => Task.Run(async () =>
+        {
+            var console = new FakeAcceptanceConsole(true);
+            console.Outcomes.Enqueue(AcceptanceOutcome.Passed);
+            console.RequiredValues.Enqueue(Observation + " " + name);
+            console.BeforeFirstOutcome = () =>
+            {
+                if (!both.SignalAndWait(TimeSpan.FromSeconds(15))) throw new TimeoutException("Both recorders must reach the human check.");
+            };
+            return await AcceptanceRecorder.CreateDefault(console).RecordAsync(candidate.Root, name, bundle, CancellationToken.None);
+        });
+        var completed = await Task.WhenAll(Start("First"), Start("Second"));
+        await Assert.That(completed.Count(result => result.IsSuccess)).IsEqualTo(1);
+        var receipt = await candidate.ReadJsonAsync<AcceptanceTestResults>(candidate.Layout.RecordedAcceptanceResultsPath);
+        await Assert.That(receipt.Checks.Single(c => c.EvidenceSource == AcceptanceEvidenceSource.Human).Note).IsEqualTo(Observation + " " + receipt.Tester);
+        await Assert.That((await candidate.Verifier.VerifyAsync(candidate.Root, bundle, CancellationToken.None)).IsSuccess).IsTrue();
+        await Assert.That(Directory.EnumerateDirectories(candidate.Layout.VersionDirectory, ".recorded-acceptance-*.tmp").Any()).IsFalse();
+    }
+
+    [Test]
+    public async Task MixedReceipt_RetriesAfterPublicationFailureAndChecksTheLockedSnapshot()
+    {
+        await using var candidate = await CandidateFixture.CreateMixedAsync();
+        using var external = new TemporaryDirectory();
+        string bundle = await RetailAcceptanceEvidenceTests.CaptureSyntheticBundleAsync(candidate, external.Path);
+        await candidate.InstallAsync();
+        // A pre-existing destination prevents the final atomic move; the staged pair cannot leak into this candidate.
+        await File.WriteAllTextAsync(candidate.Layout.RecordedAcceptanceDirectory, "occupied");
+        await Assert.That(async () => await RecordedAcceptance.PublishAsync(candidate.Layout, [1, 2, 3], CancellationToken.None)).Throws<IOException>();
+        await Assert.That(await File.ReadAllTextAsync(candidate.Layout.RecordedAcceptanceDirectory)).IsEqualTo("occupied");
+        await Assert.That(Directory.EnumerateDirectories(candidate.Layout.VersionDirectory, ".recorded-acceptance-*.tmp").Any()).IsFalse();
+        File.Delete(candidate.Layout.RecordedAcceptanceDirectory);
+
+        string abandoned = Directory.CreateDirectory(Path.Combine(candidate.Layout.VersionDirectory, $".recorded-acceptance-{Guid.NewGuid():N}.tmp")).FullName;
+        string uncommitted = Path.Combine(abandoned, "acceptance-test-results.json");
+        await File.WriteAllTextAsync(uncommitted, "partial staging from an interrupted run");
+        await Assert.That((await candidate.VerifyAsync()).Value!.State).IsEqualTo(ReleaseCandidateState.AwaitingAcceptance);
+        var console = new FakeAcceptanceConsole(true);
+        console.Outcomes.Enqueue(AcceptanceOutcome.Passed);
+        console.RequiredValues.Enqueue(Observation);
+        await Assert.That((await AcceptanceRecorder.CreateDefault(console).RecordAsync(candidate.Root, "Tester", bundle, CancellationToken.None)).IsSuccess).IsTrue();
+        await Assert.That(await File.ReadAllTextAsync(uncommitted)).IsEqualTo("partial staging from an interrupted run");
+        using (File.Open(candidate.Layout.RecordedAcceptanceSealPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var busy = await candidate.Verifier.VerifyAsync(candidate.Root, bundle, CancellationToken.None);
+            await Assert.That(busy.Value!.State).IsEqualTo(ReleaseCandidateState.VerificationFailed);
+            await Assert.That(busy.Value.IrreversibleInvalidation).IsNull();
+        }
+        using (var snapshot = await RecordedAcceptance.OpenIfPresentAsync(candidate.Layout, 16 * 1024 * 1024,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }, CancellationToken.None))
+        {
+            await Assert.That(snapshot!.Results.Tester).IsEqualTo("Tester");
+            foreach (string path in new[] { candidate.Layout.RecordedAcceptanceResultsPath, candidate.Layout.RecordedAcceptanceSealPath })
+                await Assert.That(() => { using var other = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }).Throws<IOException>();
+        }
+        await Assert.That((await candidate.Verifier.VerifyAsync(candidate.Root, bundle, CancellationToken.None)).IsSuccess).IsTrue();
     }
 }

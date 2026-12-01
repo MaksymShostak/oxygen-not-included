@@ -274,7 +274,9 @@ The recorder verifies before and after prompting that:
 - the installed directory contains exactly the declared runtime inventory plus the ownership marker; and
 - every installed runtime file matches the candidate by length and SHA-256.
 
-The command writes `release-evidence/acceptance-test-results.json` with create-new semantics.
+For a mixed plan the recorder atomically publishes `release-evidence/recorded-acceptance/` with the exact `acceptance-test-results.json` and its SHA-256 seal.
+The verifier checks the seal and reads those same bytes when evaluating and indexing the human outcome.
+Human-only candidates retain the original `release-evidence/acceptance-test-results.json` path.
 It never overwrites an existing result.
 
 <details>
@@ -283,7 +285,7 @@ It never overwrites an existing result.
 
 - Preparation creates immutable content and foundational evidence, plus initial derived readiness documents.
 - Candidate installation creates `installation-receipt.json` exactly once.
-- Acceptance recording creates `acceptance-test-results.json` exactly once.
+- Acceptance recording publishes the declared result exactly once, including its recorder seal for mixed plans.
 - Verification may atomically regenerate only `release-summary.md`, `uploader-checklist.md`, and `release-readiness-report.json` from revalidated inputs.
 - No lifecycle command edits `workshop-content`, `workshop-listing`, build provenance, the content manifest, automated TRX results, or the acceptance plan.
 

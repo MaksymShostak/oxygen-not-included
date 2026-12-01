@@ -71,6 +71,9 @@ internal sealed record CandidateLayout
         AcceptanceTestResultsPath = Path.Combine(
             ReleaseEvidenceDirectory,
             "acceptance-test-results.json");
+        RecordedAcceptanceDirectory = Path.Combine(ReleaseEvidenceDirectory, "recorded-acceptance");
+        RecordedAcceptanceResultsPath = Path.Combine(RecordedAcceptanceDirectory, "acceptance-test-results.json");
+        RecordedAcceptanceSealPath = Path.Combine(RecordedAcceptanceDirectory, "acceptance-test-results.sha256");
     }
 
     public string ArtifactsDirectory { get; }
@@ -116,6 +119,9 @@ internal sealed record CandidateLayout
     public string InstallationReceiptPath { get; }
 
     public string AcceptanceTestResultsPath { get; }
+    internal string RecordedAcceptanceDirectory { get; }
+    internal string RecordedAcceptanceResultsPath { get; }
+    internal string RecordedAcceptanceSealPath { get; }
 
     internal static bool IsCanonicalRunId(string? value) => !string.IsNullOrWhiteSpace(value) && RunIdPattern.IsMatch(value);
 

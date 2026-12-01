@@ -98,11 +98,11 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             return EvidenceFailure(candidateDirectory, exception.Message);
         }
 
-        if (EntryExists(layout.AcceptanceTestResultsPath))
+        if (ExistingAcceptance(layout) is { } existing)
         {
             return Failure(
                 DiagnosticCatalog.AcceptanceResultsAlreadyExist(
-                    layout.AcceptanceTestResultsPath),
+                    existing),
                 PipelineExitCode.ReleaseNotReady);
         }
 
@@ -222,15 +222,16 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             }
         }
 
-        if (EntryExists(layout.AcceptanceTestResultsPath))
+        if (ExistingAcceptance(layout) is { } concurrent)
         {
             return Failure(
                 DiagnosticCatalog.AcceptanceResultsAlreadyExist(
-                    layout.AcceptanceTestResultsPath),
+                    concurrent),
                 PipelineExitCode.ReleaseNotReady);
         }
 
         var recordedAtUtc = timeProvider.GetUtcNow().ToUniversalTime();
+        string resultsPath = retailProof == null ? layout.AcceptanceTestResultsPath : layout.RecordedAcceptanceResultsPath;
         var results = new AcceptanceTestResults(
             1,
             testerName,
@@ -253,22 +254,22 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
         {
             throw;
         }
-        catch (IOException) when (EntryExists(layout.AcceptanceTestResultsPath))
+        catch (IOException) when (ExistingAcceptance(layout) != null)
         {
             return Failure(
                 DiagnosticCatalog.AcceptanceResultsAlreadyExist(
-                    layout.AcceptanceTestResultsPath),
+                    resultsPath),
                 PipelineExitCode.ReleaseNotReady);
         }
         catch (Exception exception) when (IsExpectedEvidenceException(exception))
         {
-            return EvidenceFailure(layout.AcceptanceTestResultsPath, exception.Message);
+            return EvidenceFailure(resultsPath, exception.Message);
         }
 
         var allChecksPassed = checkResults.All(
             check => check.Outcome == AcceptanceOutcome.Passed);
         var recording = new AcceptanceRecordingResult(
-            layout.AcceptanceTestResultsPath,
+            resultsPath,
             initial.Plan.StaticId,
             initial.Plan.Version,
             initial.Manifest.ContentDigest,
@@ -276,7 +277,7 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             allChecksPassed);
         console.WriteLine(string.Empty);
         console.WriteLine(
-            $"Acceptance results recorded: {layout.AcceptanceTestResultsPath}");
+            $"Acceptance results recorded: {resultsPath}");
         console.WriteLine(
             $"All acceptance checks passed: {allChecksPassed.ToString().ToLowerInvariant()}");
         if (allChecksPassed)
@@ -578,6 +579,11 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             .TrimEnd('\n') + "\n";
         var bytes = Utf8WithoutBom.GetBytes(serialized);
         if (bytes.Length > MaximumEvidenceBytes) throw new InvalidDataException("Acceptance results exceed the evidence size limit.");
+        if (results.RetailEvidence != null)
+        {
+            await RecordedAcceptance.PublishAsync(layout, bytes, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         // Stage beside the candidate so a concurrent verifier only ever sees a complete, declared receipt.
         var temporary = Path.Combine(layout.VersionDirectory, $".acceptance-{Guid.NewGuid():N}.tmp");
         bool created = false;
@@ -728,6 +734,10 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
 
     private static bool EntryExists(string path) =>
         File.Exists(path) || Directory.Exists(path);
+
+    private static string? ExistingAcceptance(CandidateLayout layout) =>
+        EntryExists(layout.RecordedAcceptanceDirectory) ? layout.RecordedAcceptanceDirectory :
+        EntryExists(layout.AcceptanceTestResultsPath) ? layout.AcceptanceTestResultsPath : null;
 
     private static bool ManifestsEqual(
         ReleaseContentManifest expected,

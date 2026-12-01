@@ -124,12 +124,28 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
                 PipelineExitCode.ReleaseNotReady);
         }
 
+        RecordedAcceptance? captured;
+        try
+        {
+            captured = await RecordedAcceptance.OpenIfPresentAsync(layout, MaximumEvidenceBytes, ReadJsonOptions, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsExpectedEvidenceException(exception))
+        {
+            // A locked receipt is retryable. Invalid bytes, a broken pair or an unsupported shape are integrity failures.
+            bool retryable = exception is UnauthorizedAccessException || exception is IOException &&
+                exception is not (InvalidDataException or FileNotFoundException or DirectoryNotFoundException or EndOfStreamException);
+            return await PersistVerificationFailureAsync(layout, prior,
+                DiagnosticCatalog.AcceptanceDigestMismatch(layout.RecordedAcceptanceDirectory, exception.Message),
+                !retryable, cancellationToken).ConfigureAwait(false);
+        }
+        using var recorded = captured;
         VerifiedCandidate verified;
         try
         {
             verified = await InspectCandidateAsync(
                 layout,
                 prior,
+                recorded,
                 retailEvidencePath,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -269,6 +285,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
     private async Task<VerifiedCandidate> InspectCandidateAsync(
         CandidateLayout layout,
         ReleaseReadinessReport prior,
+        RecordedAcceptance? recorded,
         string? retailEvidencePath,
         CancellationToken cancellationToken)
     {
@@ -368,7 +385,10 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         InstallationReceipt? receipt = null;
         AcceptanceTestResults? acceptanceResults = null;
         var receiptExists = File.Exists(layout.InstallationReceiptPath);
-        var resultsExist = File.Exists(layout.AcceptanceTestResultsPath);
+        bool flatResults = File.Exists(layout.AcceptanceTestResultsPath);
+        if (plan.UsesRetailEvidence && flatResults || !plan.UsesRetailEvidence && recorded != null)
+            throw AcceptanceMismatch(layout.ReleaseEvidenceDirectory, "The recorded acceptance layout differs from the immutable plan's evidence sources.");
+        var resultsExist = flatResults || recorded != null;
         if (Directory.Exists(layout.InstallationReceiptPath) ||
             Directory.Exists(layout.AcceptanceTestResultsPath))
         {
@@ -380,7 +400,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         if (resultsExist && !receiptExists)
         {
             throw AcceptanceMismatch(
-                layout.AcceptanceTestResultsPath,
+                recorded == null ? layout.AcceptanceTestResultsPath : layout.RecordedAcceptanceResultsPath,
                 "Acceptance results exist without the installation receipt required to bind live bytes.");
         }
 
@@ -400,22 +420,19 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             retailBlocker = new("retail-evidence-unexpected", "This immutable plan declares only human checks.");
         if (resultsExist)
         {
-            acceptanceResults = ReadJsonFile<AcceptanceTestResults>(
-                layout.AcceptanceTestResultsPath);
-            retailBlocker = await ValidateAcceptanceResultsAsync(
-                layout,
-                manifest,
-                plan,
-                provenance,
-                acceptanceResults,
-                retailEvidencePath,
-                cancellationToken).ConfigureAwait(false) ?? retailBlocker;
+            acceptanceResults = recorded?.Results ?? ReadJsonFile<AcceptanceTestResults>(layout.AcceptanceTestResultsPath);
+            ValidateAcceptanceResults(layout, manifest, plan, provenance, acceptanceResults);
         }
 
         await ValidatePriorEvidenceIndexAsync(
             layout,
             prior,
+            recorded,
             cancellationToken).ConfigureAwait(false);
+        bool replayRetail = plan.UsesRetailEvidence && (retailEvidencePath != null || resultsExist);
+        if (replayRetail)
+            retailBlocker = await ReplayRetailEvidenceAsync(layout, manifest, plan, provenance, acceptanceResults?.RetailEvidence,
+                retailEvidencePath, cancellationToken).ConfigureAwait(false);
         var listingFiles = actualManifest.Entries
             .Where(entry => entry.ContentArea == ContentArea.WorkshopListing)
             .Select(entry => new FileDigest(
@@ -442,7 +459,9 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             plan,
             receipt,
             acceptanceResults,
+            recorded,
             retailBlocker,
+            replayRetail && retailBlocker == null && !resultsExist,
             listing,
             automatedTests);
     }
@@ -450,6 +469,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
     private async Task ValidatePriorEvidenceIndexAsync(
         CandidateLayout layout,
         ReleaseReadinessReport prior,
+        RecordedAcceptance? recorded,
         CancellationToken cancellationToken)
     {
         var entries = prior.EvidenceIndex.ToArray();
@@ -480,8 +500,21 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             CandidateRelativePath(layout, layout.InstallationReceiptPath),
             CandidateRelativePath(layout, layout.AcceptanceTestResultsPath)
         };
+        string mixedResult = CandidateRelativePath(layout, layout.RecordedAcceptanceResultsPath);
+        string mixedSeal = CandidateRelativePath(layout, layout.RecordedAcceptanceSealPath);
+        if (entries.Any(entry => entry.Path == mixedResult || entry.Path == mixedSeal))
+        {
+            if (recorded == null || !entries.Any(entry => entry.Path == mixedResult) || !entries.Any(entry => entry.Path == mixedSeal))
+                throw AcceptanceMismatch(layout.RecordedAcceptanceDirectory, "The indexed mixed receipt and its seal must remain together.");
+        }
         foreach (var entry in entries)
         {
+            var sealedEntry = recorded?.Index.SingleOrDefault(member => member.Path == entry.Path);
+            if (sealedEntry != null)
+            {
+                if (sealedEntry != entry) throw AcceptanceMismatch(entry.Path, "The sealed snapshot differs from its previously indexed bytes.");
+                continue;
+            }
             if (!allowed.Contains(entry.Path))
             {
                 throw ReleaseEvidenceMismatch(
@@ -654,15 +687,14 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         }
     }
 
-    private async Task<ReleaseBlockingCondition?> ValidateAcceptanceResultsAsync(
+    private static void ValidateAcceptanceResults(
         CandidateLayout layout,
         ReleaseContentManifest manifest,
         AcceptanceTestPlan plan,
         BuildProvenance provenance,
-        AcceptanceTestResults results,
-        string? retailEvidencePath,
-        CancellationToken cancellationToken)
+        AcceptanceTestResults results)
     {
+        string resultsPath = plan.UsesRetailEvidence ? layout.RecordedAcceptanceResultsPath : layout.AcceptanceTestResultsPath;
         if (results.SchemaVersion != 1 ||
             results.RecordedAtUtc.Offset != TimeSpan.Zero ||
             string.IsNullOrWhiteSpace(results.Tester) ||
@@ -679,12 +711,12 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             results.Checks.Count != plan.Checks.Count)
         {
             throw AcceptanceMismatch(
-                layout.AcceptanceTestResultsPath,
+                resultsPath,
                 "Results schema, tester, UTC time, digest, plan hash, or check count is invalid.");
         }
 
         if (plan.UsesRetailEvidence != (results.RetailEvidence != null))
-            throw AcceptanceMismatch(layout.AcceptanceTestResultsPath, "The retail proof must match the immutable acceptance plan's evidence sources.");
+            throw AcceptanceMismatch(resultsPath, "The retail proof must match the immutable acceptance plan's evidence sources.");
         for (var index = 0; index < plan.Checks.Count; index++)
         {
             var expected = plan.Checks[index];
@@ -702,21 +734,26 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
                 !string.Equals(actual.Note, actual.Note.Trim(), StringComparison.Ordinal))
             {
                 throw AcceptanceMismatch(
-                    layout.AcceptanceTestResultsPath,
+                    resultsPath,
                     $"Recorded check at index {index.ToString(CultureInfo.InvariantCulture)} does not exactly copy the immutable plan.");
             }
         }
-        if (results.RetailEvidence is not { } proof) return null;
+    }
+
+    private async Task<ReleaseBlockingCondition?> ReplayRetailEvidenceAsync(
+        CandidateLayout layout, ReleaseContentManifest manifest, AcceptanceTestPlan plan, BuildProvenance provenance,
+        RetailAcceptanceProof? recordedProof, string? retailEvidencePath, CancellationToken cancellationToken)
+    {
         var provenanceDigest = await contentHasher.HashFileAsync(layout.BuildProvenancePath, cancellationToken).ConfigureAwait(false);
         RetailAcceptanceCandidate identity;
         try
         {
             identity = RetailAcceptanceCandidate.From(layout, manifest, provenance, provenanceDigest.Sha256);
-            plan.ValidateRetailProof(proof, identity);
+            if (recordedProof != null) plan.ValidateRetailProof(recordedProof, identity);
         }
         catch (Exception exception) when (IsExpectedEvidenceException(exception))
         {
-            throw AcceptanceMismatch(layout.AcceptanceTestResultsPath, exception.Message);
+            throw AcceptanceMismatch(recordedProof == null ? layout.AcceptanceTestPlanPath : layout.RecordedAcceptanceResultsPath, exception.Message);
         }
         if (retailEvidencePath == null)
             return new("retail-evidence-required", "Supply the original private bundle with --retail-evidence to verify its recorded observations.");
@@ -725,7 +762,8 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             var selection = RetailAcceptanceCandidate.SelectExternalEvidence(layout, retailEvidencePath);
             var replay = await RetailAcceptanceEvidence.Read(selection).VerifyAsync(identity, cancellationToken).ConfigureAwait(false);
             plan.ValidateRetailProof(replay, identity);
-            if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(replay, WriteJsonOptions), JsonSerializer.SerializeToElement(proof, WriteJsonOptions)))
+            if (recordedProof != null && !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(replay, WriteJsonOptions),
+                    JsonSerializer.SerializeToElement(recordedProof, WriteJsonOptions)))
                 return new("retail-evidence-mismatch", "The replayed private evidence differs from the write-once acceptance receipt.");
         }
         catch (Exception exception) when (IsExpectedEvidenceException(exception))
@@ -748,9 +786,14 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
 
         if (candidate.AcceptanceResults is null)
         {
-            blockers.Add(new ReleaseBlockingCondition(
-                "acceptance-test-results-missing",
-                candidate.Plan.MissingResultsReason));
+            if (candidate.RetailVerifiedBeforeRecording)
+            {
+                string pending = string.Join(", ", candidate.Plan.Checks.Where(check => check.EvidenceSource == AcceptanceEvidenceSource.Human)
+                    .Select(check => check.Id));
+                int count = AcceptanceEvidencePolicy.RetailCheckIds.Count;
+                blockers.Add(new("human-acceptance-pending", $"Verified {count}/{count} retail-player checks. Human acceptance is pending for {pending}."));
+            }
+            else blockers.Add(new("acceptance-test-results-missing", candidate.Plan.MissingResultsReason));
         }
 
         if (blockers.Count > 0)
@@ -854,12 +897,13 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             paths.Add(candidate.Layout.InstallationReceiptPath);
         }
 
-        if (candidate.AcceptanceResults is not null)
+        if (candidate.AcceptanceResults is not null && candidate.RecordedAcceptance == null)
         {
             paths.Add(candidate.Layout.AcceptanceTestResultsPath);
         }
 
         var entries = new List<EvidenceIndexEntry>();
+        if (candidate.RecordedAcceptance != null) entries.AddRange(candidate.RecordedAcceptance.Index);
         foreach (var path in paths
             .Select(Path.GetFullPath)
             .Distinct(HostPathComparer)
@@ -1227,7 +1271,8 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             layout.ReleaseSummaryPath,
             layout.UploaderChecklistPath,
             layout.InstallationReceiptPath,
-            layout.AcceptanceTestResultsPath
+            layout.AcceptanceTestResultsPath,
+            layout.RecordedAcceptanceDirectory
         }.Select(Path.GetFullPath).ToHashSet(HostPathComparer);
         var actualEvidence = Directory
             .EnumerateFileSystemEntries(layout.ReleaseEvidenceDirectory)
@@ -1731,7 +1776,9 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         AcceptanceTestPlan Plan,
         InstallationReceipt? Receipt,
         AcceptanceTestResults? AcceptanceResults,
+        RecordedAcceptance? RecordedAcceptance,
         ReleaseBlockingCondition? RetailBlocker,
+        bool RetailVerifiedBeforeRecording,
         WorkshopListingAssembly Listing,
         IReadOnlyList<VerifiedAutomatedTest> AutomatedTests);
 
