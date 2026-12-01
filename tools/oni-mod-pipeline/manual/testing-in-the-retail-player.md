@@ -367,6 +367,12 @@ $suite = @{
 & ./tools/oni-player-tests/Invoke-ReleaseQualification.ps1 @suite
 ```
 
+If a player exits cleanly with an inconclusive observation, the driver continues independent cases and prints the paths of qualified results.
+To retry, pass those paths in `-ResumeResults`, keyed by the role names printed by the driver.
+Include the matching `inventory` whenever reusing a bin, side-screen or construction result.
+The driver checks the candidate, companion, fixture, original process log and role controls again before reusing a result.
+Uncertain player shutdown or profile state stops the run for recovery.
+
 The driver collects the contributing records and their own process logs into a private bundle.
 Keep the bundle with the operator's release evidence.
 Use the [release procedure](preparing-releases.md#collect-retail-gameplay-evidence) to attach it and record the Uploader observation.
