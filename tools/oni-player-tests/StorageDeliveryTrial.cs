@@ -41,6 +41,7 @@ namespace OniPlayerTests
         private readonly List<MethodBase> hooks = new List<MethodBase>();
         private JArray transfers = new JArray(), decisions = new JArray(), fallbackTransfers = new JArray();
         private readonly JArray reloadSweepObservations = new JArray();
+        private readonly JArray stagedFetchActors = new JArray(), stagedAbsorbs = new JArray();
         private static readonly MethodInfo CompleteMethod = AccessTools.DeclaredMethod(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete");
         private static readonly MethodInfo TakeMethod = AccessTools.DeclaredMethod(typeof(Pickupable), "Take", new[] { typeof(float) });
         private static readonly MethodInfo StoreMethod = AccessTools.DeclaredMethod(typeof(Storage), "Store",
@@ -314,7 +315,8 @@ namespace OniPlayerTests
             Add(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete", new[] { typeof(List<Pickupable>) },
                 nameof(BeforeDelivery), null, nameof(EndDelivery));
             Add(typeof(Pickupable), "Take", new[] { typeof(float) }, nameof(BeforeTake), nameof(AfterTake));
-            Add(typeof(Pickupable), "Absorb", new[] { typeof(Pickupable) }, nameof(BeforeAbsorb), construction == null ? null : nameof(AfterAbsorb));
+            Add(typeof(Pickupable), "Absorb", new[] { typeof(Pickupable) }, nameof(BeforeAbsorb),
+                construction != null || persistence?.StageRefusalPiles == true ? nameof(AfterAbsorb) : null);
             if (construction != null)
             {
                 Add(typeof(Pickupable), "OnSpawn", Type.EmptyTypes, nameof(InvalidateConstructionPickup), null);
@@ -500,13 +502,18 @@ namespace OniPlayerTests
                 (int?)state["highK"] <= 0 || ((int)e.Kelvin >= (int)state["lowK"]! && (int)e.Kelvin < (int)state["highK"]!) ||
                 !originalRan || !e.Before) return;
             if (!seenDecisions.Add(e.Bin + "/" + e.Root + "/" + e.After + "/" + result)) return;
-            if (!e.After && !result) reloadRefusals.Add(e.Bin);
+            bool parcelGuarded = persistence.StageRefusalPiles && e.Pickup.prevent_absorb_until_stored;
+            if (!e.After && !result && (!persistence.StageRefusalPiles || parcelGuarded)) reloadRefusals.Add(e.Bin);
             var decision = new JObject { ["source"] = e.Root, ["element"] = e.Element.ToString(), ["kelvin"] = e.Kelvin,
                 ["binId"] = e.Bin, ["world"] = e.World, ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After,
                 ["allowed"] = result, ["originalRan"] = originalRan, ["filterState"] = state, ["time"] = Now, ["eligibilityRoute"] = route };
             if (loosePickup.HasValue) decision["loosePickup"] = loosePickup.Value;
             if (markedForMove.HasValue) decision["markedForMove"] = markedForMove.Value;
-            if (persistence.StageRefusalPiles) decision["filterEventSequence"] = ++filterEventSequence;
+            if (persistence.StageRefusalPiles)
+            {
+                decision["filterEventSequence"] = ++filterEventSequence;
+                decision["parcelGuarded"] = parcelGuarded;
+            }
             decisions.Add(decision);
         }
 
@@ -517,6 +524,12 @@ namespace OniPlayerTests
             try
             {
                 var worker = context.consumerState?.gameObject;
+                if (t.persistence?.StageRefusalPiles == true && worker != null && t.stagedFetchActors.Count < 24)
+                    t.stagedFetchActors.Add(new JObject { ["binId"] = __instance.destination.GetComponent<KPrefabID>().InstanceID,
+                        ["chore"] = __instance.id, ["time"] = Now,
+                        ["actorKind"] = worker.GetComponent<MinionIdentity>() != null ? "duplicant" :
+                            worker.GetComponent<SolidTransferArm>() != null ? "solid-transfer-arm" : "other",
+                        ["actor"] = worker.GetComponent<KPrefabID>()?.InstanceID });
                 int targetWorld = t.persistence == null ? t.world : Grid.WorldIdx[Grid.PosToCell(__instance.destination.gameObject)];
                 if (worker == null || worker.GetComponent<MinionIdentity>() == null) return;
                 int workerCell = Grid.PosToCell(worker);
@@ -645,6 +658,7 @@ namespace OniPlayerTests
             if (t == null || !__runOriginal || __result == null) return;
             try
             {
+                t.persistence?.ReleaseStagedParcelAtNativeUse?.Invoke(__instance, "native-take");
                 if (t.delivering != null && t.delivering.Inputs.Any(p => ReferenceEquals(p, __instance)) &&
                     NativePatchCallers.DirectCaller(TakeMethod) == CompleteMethod) t.delivering.Taken = __result;
                 if (t.construction != null)
@@ -676,7 +690,7 @@ namespace OniPlayerTests
         }
 
         private static void BeforeAbsorb(Pickupable __instance, Pickupable pickupable,
-            out (ConstructionStack? Receiver, ConstructionStack? Donor) __state)
+            out (ConstructionStack? Receiver, ConstructionStack? Donor, JObject? Staged) __state)
         {
             __state = default;
             var t = active;
@@ -685,7 +699,7 @@ namespace OniPlayerTests
             {
                 try
                 {
-                    __state = (t.KnownConstructionStack(__instance), t.KnownConstructionStack(pickupable));
+                    __state = (t.KnownConstructionStack(__instance), t.KnownConstructionStack(pickupable), null);
                     // Re-establish provenance only after a measured native merge of two known stacks.
                     InvalidateConstructionPickup(__instance);
                     InvalidateConstructionPickup(pickupable);
@@ -695,6 +709,15 @@ namespace OniPlayerTests
             }
             // A merge with other material makes the surviving stack unsuitable as proof of one marked source.
             int a = t.Root(__instance), b = t.Root(pickupable);
+            if ((a >= 0 || b >= 0) && t.persistence?.StageRefusalPiles == true && t.stagedAbsorbs.Count < 16)
+            {
+                var row = new JObject { ["receiver"] = Id(__instance), ["receiverSource"] = a,
+                    ["donor"] = Id(pickupable), ["donorSource"] = b, ["receiverKg"] = __instance.PrimaryElement?.Mass,
+                    ["donorKg"] = pickupable.PrimaryElement?.Mass, ["receiverGuarded"] = __instance.prevent_absorb_until_stored,
+                    ["donorGuarded"] = pickupable.prevent_absorb_until_stored, ["time"] = Now };
+                t.stagedAbsorbs.Add(row);
+                __state.Staged = row;
+            }
             if ((a >= 0 || b >= 0) && Id(__instance) != Id(pickupable))
             { t.mixedStacks.Add(Id(__instance)); t.mixedStacks.Add(Id(pickupable)); }
             if (a != b)
@@ -702,9 +725,19 @@ namespace OniPlayerTests
         }
 
         private static void AfterAbsorb(Pickupable __instance, Pickupable pickupable,
-            (ConstructionStack? Receiver, ConstructionStack? Donor) __state, bool __runOriginal)
+            (ConstructionStack? Receiver, ConstructionStack? Donor, JObject? Staged) __state, bool __runOriginal)
         {
             var t = active;
+            if (__state.Staged != null)
+            {
+                try
+                {
+                    __state.Staged["originalRan"] = __runOriginal;
+                    __state.Staged["donorAbsorbed"] = __runOriginal && (pickupable == null || pickupable.wasAbsorbed);
+                    __state.Staged["receiverAfterKg"] = __instance == null ? null : __instance.PrimaryElement?.Mass;
+                }
+                catch (Exception) { if (t != null) t.lost = true; }
+            }
             var receiver = __state.Receiver;
             var donor = __state.Donor;
             if (!__runOriginal || t?.construction == null || receiver == null || donor == null) return;
@@ -730,6 +763,7 @@ namespace OniPlayerTests
             internal JObject? TileMaterial;
             internal JObject? ConstructionSite;
             internal JObject? FilterState;
+            internal string? NativeStoreCaller;
             internal int? EffectiveHighK;
             internal int? PersistedLowK;
             internal SimHashes Element;
@@ -758,6 +792,7 @@ namespace OniPlayerTests
             try
             {
                 var pickup = source_go.GetComponent<Pickupable>();
+                if (pickup != null) t.persistence?.ReleaseStagedParcelAtNativeUse?.Invoke(pickup, "native-partial-merge");
                 var ids = new List<int>();
                 if (pickup != null && (t.Root(pickup) >= 0 || t.KnownConstructionStack(pickup) != null)) ids.Add(Id(pickup));
                 foreach (var item in dest_storage.items)
@@ -783,16 +818,20 @@ namespace OniPlayerTests
         {
             __state = null;
             var t = active;
-            if (t == null || !t.Tracks(__instance) || go == null || is_deserializing || !Live) return;
+            if (t == null || go == null || is_deserializing ||
+                (!t.Tracks(__instance) && t.persistence?.ReleaseStagedParcelAtNativeUse == null) || !Live) return;
             try
             {
                 var e = go.GetComponent<PrimaryElement>(); var pickup = go.GetComponent<Pickupable>();
+                if (pickup != null) t.persistence?.ReleaseStagedParcelAtNativeUse?.Invoke(pickup, "native-store");
+                if (!t.Tracks(__instance)) return;
                 if (e == null || (t.persistence == null && e.ElementID != SimHashes.Ceramic) || pickup == null) return;
                 if (t.phase == "setup") { t.setupStoreCalls++; return; }
                 if (t.storing) { t.lost = true; return; }
                 t.storing = true;
-                bool paired = t.delivering != null && t.delivering.Chore.destination == __instance && ReferenceEquals(t.delivering.Taken, pickup) &&
-                    NativePatchCallers.DirectCaller(StoreMethod) == CompleteMethod;
+                bool deliveryCandidate = t.delivering != null && t.delivering.Chore.destination == __instance && ReferenceEquals(t.delivering.Taken, pickup);
+                var storeCaller = deliveryCandidate || t.persistence?.StageRefusalPiles == true ? NativePatchCallers.DirectCaller(StoreMethod) : null;
+                bool paired = deliveryCandidate && storeCaller == CompleteMethod;
                 var assignment = paired ? t.delivering?.Worker : null;
                 if (t.persistence != null && assignment != null &&
                     (assignment.Actor == null || assignment.Actor.GetComponent<KPrefabID>()?.InstanceID != assignment.Worker ||
@@ -803,6 +842,8 @@ namespace OniPlayerTests
                     ConstructionSite = t.construction?.ObserveSite(),
                     PossibleSources = t.construction == null ? null : t.KnownConstructionStack(pickup)?.Roots,
                     FilterState = t.persistence?.VerifyReloadedFilter == true ? t.persistence.ObserveFilter(__instance, pickup.KPrefabID.PrefabTag) : null,
+                    NativeStoreCaller = t.persistence?.StageRefusalPiles == true && storeCaller != null ?
+                        storeCaller.DeclaringType?.Name + "." + storeCaller.Name : null,
                     EffectiveHighK = persisted?.High ?? (t.afterUiClear ? t.Bound("HighLimit") : (int?)null), PersistedLowK = persisted?.Low,
                     SelectedLineage = assignment != null && t.DescendedFrom(Id(pickup), assignment.PickedItem) };
                 if (paired) t.delivering!.Taken = null;
@@ -842,6 +883,7 @@ namespace OniPlayerTests
                     recorded["workerWorldAtDeposit"] = job == null ? -1 : (int)Grid.WorldIdx[Grid.PosToCell(job.Actor)];
                     if (t.persistence.VerifyReloadedFilter) recorded["filterState"] = __state.FilterState;
                     if (t.persistence.StageRefusalPiles) recorded["filterEventSequence"] = ++t.filterEventSequence;
+                    if (t.persistence.StageRefusalPiles) recorded["nativeStoreCaller"] = __state.NativeStoreCaller;
                     if (job != null && job.Phase == t.phase && __state.NativeTakeStore)
                     {
                         if (__instance == t.storage) t.coldDelivered = true; else t.hotDelivered = true;
@@ -900,6 +942,11 @@ namespace OniPlayerTests
                 {
                     report["filterDecisions"] = new JArray(decisions.Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone()));
                     report["sweepGateObservations"] = new JArray(reloadSweepObservations.Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone()));
+                }
+                if (persistence.StageRefusalPiles)
+                {
+                    report["stagedFetchActors"] = new JArray(stagedFetchActors.Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone()));
+                    report["stagedAbsorbs"] = new JArray(stagedAbsorbs.Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone()));
                 }
                 return report;
             }

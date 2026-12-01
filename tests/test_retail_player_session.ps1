@@ -62,6 +62,7 @@ try {
         'construction', 'construction-with-bin-scope', 'construction-with-bin-plan', 'side-screen', 'side-screen-with-bin-scope', 'side-screen-placement',
         'save-reload', 'save-with-bin-scope', 'save-with-same-colony', 'save-filter', 'save-filter-without-boarding',
         'save-piles-without-filter', 'save-filter-string', 'save-piles', 'save-staged', 'save-staged-without-prepare', 'save-staged-string',
+        'save-staged-without-protocol', 'save-staged-unknown-protocol', 'save-protocol-without-staged',
         'support', 'support-with-smoke-scope', 'support-with-save-plan',
         'batch-isolated','batch-shared','batch-ui','batch-invalid') {
         $record = @{
@@ -82,12 +83,15 @@ try {
                 bin=@{id=10;x=11;y=12;stored=$true;lowK=0;highK=303}; tiles=@(@{id=11;x=21;y=22;stored=$false;lowK=$null;highK=$null}); observationSeconds=45 }
         }
         if ($trial -in 'save-filter','save-piles','save-filter-without-boarding','save-piles-without-filter','save-filter-string',
-            'save-staged','save-staged-without-prepare','save-staged-string') {
+            'save-staged','save-staged-without-prepare','save-staged-string','save-staged-without-protocol','save-staged-unknown-protocol','save-protocol-without-staged') {
             $record.savePlan.boardForSupply = $trial -ne 'save-filter-without-boarding'
             $record.savePlan.verifyReloadedFilter = $trial -ne 'save-piles-without-filter'
-            $record.savePlan.prepareRefusalPiles = $trial -in 'save-piles','save-piles-without-filter','save-staged','save-staged-string'
-            if ($trial -in 'save-staged','save-staged-without-prepare') { $record.savePlan.stageRefusalPiles = $true }
+            $record.savePlan.prepareRefusalPiles = $trial -in 'save-piles','save-piles-without-filter','save-staged','save-staged-string',
+                'save-staged-without-protocol','save-staged-unknown-protocol','save-protocol-without-staged'
+            if ($trial -in 'save-staged','save-staged-without-prepare','save-staged-without-protocol','save-staged-unknown-protocol') { $record.savePlan.stageRefusalPiles = $true }
             if ($trial -eq 'save-staged-string') { $record.savePlan.stageRefusalPiles = 'true' }
+            if ($trial -in 'save-staged','save-staged-without-prepare','save-staged-string','save-protocol-without-staged') { $record.savePlan.stageRefusalProtocol = 2 }
+            if ($trial -eq 'save-staged-unknown-protocol') { $record.savePlan.stageRefusalProtocol = 99 }
             if ($trial -eq 'save-filter-string') { $record.savePlan.verifyReloadedFilter = 'true' }
         }
         if ($trial -like 'batch-*') {

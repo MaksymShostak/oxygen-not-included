@@ -27,6 +27,7 @@ namespace OniPlayerTests
         internal bool VerifyReloadedFilter => (bool?)plan["verifyReloadedFilter"] == true;
         internal bool PrepareRefusalPiles => (bool?)plan["prepareRefusalPiles"] == true;
         internal bool StageRefusalPiles => (bool?)plan["stageRefusalPiles"] == true;
+        internal Action<Pickupable, string>? ReleaseStagedParcelAtNativeUse { get; set; }
         internal Clustercraft? SupplyCraft { private get; set; }
         internal readonly JObject Facts = new JObject();
         private int menuCount;
