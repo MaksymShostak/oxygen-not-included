@@ -2,6 +2,26 @@ namespace DeliveryTemperatureLimit.Tests.SupportReporting;
 public sealed class SupportPathRedactorTests
 {
     [Test]
+    public async Task RedactActiveMod_PreservesIdentityOrderAndUnavailableFactsInTheCopiedSnapshot()
+    {
+        var redactor = new SupportPathRedactor([new SupportPathRedactionRule("/fixture/home", "<USER_PROFILE>")], StringComparison.Ordinal);
+        var unavailable = SupportReportFact.Unavailable("No version was supplied.");
+        var mod = new SupportActiveModSnapshot(7, "Development /fixture/home/repo", SupportReportFact.Available("/fixture/home/id"),
+            unavailable, ["Example.Assembly 1.0", "/fixture/home/temp 2.0"], "dev");
+        var applied = new List<string>();
+        var stored = redactor.RedactActiveMod(mod, applied);
+        await Assert.That(stored.Title).IsEqualTo("Development <USER_PROFILE>/repo");
+        await Assert.That(stored.StaticId.Value).IsEqualTo("<USER_PROFILE>/id");
+        await Assert.That(stored.DeclaredVersion).IsSameReferenceAs(unavailable);
+        await Assert.That(stored.LoadedAssemblies.ToArray()).IsEquivalentTo(new[] { "Example.Assembly 1.0", "<USER_PROFILE>/temp 2.0" },
+            TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(stored.LoadOrderIndex).IsEqualTo(7);
+        await Assert.That(stored.SourceKind).IsEqualTo("dev");
+        await Assert.That(applied.Single()).IsEqualTo("<USER_PROFILE>");
+        await Assert.That(mod.Title).IsEqualTo("Development /fixture/home/repo");
+    }
+
+    [Test]
     public async Task Redact_WhenRulesOverlap_AppliesLongestPrefixAndReportsDeterministicPlaceholders()
     {
         var redactor = new SupportPathRedactor(

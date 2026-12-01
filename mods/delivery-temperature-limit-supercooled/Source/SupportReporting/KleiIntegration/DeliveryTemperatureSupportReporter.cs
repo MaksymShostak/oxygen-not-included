@@ -115,22 +115,14 @@ namespace DeliveryTemperatureLimit
             MirrorToPlayerLog(code, severity, message, exception);
         }
 
-        internal static string? CreateStandardReport() =>
-            CreateReport(SupportReportKind.Standard);
-
-        internal static string? CreateExtendedReport() =>
-            CreateReport(SupportReportKind.ExtendedPlayerLog);
-
-        private static string? CreateReport(SupportReportKind reportKind)
+        internal static PublishedSupportReport? CreateReport(SupportReportKind reportKind, bool requestHandoff)
         {
             if (Interlocked.CompareExchange(ref reportCreationInProgress, 1, 0) != 0)
                 return null;
             try
             {
-                string finalPath;
-                string summary;
-                SupportPlayerLogSnapshot? playerLog;
-                try { finalPath = WriteLocalReport(reportKind, out summary, out playerLog); }
+                PublishedSupportReport report;
+                try { report = WriteLocalReport(reportKind, requestHandoff); }
                 catch (Exception exception)
                 {
                     SupportReportPlayerPresenter.PresentFailure(
@@ -138,14 +130,13 @@ namespace DeliveryTemperatureLimit
                     return null;
                 }
                 // A presentation failure is not a report-creation failure.
-                SupportReportPlayerPresenter.PresentSuccess(finalPath, summary, playerLog);
-                return summary;
+                SupportReportPlayerPresenter.PresentSuccess(report.Path, report.Summary, report.PlayerLog);
+                return report;
             }
             finally { Volatile.Write(ref reportCreationInProgress, 0); }
         }
 
-        private static string WriteLocalReport(SupportReportKind reportKind, out string compactSummary,
-            out SupportPlayerLogSnapshot? playerLog)
+        private static PublishedSupportReport WriteLocalReport(SupportReportKind reportKind, bool requestHandoff)
         {
             KleiCurrentModSupportSnapshot currentMod;
             KleiLoadedModsSupportSnapshot loadedMods;
@@ -175,7 +166,7 @@ namespace DeliveryTemperatureLimit
                     DiagnosticBuffer.OmittedDistinctDiagnosticCount);
             // The final file-size check can shorten an already bounded log excerpt.
             return SupportReportJsonFileWriter.Write(document, reportFileName, Application.persistentDataPath,
-                out compactSummary, out playerLog);
+                requestHandoff);
         }
 
         private static void MirrorToPlayerLog(

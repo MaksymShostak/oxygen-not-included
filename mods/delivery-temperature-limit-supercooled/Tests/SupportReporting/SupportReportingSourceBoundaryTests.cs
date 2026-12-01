@@ -59,6 +59,7 @@ public sealed class SupportReportingSourceBoundaryTests
         await Assert.That(source).DoesNotContain(".path", StringComparison.Ordinal);
         await Assert.That(source).DoesNotContain(".file_source", StringComparison.Ordinal);
         await Assert.That(source).DoesNotContain("label.path", StringComparison.Ordinal);
+        await Assert.That(source).Contains("activeMods.Add(pathRedactor.RedactActiveMod(mod, appliedRedactions))");
     }
 
     [Test]
@@ -134,8 +135,7 @@ public sealed class SupportReportingSourceBoundaryTests
     {
         string writer = await ReadIntegrationFile("SupportReportJsonFileWriter.cs");
         int promote = await RequireIndex(writer, "File.Move(temporaryPath, finalPath);", 0);
-        await RequireIndex(writer, "summary = savedSummary;", promote);
-        await RequireIndex(writer, "playerLog = serialization.Document.PlayerLog;", promote);
+        await RequireIndex(writer, "return new PublishedSupportReport(finalPath, savedSummary, serialization.Document.PlayerLog, issueUrl);", promote);
         await Assert.That(writer).Contains("Render(serialization.Document, validatedFileName)");
     }
 
@@ -147,7 +147,7 @@ public sealed class SupportReportingSourceBoundaryTests
 
         await Assert.That(source).Contains("GUIUtility.systemCopyBuffer");
         await Assert.That(source).Contains("Application.OpenURL");
-        // Only SupportReportSession builds the fixed-origin, bounded, prefilled URL.
+        // The writer prepares the fixed-origin URL before the session presents it.
         await Assert.That(source).Contains("OpenIssueForm(string preparedUrl)");
         await Assert.That(source).Contains("OpenLastReportFolder");
         await Assert.That(source).Contains("CopyLastReportSummary");
@@ -192,8 +192,7 @@ public sealed class SupportReportingSourceBoundaryTests
         string source = await ReadIntegrationFile(
             "DeliveryTemperatureSupportReporter.cs");
 
-        await Assert.That(source).Contains("CreateStandardReport");
-        await Assert.That(source).Contains("CreateExtendedReport");
+        await Assert.That(source).Contains("CreateReport(SupportReportKind reportKind, bool requestHandoff)");
         await Assert.That(source).Contains("catch (Exception exception)");
         await Assert.That(source).Contains("PresentFailure");
         await Assert.That(source).DoesNotContain("throw;", StringComparison.Ordinal);

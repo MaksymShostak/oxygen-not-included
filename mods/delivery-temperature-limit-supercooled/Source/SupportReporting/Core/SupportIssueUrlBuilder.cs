@@ -81,8 +81,15 @@ namespace DeliveryTemperatureLimit
                 summaryWasShortened: true);
         }
 
-        private static string CreateValue(string summary) =>
-            QueryPrefix + Uri.EscapeDataString(summary);
+        private static string CreateValue(string summary)
+        {
+            // Older desktop runtimes leave these RFC 2396 characters literal. Use the same
+            // RFC 3986 query value and character budget on every supported runtime.
+            string value = Uri.EscapeDataString(summary)
+                .Replace("!", "%21").Replace("'", "%27").Replace("(", "%28")
+                .Replace(")", "%29").Replace("*", "%2A");
+            return QueryPrefix + value;
+        }
 
         private static string CreateShortenedSummary(
             string summary,

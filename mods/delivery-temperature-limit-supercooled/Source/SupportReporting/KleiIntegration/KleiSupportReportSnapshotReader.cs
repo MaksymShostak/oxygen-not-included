@@ -234,12 +234,17 @@ namespace DeliveryTemperatureLimit
             SupportReportGameSnapshot game = CaptureGameSnapshot(warnings);
             SupportPathRedactor pathRedactor = CreateKnownPathRedactor(
                 warnings);
-            IReadOnlyList<string> diagnosticRedactions;
+            var appliedRedactions = new List<string>();
+            var activeMods = new List<SupportActiveModSnapshot>(loadedMods.ActiveMods.Count);
+            foreach (SupportActiveModSnapshot mod in loadedMods.ActiveMods)
+            {
+                activeMods.Add(pathRedactor.RedactActiveMod(mod, appliedRedactions));
+            }
             IReadOnlyList<SupportDiagnosticSnapshot> sanitizedDiagnostics =
                 SanitizeDiagnostics(
                     diagnostics,
                     pathRedactor,
-                    out diagnosticRedactions);
+                    appliedRedactions);
             SupportPlayerLogSnapshot? playerLog = CreatePlayerLogSnapshot(
                 reportKind,
                 pathRedactor,
@@ -248,9 +253,9 @@ namespace DeliveryTemperatureLimit
                 DeliveryTemperatureLimitOptions.Instance;
             var temperatureLimit =
                 new SupportReportTemperatureLimitSnapshot(
-                    currentMod.StaticId,
-                    currentMod.Title,
-                    currentMod.PackageVersion,
+                    pathRedactor.RedactAvailableFact(currentMod.StaticId, appliedRedactions),
+                    pathRedactor.RedactAvailableFact(currentMod.Title, appliedRedactions),
+                    pathRedactor.RedactAvailableFact(currentMod.PackageVersion, appliedRedactions),
                     currentMod.AssemblyVersion,
                     options.CheckTemperatureForStatusItems,
                     options.UnderConstructionLimit,
@@ -283,7 +288,7 @@ namespace DeliveryTemperatureLimit
                 warnings);
             SupportPrivacySnapshot privacy = CreatePrivacySnapshot(
                 playerLog,
-                diagnosticRedactions);
+                appliedRedactions);
 
             return new SupportReportDocument(
                 reportId.ToString("N"),
@@ -292,7 +297,7 @@ namespace DeliveryTemperatureLimit
                 game,
                 temperatureLimit,
                 runtime,
-                loadedMods.ActiveMods,
+                activeMods,
                 loadedMods.OmittedActiveModCount,
                 sanitizedDiagnostics,
                 omittedDistinctDiagnosticCount,
@@ -358,15 +363,7 @@ namespace DeliveryTemperatureLimit
         private static SupportReportGameSnapshot CaptureGameSnapshot(
             ICollection<string> warnings)
         {
-            SupportReportFact build = CaptureFact(
-                () => KleiVersion.ChangeList.ToString(
-                    CultureInfo.InvariantCulture),
-                "ONI build",
-                warnings);
-            SupportReportFact branch = CaptureFact(
-                () => KleiVersion.BuildBranch,
-                "ONI branch",
-                warnings);
+            CaptureRuntimeVersion(warnings, out SupportReportFact build, out SupportReportFact branch);
             SupportReportFact gameVersion = CaptureFact(
                 () => Application.version,
                 "ONI application version",
@@ -400,6 +397,19 @@ namespace DeliveryTemperatureLimit
                 architecture,
                 locale,
                 activeDlcs);
+        }
+
+        private static void CaptureRuntimeVersion(ICollection<string> warnings,
+            out SupportReportFact build, out SupportReportFact branch)
+        {
+            // Both fields are constants. Read the loaded assembly to avoid embedding the build reference.
+            build = CaptureFact(
+                () => typeof(KleiVersion).GetField(nameof(KleiVersion.ChangeList))?.GetRawConstantValue()
+                    is uint changeList && changeList > 0 ? changeList.ToString(CultureInfo.InvariantCulture) : null,
+                "ONI build", warnings);
+            branch = CaptureFact(
+                () => typeof(KleiVersion).GetField(nameof(KleiVersion.BuildBranch))?.GetRawConstantValue() as string,
+                "ONI branch", warnings);
         }
 
         private static SupportReportFact CaptureFact(
@@ -508,43 +518,25 @@ namespace DeliveryTemperatureLimit
             SanitizeDiagnostics(
                 IReadOnlyList<SupportDiagnosticSnapshot> diagnostics,
                 SupportPathRedactor redactor,
-                out IReadOnlyList<string> appliedPlaceholders)
+                ICollection<string> appliedPlaceholders)
         {
             var sanitized = new List<SupportDiagnosticSnapshot>(
                 diagnostics.Count);
-            var usedPlaceholders = new List<string>();
             for (int index = 0; index < diagnostics.Count; index++)
             {
                 SupportDiagnosticSnapshot diagnostic = diagnostics[index];
-                RedactedSupportText message = redactor.Redact(
-                    diagnostic.Message);
-                RedactedSupportText? exceptionMessage =
-                    diagnostic.ExceptionMessage == null
-                        ? null
-                        : redactor.Redact(diagnostic.ExceptionMessage);
-                AppendDistinct(
-                    usedPlaceholders,
-                    message.AppliedPlaceholders);
-                if (exceptionMessage != null)
-                {
-                    AppendDistinct(
-                        usedPlaceholders,
-                        exceptionMessage.AppliedPlaceholders);
-                }
-
                 sanitized.Add(new SupportDiagnosticSnapshot(
                     diagnostic.Code,
                     diagnostic.Severity,
                     diagnostic.FirstOccurredAtUtc,
                     diagnostic.LastOccurredAtUtc,
                     diagnostic.RepeatCount,
-                    message.Content,
+                    redactor.RedactAndRecord(diagnostic.Message, appliedPlaceholders),
                     diagnostic.ExceptionType,
-                    exceptionMessage?.Content));
+                    diagnostic.ExceptionMessage == null ? null :
+                        redactor.RedactAndRecord(diagnostic.ExceptionMessage, appliedPlaceholders)));
             }
 
-            appliedPlaceholders =
-                new ReadOnlyCollection<string>(usedPlaceholders);
             return new ReadOnlyCollection<SupportDiagnosticSnapshot>(
                 sanitized);
         }
@@ -655,7 +647,7 @@ namespace DeliveryTemperatureLimit
 
         private static SupportPrivacySnapshot CreatePrivacySnapshot(
             SupportPlayerLogSnapshot? playerLog,
-            IReadOnlyList<string> diagnosticRedactions)
+            IReadOnlyList<string> appliedRedactions)
         {
             var included = new List<string>
             {
@@ -665,7 +657,7 @@ namespace DeliveryTemperatureLimit
                 "bounded Temperature Limit diagnostics"
             };
             var redacted = new List<string>();
-            AppendDistinct(redacted, diagnosticRedactions);
+            AppendDistinct(redacted, appliedRedactions);
             var potentiallySensitive = new List<string>();
             if (playerLog != null &&
                 string.Equals(

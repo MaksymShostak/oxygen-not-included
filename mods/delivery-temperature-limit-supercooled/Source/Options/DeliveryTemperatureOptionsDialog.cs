@@ -593,9 +593,7 @@ namespace DeliveryTemperatureLimit
             yield return null;
             try
             {
-                bool created = reportSession.Create(openIssueForm, kind => kind == SupportReportKind.ExtendedPlayerLog ?
-                    DeliveryTemperatureSupportReporter.CreateExtendedReport() :
-                    DeliveryTemperatureSupportReporter.CreateStandardReport(),
+                bool created = reportSession.Create(openIssueForm, DeliveryTemperatureSupportReporter.CreateReport,
                     SupportReportPlayerPresenter.OpenIssueForm);
                 reportPrepared |= created;
                 reportMessage = SupportReportPlayerPresenter.Message;

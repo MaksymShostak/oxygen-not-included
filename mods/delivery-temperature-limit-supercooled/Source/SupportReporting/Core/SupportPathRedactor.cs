@@ -128,6 +128,31 @@ namespace DeliveryTemperatureLimit
                 appliedPlaceholders);
         }
 
+        internal SupportActiveModSnapshot RedactActiveMod(SupportActiveModSnapshot mod, ICollection<string> applied)
+        {
+            var assemblies = new List<string>(mod.LoadedAssemblies.Count);
+            foreach (string assembly in mod.LoadedAssemblies)
+            {
+                assemblies.Add(RedactAndRecord(assembly, applied));
+            }
+            return new SupportActiveModSnapshot(mod.LoadOrderIndex, RedactAndRecord(mod.Title, applied),
+                RedactAvailableFact(mod.StaticId, applied), RedactAvailableFact(mod.DeclaredVersion, applied),
+                assemblies, mod.SourceKind);
+        }
+
+        internal SupportReportFact RedactAvailableFact(SupportReportFact fact, ICollection<string> applied) =>
+            fact.Value == null ? fact : SupportReportFact.Available(RedactAndRecord(fact.Value, applied));
+
+        internal string RedactAndRecord(string text, ICollection<string> applied)
+        {
+            RedactedSupportText result = Redact(text);
+            foreach (string placeholder in result.AppliedPlaceholders)
+            {
+                if (!applied.Contains(placeholder)) applied.Add(placeholder);
+            }
+            return result.Content;
+        }
+
         private static int CompareRules(
             SupportPathRedactionRule left,
             SupportPathRedactionRule right)

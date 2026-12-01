@@ -18,12 +18,11 @@ namespace DeliveryTemperatureLimit
             };
 
         /// <summary>Publishes the local file and returns only facts from the exact serialized document.</summary>
-        internal static string Write(
+        internal static PublishedSupportReport Write(
             SupportReportDocument document,
             string reportFileName,
             string persistentDataPath,
-            out string summary,
-            out SupportPlayerLogSnapshot? playerLog)
+            bool requestHandoff)
         {
             if (document == null)
             {
@@ -55,8 +54,15 @@ namespace DeliveryTemperatureLimit
                         document,
                         SupportReportLimits.MaximumReportBytes,
                         SerializeDocument);
-                string json = serialization.Json;
                 string savedSummary = SupportReportSummaryRenderer.Render(serialization.Document, validatedFileName);
+                SupportIssueUrl? issueUrl = requestHandoff ? SupportIssueUrlBuilder.Create(savedSummary) : null;
+                if (issueUrl?.SummaryWasShortened == true)
+                {
+                    // This flag does not change the summary or the retained log. Verify the final JSON again.
+                    serialization = SupportJsonReportSizeLimiter.SerializeWithinLimit(
+                        serialization.Document.WithIssueSummaryWasShortened(),
+                        SupportReportLimits.MaximumReportBytes, SerializeDocument);
+                }
                 using (var stream = new FileStream(
                     temporaryPath,
                     FileMode.CreateNew,
@@ -68,7 +74,7 @@ namespace DeliveryTemperatureLimit
                     bufferSize: 64 * 1024,
                     leaveOpen: true))
                 {
-                    writer.Write(json);
+                    writer.Write(serialization.Json);
                     writer.Flush();
                     stream.Flush(flushToDisk: true);
                 }
@@ -81,9 +87,7 @@ namespace DeliveryTemperatureLimit
                 }
 
                 File.Move(temporaryPath, finalPath);
-                summary = savedSummary;
-                playerLog = serialization.Document.PlayerLog;
-                return finalPath;
+                return new PublishedSupportReport(finalPath, savedSummary, serialization.Document.PlayerLog, issueUrl);
             }
             catch
             {
