@@ -61,16 +61,35 @@ namespace OniPlayerTests
             string active = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
             if (!string.Equals(active, expected, StringComparison.OrdinalIgnoreCase) || Game.Instance == null)
                 throw new InvalidOperationException("The selected game is no longer the authorized save.");
-            object?[] args = { null };
-            if (!(bool)getSession.Invoke(null, args)!) throw new InvalidOperationException("The product has no active session.");
-            var session = args[0]!;
-            var generation = AccessTools.Property(session.GetType(), "Generation").GetValue(session);
-            long value = (long)AccessTools.Property(generation!.GetType(), "Value").GetValue(generation);
+            long value = CurrentGeneration();
             using var sha = SHA256.Create();
             string token = BitConverter.ToString(sha.ComputeHash(SaveLoader.Instance.GameInfo.colonyGuid.ToByteArray())).Replace("-", "").ToLowerInvariant();
             return new JObject { ["colony"] = token, ["nativeGame"] = Game.Instance.GetInstanceID(), ["generation"] = value,
                 ["activeWorld"] = ClusterManager.Instance.activeWorldId, ["frame"] = Time.frameCount,
                 ["time"] = GameClock.Instance.GetTimeAsDouble(), ["loadedHash"] = Hash(expected), ["fromMenu"] = fromMenu };
+        }
+
+        private long CurrentGeneration()
+        {
+            object?[] args = { null };
+            if (!(bool)getSession.Invoke(null, args)!) throw new InvalidOperationException("The product has no active session.");
+            var session = args[0]!;
+            var generation = AccessTools.Property(session.GetType(), "Generation").GetValue(session);
+            return (long)AccessTools.Property(generation!.GetType(), "Value").GetValue(generation);
+        }
+
+        internal bool IsExactReloadedScene(Game game, long generation)
+        {
+            if (game == null || !ReferenceEquals(Game.Instance, game) || generation <= 0 ||
+                (long?)Facts["reloaded"]?["generation"] != generation ||
+                (int?)Facts["reloaded"]?["nativeGame"] != game.GetInstanceID()) return false;
+            try
+            {
+                string path = SaveLoader.GetActiveSaveFilePath();
+                return !string.IsNullOrEmpty(path) && Path.IsPathRooted(path) &&
+                    string.Equals(Path.GetFullPath(path), Checkpoint, StringComparison.OrdinalIgnoreCase) && CurrentGeneration() == generation;
+            }
+            catch (Exception) { return false; }
         }
 
         private BuildingComplete Find(JToken role, string prefab)

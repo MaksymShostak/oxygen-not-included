@@ -377,6 +377,7 @@ namespace OniPlayerTests
 
         private void FinishSave(Exception? error)
         {
+            rocketSupply?.ReleaseStagingGuards();
             VerifyActiveFixture(); binTrial?.Dispose();
             var facts = saveTrial!.Facts;
             facts["lastStage"] = saveStage; facts["terminalWorld"] = ClusterManager.Instance.activeWorldId;
@@ -677,6 +678,7 @@ namespace OniPlayerTests
             enabled = false;
             quitRequested = false;
             channel.Dispose();
+            rocketSupply?.ReleaseStagingGuards();
             loadControls?.Dispose();
             binTrial?.Dispose();
             sideScreen?.Dispose();
@@ -688,6 +690,7 @@ namespace OniPlayerTests
 
         private void OnDestroy()
         {
+            rocketSupply?.ReleaseStagingGuards();
             loadControls?.Dispose();
             binTrial?.Dispose();
             sideScreen?.Dispose();
@@ -707,7 +710,8 @@ namespace OniPlayerTests
                 var terminal = Envelope("quitting-fixture");
                 terminal["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
                 terminal["world"] = ClusterManager.Instance.activeWorldId;
-                terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached) && (sideScreen == null || sideScreen.Detached) && (support == null || support.Detached);
+                terminal["observersDetached"] = loadControls?.Detached == true && (binTrial == null || binTrial.Detached) &&
+                    (rocketSupply == null || rocketSupply.StagingGuardsReleased) && (sideScreen == null || sideScreen.Detached) && (support == null || support.Detached);
                 if (privateHistory != null) terminal["privateHistoryThroughQuit"] = privateHistory.Installed;
                 UnityEngine.Debug.Log("[ONI Player Tests] quitting verified fixture " + attempt);
                 // The already-waiting host reads this small frame. A lost reader must not hang the game during teardown.

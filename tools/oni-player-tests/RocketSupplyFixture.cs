@@ -17,8 +17,26 @@ namespace OniPlayerTests
         private Clustercraft? craft;
         private MinionIdentity? worker;
         private readonly List<StagedPair> staged = new List<StagedPair>(2);
+        private readonly List<AbsorbGuard> absorbGuards = new List<AbsorbGuard>(4);
+        private int guardsApplied, guardsReleased, guardsGone;
         private int inside;
         internal readonly JObject Facts = new JObject();
+        internal bool StagingGuardsReleased => absorbGuards.Count == 0;
+
+        private sealed class AbsorbGuard
+        {
+            internal readonly Pickupable Parcel;
+            internal readonly KPrefabID Prefab;
+            internal readonly Game Game;
+            internal readonly long Generation;
+            internal readonly int Id, World;
+
+            internal AbsorbGuard(Pickupable parcel, Game game, long generation, int world)
+            {
+                Parcel = parcel; Prefab = parcel.KPrefabID; Game = game; Generation = generation;
+                Id = Prefab.InstanceID; World = world;
+            }
+        }
 
         private sealed class StagedPair
         {
@@ -314,7 +332,7 @@ namespace OniPlayerTests
                 return;
             }
             var receipt = new JObject { ["status"] = "attempted", ["source"] = donor.KPrefabID.InstanceID, ["cell"] = donorCell,
-                ["world"] = world, ["gridWidth"] = Grid.WidthInCells, ["time"] = GameClock.Instance.GetTimeAsDouble(),
+                ["world"] = world, ["donorWorld"] = (int)Grid.WorldIdx[donorCell], ["gridWidth"] = Grid.WidthInCells, ["time"] = GameClock.Instance.GetTimeAsDouble(),
                 ["beforeKg"] = donor.PrimaryElement.Mass, ["beforeK"] = donor.PrimaryElement.Temperature,
                 ["reservedBefore"] = donor.ReservedAmount, ["includedCell"] = pair.first, ["excludedCell"] = pair.second,
                 ["localWorker"] = pair.person.GetComponent<KPrefabID>().InstanceID, ["competingEligibleKg"] = Competition(donor),
@@ -357,7 +375,7 @@ namespace OniPlayerTests
             // Protect only the newly created parcel during native cell-change, then remove the guard before normal fetching.
             try
             {
-                parcel.prevent_absorb_until_stored = true;
+                GuardParcel(parcel, world);
                 parcel.PrimaryElement.Temperature = kelvin;
                 receipt[role + "AppliedK"] = parcel.PrimaryElement.Temperature;
                 if ((float)receipt[role + "AppliedK"]! != kelvin)
@@ -368,9 +386,50 @@ namespace OniPlayerTests
             return parcel;
         }
 
+        private void GuardParcel(Pickupable parcel, int world)
+        {
+            var game = Game.Instance;
+            long generation = (long?)fixture.Facts["reloaded"]?["generation"] ?? -1;
+            if (!CanPrepare() || !fixture.IsExactReloadedScene(game, generation) || absorbGuards.Count >= 4 ||
+                parcel.prevent_absorb_until_stored || !StorageBinFixture.InWorld(parcel.gameObject, world, out _))
+                throw new InvalidOperationException("Cannot own a temporary absorb guard for this private parcel.");
+            absorbGuards.Add(new AbsorbGuard(parcel, game, generation, world));
+            guardsApplied++;
+            parcel.prevent_absorb_until_stored = true;
+        }
+
         private void ReleaseParcel(Pickupable? parcel)
         {
-            if (parcel != null && CanPrepare()) parcel.prevent_absorb_until_stored = false;
+            var guard = absorbGuards.FirstOrDefault(g => ReferenceEquals(g.Parcel, parcel));
+            if (guard != null) ReleaseParcel(guard);
+        }
+
+        private void ReleaseParcel(AbsorbGuard guard)
+        {
+            var parcel = guard.Parcel;
+            if (parcel == null)
+            {
+                guardsGone++;
+                absorbGuards.Remove(guard);
+                return;
+            }
+            try
+            {
+                if (!fixture.IsExactReloadedScene(guard.Game, guard.Generation) || !ReferenceEquals(parcel.KPrefabID, guard.Prefab) ||
+                    parcel.KPrefabID.InstanceID != guard.Id || !StorageBinFixture.InWorld(parcel.gameObject, guard.World, out _)) return;
+                if (parcel.prevent_absorb_until_stored) parcel.prevent_absorb_until_stored = false;
+                guardsReleased++;
+                absorbGuards.Remove(guard);
+            }
+            catch (Exception) { /* An unresolved guard stays visible and prevents a clean acknowledgement. */ }
+        }
+
+        internal void ReleaseStagingGuards()
+        {
+            if (!fixture.StageRefusalPiles) return;
+            foreach (var guard in absorbGuards.ToArray()) ReleaseParcel(guard);
+            Facts["stagingGuardCleanup"] = new JObject { ["applied"] = guardsApplied, ["released"] = guardsReleased,
+                ["gone"] = guardsGone, ["remaining"] = absorbGuards.Count };
         }
 
         private void ObserveStaged()
@@ -404,7 +463,11 @@ namespace OniPlayerTests
                     continue;
                 }
                 receipt["includedNativeCell"] = pair.Included.GetCell(); receipt["excludedNativeCell"] = pair.Excluded.GetCell();
-                receipt["donorAfterCell"] = Grid.PosToCell(pair.Donor.gameObject);
+                int donorAfterCell = Grid.PosToCell(pair.Donor.gameObject);
+                receipt["donorAfterCell"] = donorAfterCell;
+                receipt["donorAfterWorld"] = Grid.IsValidCell(donorAfterCell) ? (int)Grid.WorldIdx[donorAfterCell] : -1;
+                receipt["donorLoose"] = pair.Donor.storage == null;
+                receipt["donorUnreservedKg"] = pair.Donor.UnreservedFetchAmount;
                 receipt["afterKg"] = pair.Donor.PrimaryElement.Mass; receipt["afterK"] = pair.Donor.PrimaryElement.Temperature;
                 receipt["reservedAfter"] = pair.Donor.ReservedAmount; receipt["settledAt"] = now;
                 var nav = pair.Witness.GetComponent<Navigator>();
@@ -434,8 +497,10 @@ namespace OniPlayerTests
                 ReleaseParcel(pair.Included);
                 ReleaseParcel(pair.Excluded);
                 staged.Remove(pair);
-                if (!included || !excluded || pair.Donor.KPrefabID.InstanceID != (int)receipt["source"]! ||
+                if (!included || !excluded || absorbGuards.Any(g => ReferenceEquals(g.Parcel, pair.Included) || ReferenceEquals(g.Parcel, pair.Excluded)) ||
+                    pair.Donor.KPrefabID.InstanceID != (int)receipt["source"]! ||
                     (int)receipt["donorAfterCell"]! != (int)receipt["cell"]! ||
+                    (int)receipt["donorAfterWorld"]! != world || (bool?)receipt["donorLoose"] != true ||
                     Math.Abs((float)receipt["beforeKg"]! - (float)receipt["afterKg"]! - 10) > 0.01f ||
                     !Finite((float)receipt["afterK"]!) || pair.Donor.ReservedAmount != 0)
                 {
@@ -446,7 +511,8 @@ namespace OniPlayerTests
                 pair.Choice["excluded"] = Source(pair.Excluded);
                 int donorK = (int)pair.Donor.PrimaryElement.Temperature, originalK = (int)(float)receipt["beforeK"]!;
                 int minimum = (int)pair.Choice["lowK"]!, maximum = (int)pair.Choice["highK"]!;
-                Pickupable? alternate = donorK >= minimum && donorK < maximum && originalK >= minimum && originalK < maximum ? pair.Donor : null;
+                Pickupable? alternate = donorK >= minimum && donorK < maximum && originalK >= minimum && originalK < maximum &&
+                    pair.Donor.UnreservedFetchAmount == pair.Donor.PrimaryElement.Mass ? pair.Donor : null;
                 OfferMaterial(pair.Target, pair.IsTile, pair.Choice, pair.Included, pair.Excluded, alternate);
             }
         }
