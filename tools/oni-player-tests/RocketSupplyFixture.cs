@@ -114,10 +114,12 @@ namespace OniPlayerTests
                 choice["servingTransferArms"] = servingArms.Length;
                 choice["automaticMaterialTags"] = automaticTags.Count;
             }
-            var candidates = Components.Pickupables.Items.Where(p => p != null && p.storage == null && p.KPrefabID != null &&
+            var loose = Components.Pickupables.Items.Where(p => p != null && p.storage == null && p.KPrefabID != null &&
                 p.GetComponent<Clearable>() != null && p.PrimaryElement != null && p.PrimaryElement.Element.IsSolid &&
                 !float.IsNaN(p.PrimaryElement.Temperature) && !float.IsInfinity(p.PrimaryElement.Temperature) &&
-                p.KPrefabID.PrefabTag == p.PrimaryElement.Element.tag && !automaticTags.Contains(p.KPrefabID.PrefabTag) && p.UnreservedFetchAmount > 0 &&
+                p.KPrefabID.PrefabTag == p.PrimaryElement.Element.tag)
+                .ToArray();
+            var candidates = loose.Where(p => !automaticTags.Contains(p.KPrefabID.PrefabTag) && p.UnreservedFetchAmount > 0 &&
                 StorageBinFixture.InWorld(p.gameObject, world, out _))
                 .OrderByDescending(p => filter.ContainsTag(p.KPrefabID.PrefabTag))
                 .ThenBy(p => (p.transform.position - target.transform.position).sqrMagnitude).ThenBy(p => p.KPrefabID.InstanceID);
@@ -130,18 +132,29 @@ namespace OniPlayerTests
                 var locker = target.GetComponent<StorageLocker>();
                 float free = Math.Min(target.RemainingCapacity(), isTile && tileState != null
                     ? tileState.MaxCapacity - tileState.AmountStored : (locker?.UserMaxCapacity ?? 0) - target.MassStored());
-                var opposite = candidates.Where(p => !InRange(p)).ToLookup(p => p.KPrefabID.PrefabTag);
-                source = allowed.FirstOrDefault(p => p.PrimaryElement.Mass < free && opposite.Contains(p.KPrefabID.PrefabTag));
-                if (source != null) excluded = opposite[source.KPrefabID.PrefabTag].First();
-                else if (fixture.PrepareRefusalPiles)
+                int outside = (int)Facts["outsideWorld"]!;
+                // A worker can already carry stock from the exterior when assigned the interior fetch.
+                // Count competing loose stacks in both linked worlds before preferring a material.
+                var stock = loose.Where(p => StorageBinFixture.InWorld(p.gameObject, world, out _) ||
+                    (isTile && StorageBinFixture.InWorld(p.gameObject, outside, out _))).ToLookup(p => p.KPrefabID.PrefabTag);
+                var groups = candidates.GroupBy(p => p.KPrefabID.PrefabTag).OrderBy(g => stock[g.Key].Count())
+                    .ThenBy(g => stock[g.Key].Sum(p => p.PrimaryElement.Mass)).ThenBy(g => g.Key.Name, StringComparer.Ordinal);
+                source = null;
+                foreach (var group in groups)
                 {
-                    source = allowed.FirstOrDefault(p => p.ReservedAmount == 0 && p.UnreservedFetchAmount == p.PrimaryElement.Mass &&
+                    excluded = group.FirstOrDefault(p => !InRange(p));
+                    if (excluded != null && (source = group.FirstOrDefault(p => InRange(p) && p.PrimaryElement.Mass < free)) != null)
+                        break;
+                    excluded = null;
+                    if (!fixture.PrepareRefusalPiles) continue;
+                    source = group.FirstOrDefault(p => InRange(p) && p.ReservedAmount == 0 && p.UnreservedFetchAmount == p.PrimaryElement.Mass &&
                         p.PrimaryElement.Mass >= 10 && p.PrimaryElement.Mass - 5 < free && high + 8 < p.PrimaryElement.Element.highTemp - 1);
                     if (source != null)
                     {
                         var receipt = new JObject();
                         choice["preparation"] = receipt;
                         excluded = PrepareExcludedSplit(source, world, high + 8, receipt);
+                        break;
                     }
                 }
                 if (source == null || excluded == null)
@@ -151,6 +164,8 @@ namespace OniPlayerTests
                 }
                 choice["excluded"] = Source(excluded);
                 choice["pairKind"] = choice["preparation"] == null ? "natural" : "prepared";
+                choice["otherLooseStacks"] = stock[source.KPrefabID.PrefabTag].Count(p => p != source && p != excluded);
+                choice["otherLooseKg"] = stock[source.KPrefabID.PrefabTag].Where(p => p != source && p != excluded).Sum(p => p.PrimaryElement.Mass);
                 if (!CanPrepare()) throw new InvalidOperationException("The private filter pair no longer owns the grounded fixture.");
                 StorageDeliveryTrial.MarkReloadSources(target, source, excluded);
             }
@@ -175,6 +190,17 @@ namespace OniPlayerTests
                     choice["issue"] = "The restored target has insufficient effective capacity for the opposed material controls.";
                     return;
                 }
+                if (!isTile)
+                {
+                    if (target.GetOnlyFetchMarkedItems()) target.SetOnlyFetchMarkedItems(false);
+                    if (target.GetOnlyFetchMarkedItems()) throw new InvalidOperationException("The private bin could not enable ordinary collection.");
+                    choice["sweepOnly"] = false;
+                }
+                // Sweep eligibility branches before vanilla preconditions. Drive the ordinary fetch route with only the target's filter.
+                if (!CanPrepare()) throw new InvalidOperationException("The private filter pair no longer owns the grounded fixture.");
+                source.GetComponent<Clearable>().CancelClearing();
+                if (!CanPrepare()) throw new InvalidOperationException("The private filter pair no longer owns the grounded fixture.");
+                excluded!.GetComponent<Clearable>().CancelClearing();
                 choice["offeredAt"] = GameClock.Instance.GetTimeAsDouble();
             }
             if (isTile)
@@ -182,8 +208,7 @@ namespace OniPlayerTests
                 if (tileState!.TargetTag != tag) tileState.SetTargetItem(tag);
             }
             else if (!filter.ContainsTag(tag)) filter.AddTagToFilter(tag);
-            if (excluded != null && CanPrepare()) excluded.GetComponent<Clearable>().MarkForClear(false, false);
-            if (CanPrepare()) source.GetComponent<Clearable>().MarkForClear(false, false);
+            if (!fixture.VerifyReloadedFilter && CanPrepare()) source.GetComponent<Clearable>().MarkForClear(false, false);
 
             JObject Source(Pickupable item) => new JObject { ["source"] = item.KPrefabID.InstanceID, ["cell"] = Grid.PosToCell(item.gameObject),
                 ["world"] = world, ["element"] = item.PrimaryElement.ElementID.ToString(), ["kelvin"] = item.PrimaryElement.Temperature,

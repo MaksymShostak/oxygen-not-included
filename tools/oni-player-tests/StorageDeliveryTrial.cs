@@ -31,12 +31,14 @@ namespace OniPlayerTests
         private readonly Dictionary<int, int> lineage = new Dictionary<int, int>();
         private readonly Dictionary<Storage, (int Included, int Excluded)> reloadSources = new Dictionary<Storage, (int, int)>();
         private readonly HashSet<int> reloadRefusals = new HashSet<int>();
+        private MethodInfo? reloadGate, reloadReach, reloadCandidate, reloadSweep;
         private readonly Dictionary<int, int> parentStack = new Dictionary<int, int>();
         private readonly HashSet<int> mixedStacks = new HashSet<int>();
         private readonly Dictionary<FetchChore, Job> jobs = new Dictionary<FetchChore, Job>();
         private readonly HashSet<string> seenDecisions = new HashSet<string>();
         private readonly List<MethodBase> hooks = new List<MethodBase>();
         private JArray transfers = new JArray(), decisions = new JArray(), fallbackTransfers = new JArray();
+        private readonly JArray reloadSweepObservations = new JArray();
         private static readonly MethodInfo CompleteMethod = AccessTools.DeclaredMethod(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete");
         private static readonly MethodInfo TakeMethod = AccessTools.DeclaredMethod(typeof(Pickupable), "Take", new[] { typeof(float) });
         private static readonly MethodInfo StoreMethod = AccessTools.DeclaredMethod(typeof(Storage), "Store",
@@ -332,8 +334,8 @@ namespace OniPlayerTests
         {
             var target = AccessTools.DeclaredMethod(typeof(FetchManager), "IsFetchablePickup",
                 new[] { typeof(Pickupable), typeof(FetchChore), typeof(Storage) });
-            var product = AccessTools.DeclaredMethod(limitType.Assembly.GetType(
-                "DeliveryTemperatureLimit.KleiDirectDeliveryEligibilityPatches", true), "IsFetchablePickupPostfix");
+            var patches = limitType.Assembly.GetType("DeliveryTemperatureLimit.KleiDirectDeliveryEligibilityPatches", true);
+            var product = AccessTools.DeclaredMethod(patches, "IsFetchablePickupPostfix");
             var registration = Harmony.GetPatchInfo(target)?.Postfixes.SingleOrDefault(p => p.PatchMethod == product)
                 ?? throw new InvalidOperationException("The shipped temperature postfix is not present on the native fetch decision.");
             var before = AccessTools.DeclaredMethod(typeof(StorageDeliveryTrial), nameof(BeforeProduct));
@@ -352,6 +354,51 @@ namespace OniPlayerTests
             if (index < 1 || index + 1 >= order.Count || order[index - 1] != before || order[index + 1] != after ||
                 PatchProcessor.GetSortedPatchMethods(target, info.Finalizers.ToArray()).Last() != final)
                 throw new InvalidOperationException("The active Harmony ordering cannot isolate the product's native eligibility decision.");
+            if (persistence?.VerifyReloadedFilter != true) return;
+
+            reloadGate = AccessTools.DeclaredMethod(patches, "IsPickupAllowedForFetchChore", new[] { typeof(FetchChore), typeof(Pickupable) });
+            reloadReach = AccessTools.DeclaredMethod(patches, "CanReachAndPickupTemperatureIsAllowed",
+                new[] { typeof(ChoreConsumer), typeof(IApproachable), typeof(FetchChore) });
+            MethodInfo? Resolve(string name) => AccessTools.DeclaredMethod(patches, name, Type.EmptyTypes)?.Invoke(null, null) as MethodInfo;
+            reloadCandidate = Resolve("ResolveFetchAreaChoreCandidateDelegateTarget");
+            reloadSweep = Resolve("ResolveClearableManagerEvaluateFetchRangeTarget");
+            if (reloadGate == null || reloadReach == null || reloadCandidate == null || reloadSweep == null ||
+                Harmony.GetPatchInfo(reloadGate)?.Owners.Any() == true ||
+                Harmony.GetPatchInfo(reloadCandidate)?.Transpilers.Any(p => p.PatchMethod.DeclaringType == patches &&
+                    p.PatchMethod.Name == "FetchAreaCandidateDelegateTranspiler") != true ||
+                Harmony.GetPatchInfo(reloadSweep)?.Transpilers.Any(p => p.PatchMethod.DeclaringType == patches &&
+                    p.PatchMethod.Name == "ClearableManagerEvaluateFetchRangeTranspiler") != true)
+                throw new InvalidOperationException("The restored-filter observer cannot identify the shipped native candidate routes.");
+            hooks.Add(reloadGate);
+            harmony.Patch(reloadGate, postfix: new HarmonyMethod(typeof(StorageDeliveryTrial), nameof(ObserveReloadGate)));
+        }
+
+        private static void ObserveReloadGate(FetchChore fetchChore, Pickupable pickupable, bool __result, bool __runOriginal)
+        {
+            var t = active;
+            if (t?.reloadGate == null || !__runOriginal || fetchChore?.destination == null || pickupable == null ||
+                pickupable.KPrefabID == null || !Live || !t.reloadSources.TryGetValue(fetchChore.destination, out var selected) ||
+                t.Root(pickupable) != selected.Excluded) return;
+            try
+            {
+                var e = new Eligibility(selected.Excluded, pickupable, fetchChore.destination);
+                var element = pickupable.PrimaryElement;
+                if (element == null) return;
+                e.Kelvin = element.Temperature; e.Element = element.ElementID;
+                if (NativePatchCallers.HasDirectCallers(t.reloadGate, t.reloadReach!, t.reloadCandidate!))
+                {
+                    // This genuine product helper is reached only after the wrapper's real native CanReach returned true.
+                    e.Before = true; e.After = __result;
+                    t.RecordRestoredDecision(e, __result, true, "fetch-area-reach");
+                }
+                else if (t.reloadSweepObservations.Count < 8 && NativePatchCallers.DirectCaller(t.reloadGate) == t.reloadSweep)
+                {
+                    // The sweep join is earlier than the native preconditions, so this is diagnostics only.
+                    t.reloadSweepObservations.Add(new JObject { ["binId"] = e.Bin, ["source"] = e.Root, ["kelvin"] = e.Kelvin,
+                        ["allowedByProduct"] = __result, ["time"] = Now });
+                }
+            }
+            catch (Exception) { t.lost = true; }
         }
 
         private static void BeginDecision(Pickupable pickup, Storage destination, out Eligibility? __state)
@@ -402,16 +449,7 @@ namespace OniPlayerTests
                 var e = __state;
                 if (t.persistence?.VerifyReloadedFilter == true)
                 {
-                    var state = t.persistence.ObserveFilter(e.Destination, e.Pickup.KPrefabID.PrefabTag);
-                    if ((bool?)state["settled"] != true || (bool?)state["grounded"] != true || !((float?)state["freeKg"] > 0) ||
-                        (int?)state["highK"] <= 0 ||
-                        ((int)e.Kelvin >= (int)state["lowK"]! && (int)e.Kelvin < (int)state["highK"]!) ||
-                        !__runOriginal || !e.Before) return;
-                    if (!t.seenDecisions.Add(e.Bin + "/" + e.Root + "/" + e.After + "/" + __result)) return;
-                    if (!e.After && !__result) t.reloadRefusals.Add(e.Bin);
-                    t.decisions.Add(new JObject { ["source"] = e.Root, ["element"] = e.Element.ToString(), ["kelvin"] = e.Kelvin,
-                        ["binId"] = e.Bin, ["world"] = e.World, ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After,
-                        ["allowed"] = __result, ["originalRan"] = __runOriginal, ["filterState"] = state, ["time"] = Now });
+                    t.RecordRestoredDecision(e, __result, __runOriginal, "fetch-manager");
                     return;
                 }
                 string key = e.Root + "/" + e.Before + "/" + e.After + "/" + __result + "/" + __runOriginal + "/" + (e.Kelvin >= t.high);
@@ -429,6 +467,19 @@ namespace OniPlayerTests
                     t.hotRefused = true;
             }
             catch (Exception) { t.lost = true; }
+        }
+
+        private void RecordRestoredDecision(Eligibility e, bool result, bool originalRan, string route)
+        {
+            var state = persistence!.ObserveFilter(e.Destination, e.Pickup.KPrefabID.PrefabTag);
+            if ((bool?)state["settled"] != true || (bool?)state["grounded"] != true || !((float?)state["freeKg"] > 0) ||
+                (int?)state["highK"] <= 0 || ((int)e.Kelvin >= (int)state["lowK"]! && (int)e.Kelvin < (int)state["highK"]!) ||
+                !originalRan || !e.Before) return;
+            if (!seenDecisions.Add(e.Bin + "/" + e.Root + "/" + e.After + "/" + result)) return;
+            if (!e.After && !result) reloadRefusals.Add(e.Bin);
+            decisions.Add(new JObject { ["source"] = e.Root, ["element"] = e.Element.ToString(), ["kelvin"] = e.Kelvin,
+                ["binId"] = e.Bin, ["world"] = e.World, ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After,
+                ["allowed"] = result, ["originalRan"] = originalRan, ["filterState"] = state, ["time"] = Now, ["eligibilityRoute"] = route });
         }
 
         private static void AfterBegin(FetchChore __instance, Chore.Precondition.Context context, bool __runOriginal)
@@ -691,7 +742,10 @@ namespace OniPlayerTests
                 var report = new JObject { ["startTime"] = start, ["endTime"] = end, ["lost"] = (firstLoss.HasValue && firstLoss.Value <= end) || storing,
                     ["transfers"] = new JArray(transfers.Concat(fallbackTransfers).Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone())) };
                 if (persistence.VerifyReloadedFilter)
+                {
                     report["filterDecisions"] = new JArray(decisions.Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone()));
+                    report["sweepGateObservations"] = new JArray(reloadSweepObservations.Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone()));
+                }
                 return report;
             }
             if (construction != null)
