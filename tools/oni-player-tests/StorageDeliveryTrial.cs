@@ -29,6 +29,7 @@ namespace OniPlayerTests
         private readonly Tag ceramic;
         private readonly int world, binId, cell, low, high, coldId, hotId, seconds;
         private readonly Dictionary<int, int> lineage = new Dictionary<int, int>();
+        private readonly Dictionary<int, ConstructionStack> constructionStacks = new Dictionary<int, ConstructionStack>();
         private readonly Dictionary<Storage, (int Included, int Excluded)> reloadSources = new Dictionary<Storage, (int, int)>();
         private readonly HashSet<int> reloadRefusals = new HashSet<int>();
         private MethodInfo? reloadGate, reloadReach, reloadCandidate, reloadSweep;
@@ -94,7 +95,11 @@ namespace OniPlayerTests
             (int?)plan[key] ?? throw new InvalidOperationException("Missing bin trial role or bound.");
         private static double Now => GameClock.Instance.GetTimeAsDouble();
         private static int Id(Pickupable item) => item.KPrefabID.InstanceID;
-        private int Root(Pickupable item) => lineage.TryGetValue(Id(item), out var root) ? root : -1;
+        private int Root(Pickupable item)
+        {
+            if (construction != null) return KnownConstructionStack(item)?.Roots is { Length: 1 } roots ? roots[0] : -1;
+            return lineage.TryGetValue(Id(item), out var root) ? root : -1;
+        }
         private static bool Live => active != null && active.ownsFixture();
         private int Bound(string name) => (int)limitType.GetProperty(name)!.GetValue(limits);
         private bool Tracks(Storage destination) => destination != null &&
@@ -124,7 +129,12 @@ namespace OniPlayerTests
             active = trial;
             try
             {
-                foreach (string role in new[] { "coldId", "middleId", "hotId" }) { int id = Read(plan, role); trial.lineage.Add(id, id); }
+                foreach (string role in new[] { "cold", "middle", "hot" })
+                {
+                    int id = Read(plan, role + "Id");
+                    var source = FixtureCeramicPile.Find(id, Read(plan, role + "Cell"), trial.world);
+                    trial.RememberConstructionStack(source, new[] { id });
+                }
                 trial.phase = "setup";
                 trial.Install();
                 trial.Add(typeof(Constructable), "OnFetchListComplete", Type.EmptyTypes, null, nameof(AfterConstructionFetch));
@@ -300,7 +310,12 @@ namespace OniPlayerTests
             Add(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete", new[] { typeof(List<Pickupable>) },
                 nameof(BeforeDelivery), null, nameof(EndDelivery));
             Add(typeof(Pickupable), "Take", new[] { typeof(float) }, nameof(BeforeTake), nameof(AfterTake));
-            Add(typeof(Pickupable), "Absorb", new[] { typeof(Pickupable) }, nameof(BeforeAbsorb), null);
+            Add(typeof(Pickupable), "Absorb", new[] { typeof(Pickupable) }, nameof(BeforeAbsorb), construction == null ? null : nameof(AfterAbsorb));
+            if (construction != null)
+            {
+                Add(typeof(Pickupable), "OnSpawn", Type.EmptyTypes, nameof(InvalidateConstructionPickup), null);
+                Add(typeof(Pickupable), "OnCleanUp", Type.EmptyTypes, nameof(InvalidateConstructionPickup), null);
+            }
             Add(typeof(Storage), "TryTransferPartialChunkByMerge", new[] { typeof(Storage), typeof(GameObject), typeof(PrimaryElement),
                 typeof(float), typeof(bool), typeof(bool) }, nameof(BeforePartialMerge), nameof(AfterPartialMerge));
             Add(typeof(Storage), "Store", new[] { typeof(GameObject), typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
@@ -545,15 +560,81 @@ namespace OniPlayerTests
             t.delivering = __state;
         }
 
-        private static void BeforeTake(Pickupable __instance, out int __state)
+        private sealed class ConstructionStack
         {
-            var t = active;
-            __state = t != null && __instance.KPrefabID != null ? t.Root(__instance) : -1;
-            if (t?.persistence != null && !t.persistence.VerifyReloadedFilter) __state = t.delivering != null && __instance.KPrefabID != null &&
-                t.delivering.Inputs.Any(p => ReferenceEquals(p, __instance)) ? Id(__instance) : -1;
+            internal readonly Pickupable Pickup;
+            internal readonly int Id;
+            internal readonly float Mass;
+            internal readonly int[] Roots;
+
+            internal ConstructionStack(Pickupable pickup, int id, float mass, int[] roots)
+            { Pickup = pickup; Id = id; Mass = mass; Roots = roots; }
         }
 
-        private static void AfterTake(Pickupable __instance, Pickupable? __result, int __state, bool __runOriginal)
+        private readonly struct TakeObservation
+        {
+            internal readonly int Root;
+            internal readonly ConstructionStack? Stack;
+            internal TakeObservation(int root, ConstructionStack? stack) { Root = root; Stack = stack; }
+        }
+
+        private static bool CloseMass(float first, float second) =>
+            !float.IsNaN(first) && !float.IsInfinity(first) && !float.IsNaN(second) && !float.IsInfinity(second) &&
+            Math.Abs(first - second) <= Math.Max(0.001f, Math.Abs(second) * 0.0001f);
+
+        private ConstructionStack? KnownConstructionStack(Pickupable item)
+        {
+            if (item == null || item.KPrefabID == null || !constructionStacks.TryGetValue(Id(item), out var known)) return null;
+            var element = item.PrimaryElement;
+            if (ReferenceEquals(known.Pickup, item) && element != null && element.ElementID == SimHashes.Ceramic &&
+                element.Mass > 0 && CloseMass(element.Mass, known.Mass)) return known;
+            constructionStacks.Remove(Id(item));
+            return null;
+        }
+
+        private void RememberConstructionStack(Pickupable item, int[] roots)
+        {
+            if (item == null || item.KPrefabID == null) return;
+            int id = Id(item);
+            var element = item.PrimaryElement;
+            float mass = element == null ? 0 : element.Mass;
+            if (id < 0 || element == null || element.ElementID != SimHashes.Ceramic || !(mass > 0) || float.IsInfinity(mass) ||
+                roots.Length < 1 || roots.Length > 3 || (!constructionStacks.ContainsKey(id) && constructionStacks.Count >= 512))
+            {
+                constructionStacks.Remove(id);
+                return;
+            }
+            constructionStacks[id] = new ConstructionStack(item, id, mass, roots);
+        }
+
+        private static void InvalidateConstructionPickup(Pickupable __instance)
+        {
+            var t = active;
+            if (t?.construction == null) return;
+            try
+            {
+                if (__instance.KPrefabID != null) t.constructionStacks.Remove(Id(__instance));
+            }
+            catch (Exception) { t.lost = true; }
+        }
+
+        private static void BeforeTake(Pickupable __instance, out TakeObservation __state)
+        {
+            var t = active;
+            if (t?.construction != null)
+            {
+                __state = default;
+                try { __state = new TakeObservation(-1, t.KnownConstructionStack(__instance)); }
+                catch (Exception) { t.lost = true; }
+                return;
+            }
+            int root = t != null && __instance.KPrefabID != null ? t.Root(__instance) : -1;
+            if (t?.persistence != null && !t.persistence.VerifyReloadedFilter) root = t.delivering != null && __instance.KPrefabID != null &&
+                t.delivering.Inputs.Any(p => ReferenceEquals(p, __instance)) ? Id(__instance) : -1;
+            __state = new TakeObservation(root, null);
+        }
+
+        private static void AfterTake(Pickupable __instance, Pickupable? __result, TakeObservation __state, bool __runOriginal)
         {
             var t = active;
             if (t == null || !__runOriginal || __result == null) return;
@@ -561,24 +642,77 @@ namespace OniPlayerTests
             {
                 if (t.delivering != null && t.delivering.Inputs.Any(p => ReferenceEquals(p, __instance)) &&
                     NativePatchCallers.DirectCaller(TakeMethod) == CompleteMethod) t.delivering.Taken = __result;
-                if (__state < 0) return;
+                if (t.construction != null)
+                {
+                    InvalidateConstructionPickup(__instance);
+                    InvalidateConstructionPickup(__result);
+                    var stack = __state.Stack;
+                    if (stack == null) return;
+                    if (__instance == null || !ReferenceEquals(__instance, stack.Pickup) ||
+                        __instance.KPrefabID == null || Id(__instance) != stack.Id) return;
+                    var resultElement = __result.PrimaryElement;
+                    var originalElement = __instance.PrimaryElement;
+                    if (resultElement == null || resultElement.ElementID != SimHashes.Ceramic ||
+                        originalElement == null || originalElement.ElementID != SimHashes.Ceramic) return;
+                    bool whole = ReferenceEquals(__instance, __result);
+                    if (resultElement.Mass <= 0 || (!whole && originalElement.Mass <= 0)) return;
+                    float measuredMass = whole ? resultElement.Mass : originalElement.Mass + resultElement.Mass;
+                    if (!CloseMass(measuredMass, stack.Mass)) return;
+                    t.RememberConstructionStack(__result, stack.Roots);
+                    if (!whole) t.RememberConstructionStack(__instance, stack.Roots);
+                    return;
+                }
+                if (__state.Root < 0) return;
                 if (__result.KPrefabID == null || Id(__result) < 0 || t.lineage.Count >= 512) { t.lost = true; return; }
-                t.lineage[Id(__result)] = __state;
+                t.lineage[Id(__result)] = __state.Root;
                 if (Id(__result) != Id(__instance)) t.parentStack[Id(__result)] = Id(__instance);
             }
             catch (Exception) { t.lost = true; }
         }
 
-        private static void BeforeAbsorb(Pickupable __instance, Pickupable pickupable)
+        private static void BeforeAbsorb(Pickupable __instance, Pickupable pickupable,
+            out (ConstructionStack? Receiver, ConstructionStack? Donor) __state)
         {
+            __state = default;
             var t = active;
             if (t == null || (t.persistence != null && !t.persistence.VerifyReloadedFilter) || __instance.KPrefabID == null || pickupable == null || pickupable.KPrefabID == null) return;
+            if (t.construction != null)
+            {
+                try
+                {
+                    __state = (t.KnownConstructionStack(__instance), t.KnownConstructionStack(pickupable));
+                    // Re-establish provenance only after a measured native merge of two known stacks.
+                    InvalidateConstructionPickup(__instance);
+                    InvalidateConstructionPickup(pickupable);
+                }
+                catch (Exception) { t.lost = true; }
+                return;
+            }
             // A merge with other material makes the surviving stack unsuitable as proof of one marked source.
             int a = t.Root(__instance), b = t.Root(pickupable);
             if ((a >= 0 || b >= 0) && Id(__instance) != Id(pickupable))
             { t.mixedStacks.Add(Id(__instance)); t.mixedStacks.Add(Id(pickupable)); }
             if (a != b)
             { t.lineage.Remove(Id(__instance)); t.lineage.Remove(Id(pickupable)); }
+        }
+
+        private static void AfterAbsorb(Pickupable __instance, Pickupable pickupable,
+            (ConstructionStack? Receiver, ConstructionStack? Donor) __state, bool __runOriginal)
+        {
+            var t = active;
+            var receiver = __state.Receiver;
+            var donor = __state.Donor;
+            if (!__runOriginal || t?.construction == null || receiver == null || donor == null) return;
+            try
+            {
+                if (__instance == null || __instance.KPrefabID == null || Id(__instance) != receiver.Id ||
+                    !ReferenceEquals(__instance, receiver.Pickup) || !ReferenceEquals(pickupable, donor.Pickup) || receiver.Id == donor.Id ||
+                    (pickupable != null && !pickupable.wasAbsorbed)) return;
+                var element = __instance.PrimaryElement;
+                if (element == null || !CloseMass(element.Mass, receiver.Mass + donor.Mass)) return;
+                t.RememberConstructionStack(__instance, receiver.Roots.Concat(donor.Roots).Distinct().OrderBy(id => id).ToArray());
+            }
+            catch (Exception) { t.lost = true; }
         }
 
         private sealed class Deposit
@@ -594,6 +728,7 @@ namespace OniPlayerTests
             internal int? EffectiveHighK;
             internal int? PersistedLowK;
             internal SimHashes Element;
+            internal int[]? PossibleSources;
         }
 
         private bool DescendedFrom(int item, int source)
@@ -619,11 +754,11 @@ namespace OniPlayerTests
             {
                 var pickup = source_go.GetComponent<Pickupable>();
                 var ids = new List<int>();
-                if (pickup != null && t.Root(pickup) >= 0) ids.Add(Id(pickup));
+                if (pickup != null && (t.Root(pickup) >= 0 || t.KnownConstructionStack(pickup) != null)) ids.Add(Id(pickup));
                 foreach (var item in dest_storage.items)
                 {
                     var stored = item == null ? null : item.GetComponent<Pickupable>();
-                    if (stored != null && t.Root(stored) >= 0) ids.Add(Id(stored));
+                    if (stored != null && (t.Root(stored) >= 0 || t.KnownConstructionStack(stored) != null)) ids.Add(Id(stored));
                 }
                 if (ids.Count != 0 || t.Tracks(dest_storage)) __state = ids;
             }
@@ -635,7 +770,7 @@ namespace OniPlayerTests
             var t = active;
             if (t == null || !__runOriginal || !__result || __state == null) return;
             // This native path exchanges mass and heat directly, without passing through Take, Absorb or Store.
-            foreach (int id in __state) { t.lineage.Remove(id); t.mixedStacks.Add(id); }
+            foreach (int id in __state) { t.lineage.Remove(id); t.mixedStacks.Add(id); t.constructionStacks.Remove(id); }
             t.lost = true;
         }
 
@@ -661,6 +796,7 @@ namespace OniPlayerTests
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
                     Element = e.ElementID, Before = __instance.GetMassAvailable(e.ElementID), NativeTakeStore = paired, Assignment = assignment, TileMaterial = t.TileMaterial(),
                     ConstructionSite = t.construction?.ObserveSite(),
+                    PossibleSources = t.construction == null ? null : t.KnownConstructionStack(pickup)?.Roots,
                     FilterState = t.persistence?.VerifyReloadedFilter == true ? t.persistence.ObserveFilter(__instance, pickup.KPrefabID.PrefabTag) : null,
                     EffectiveHighK = persisted?.High ?? (t.afterUiClear ? t.Bound("HighLimit") : (int?)null), PersistedLowK = persisted?.Low,
                     SelectedLineage = assignment != null && t.DescendedFrom(Id(pickup), assignment.PickedItem) };
@@ -692,6 +828,8 @@ namespace OniPlayerTests
                     ["generation"] = job?.Generation ?? 0, ["pickedItem"] = job?.PickedItem ?? -1, ["selectedLineage"] = __state.SelectedLineage,
                     ["beforeKg"] = __state.Before, ["afterKg"] = after, ["choreStart"] = job?.Started ?? -1,
                     ["worker"] = job?.Worker ?? -1, ["chore"] = job?.Chore ?? -1, ["time"] = Now });
+                if (__state.PossibleSources is { } sources && sources.Length > 1)
+                    ((JObject)rows[rows.Count - 1]!)["possibleSources"] = new JArray(sources);
                 if (t.persistence != null)
                 {
                     var recorded = (JObject)rows[rows.Count - 1]!;
