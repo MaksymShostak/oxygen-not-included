@@ -1,10 +1,41 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
 public sealed class SaveReloadEvidenceTests
 {
+    [Test]
+    [Arguments(null, null, null, "passed")]
+    [Arguments(null, true, false, "invalid")]
+    [Arguments("fetch-manager", null, null, "passed")]
+    [Arguments("fetch-area-reach", true, false, "passed")]
+    [Arguments("fetch-area-reach", null, false, "inconclusive")]
+    [Arguments("fetch-area-reach", true, null, "inconclusive")]
+    [Arguments("fetch-area-reach", false, false, "inconclusive")]
+    [Arguments("fetch-area-reach", true, true, "inconclusive")]
+    [Arguments("unrecognized", true, false, "invalid")]
+    [Arguments("sweep-gate", true, false, "invalid")]
+    public async Task ReloadedRefusal_ReplaysTheNativeEligibilityRouteForBothTargets(string? route, bool? loose, bool? marked, string expected)
+    {
+        var (plan, facts, disk) = CreatePersistenceCase("filter-controls-current");
+        foreach (int target in new[] { 0, 1 })
+        {
+            var copy = JsonNode.Parse(facts.GetRawText())!.AsObject();
+            var row = copy["supply"]!["filterDecisions"]![target]!.AsObject();
+            if (route != null) row["eligibilityRoute"] = route;
+            if (loose.HasValue) row["loosePickup"] = loose.Value;
+            if (marked.HasValue) row["markedForMove"] = marked.Value;
+            var observations = JsonSerializer.SerializeToElement(copy);
+            SmokeVerdict Replay() => SaveReloadEvidence.Evaluate(plan, observations, disk, 764961,
+                SaveReloadEvidence.EvaluationVersion(plan)).ReloadedFilter!;
+            if (expected == "invalid")
+                await Assert.That(() => Replay()).Throws<InvalidDataException>();
+            else await Assert.That(Replay().Status).IsEqualTo(expected);
+        }
+    }
+
     [Test]
     public async Task Reassessment_ListsOnlyWorkersQualifyingForTheChosenTileAndMaterial()
     {

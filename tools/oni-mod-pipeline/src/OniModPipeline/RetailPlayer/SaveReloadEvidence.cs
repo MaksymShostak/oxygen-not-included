@@ -251,6 +251,7 @@ internal static class SaveReloadEvidence
     {
         if (!supply.TryGetProperty("filterDecisions", out var decisions) || decisions.ValueKind != JsonValueKind.Array)
             return new("inconclusive", "The observer did not report native restored-filter decisions.");
+        var nativeDecisions = decisions.EnumerateArray().Where(HasNativeEligibility).ToArray();
         double start = supply.GetProperty("startTime").GetDouble(), end = supply.GetProperty("endTime").GetDouble();
         double entered = boarding.GetProperty("enteredAt").GetDouble();
         var tile = reloaded.GetProperty("tile");
@@ -301,7 +302,7 @@ internal static class SaveReloadEvidence
                 True(state, "settled") && True(state, "grounded") && HasHeadroom(state, 0) && state.GetProperty("craftId").GetInt32() == craft &&
                 state.GetProperty("lowK").GetInt32() == low && state.GetProperty("highK").GetInt32() == high;
 
-            var qualified = decisions.EnumerateArray().Where(d =>
+            var qualified = nativeDecisions.Where(d =>
                 Matches(d, rejected) && d.GetProperty("time").GetDouble() >= offeredAt && d.GetProperty("time").GetDouble() <= end &&
                 d.GetProperty("kelvin").GetDouble() is var kelvin && double.IsFinite(kelvin) && kelvin >= 0 &&
                 !StorageBinDelivery.Allows(role, kelvin) && True(d, "originalRan") && True(d, "beforeProduct")).ToArray();
@@ -317,6 +318,25 @@ internal static class SaveReloadEvidence
                 incomplete ??= new("inconclusive", $"Restored {name} controls observed: attributed refusal={refused}, traced in-range delivery={supplied}.");
         }
         return incomplete ?? new("passed", "Both restored destinations rejected otherwise eligible out-of-range material and received a traced in-range Duplicant delivery.");
+    }
+
+    private static bool HasNativeEligibility(JsonElement decision)
+    {
+        // Earlier v4 records observed only the complete FetchManager decision and omitted the route.
+        if (!decision.TryGetProperty("eligibilityRoute", out var route))
+        {
+            if (decision.TryGetProperty("loosePickup", out _) || decision.TryGetProperty("markedForMove", out _))
+                throw new InvalidDataException("A pickup carrying fetch-area eligibility facts requires its recorded route.");
+            return true;
+        }
+        if (route.ValueKind == JsonValueKind.String)
+        {
+            if (route.GetString() == "fetch-manager") return true;
+            if (route.GetString() == "fetch-area-reach")
+                return True(decision, "loosePickup") && decision.TryGetProperty("markedForMove", out var marked) &&
+                    marked.ValueKind == JsonValueKind.False;
+        }
+        throw new InvalidDataException("Unknown native restored-filter eligibility route.");
     }
 
     private static bool ValidRefusalPreparation(SaveReloadPlan plan, StorageBinPlan role, JsonElement chosen, JsonElement excluded,

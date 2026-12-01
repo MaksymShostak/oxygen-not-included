@@ -387,9 +387,13 @@ namespace OniPlayerTests
                 e.Kelvin = element.Temperature; e.Element = element.ElementID;
                 if (NativePatchCallers.HasDirectCallers(t.reloadGate, t.reloadReach!, t.reloadCandidate!))
                 {
-                    // This genuine product helper is reached only after the wrapper's real native CanReach returned true.
+                    // This helper follows native CanReach. The original continuation still rejects marked-for-move
+                    // items and checks stored pickups again, so only a live loose pickup can qualify here.
+                    bool loose = ReferenceEquals(pickupable.storage, null);
+                    bool markedForMove = pickupable.KPrefabID.HasTag(GameTags.MarkedForMove);
+                    if (!pickupable.gameObject.activeInHierarchy || !loose || markedForMove) return;
                     e.Before = true; e.After = __result;
-                    t.RecordRestoredDecision(e, __result, true, "fetch-area-reach");
+                    t.RecordRestoredDecision(e, __result, true, "fetch-area-reach", loose, markedForMove);
                 }
                 else if (t.reloadSweepObservations.Count < 8 && NativePatchCallers.DirectCaller(t.reloadGate) == t.reloadSweep)
                 {
@@ -469,7 +473,8 @@ namespace OniPlayerTests
             catch (Exception) { t.lost = true; }
         }
 
-        private void RecordRestoredDecision(Eligibility e, bool result, bool originalRan, string route)
+        private void RecordRestoredDecision(Eligibility e, bool result, bool originalRan, string route,
+            bool? loosePickup = null, bool? markedForMove = null)
         {
             var state = persistence!.ObserveFilter(e.Destination, e.Pickup.KPrefabID.PrefabTag);
             if ((bool?)state["settled"] != true || (bool?)state["grounded"] != true || !((float?)state["freeKg"] > 0) ||
@@ -477,9 +482,12 @@ namespace OniPlayerTests
                 !originalRan || !e.Before) return;
             if (!seenDecisions.Add(e.Bin + "/" + e.Root + "/" + e.After + "/" + result)) return;
             if (!e.After && !result) reloadRefusals.Add(e.Bin);
-            decisions.Add(new JObject { ["source"] = e.Root, ["element"] = e.Element.ToString(), ["kelvin"] = e.Kelvin,
+            var decision = new JObject { ["source"] = e.Root, ["element"] = e.Element.ToString(), ["kelvin"] = e.Kelvin,
                 ["binId"] = e.Bin, ["world"] = e.World, ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After,
-                ["allowed"] = result, ["originalRan"] = originalRan, ["filterState"] = state, ["time"] = Now, ["eligibilityRoute"] = route });
+                ["allowed"] = result, ["originalRan"] = originalRan, ["filterState"] = state, ["time"] = Now, ["eligibilityRoute"] = route };
+            if (loosePickup.HasValue) decision["loosePickup"] = loosePickup.Value;
+            if (markedForMove.HasValue) decision["markedForMove"] = markedForMove.Value;
+            decisions.Add(decision);
         }
 
         private static void AfterBegin(FetchChore __instance, Chore.Precondition.Context context, bool __runOriginal)
