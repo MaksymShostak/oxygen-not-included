@@ -212,16 +212,38 @@ namespace OniQualification
 
         public static string Create(string path, byte[] bytes)
         {
-            using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            return CreateStaged(path, file => file.Write(bytes, 0, bytes.Length));
+        }
+
+        public static string CreateStaged(string path, Action<FileStream> write)
+        {
+            string staging = Path.Combine(Path.GetDirectoryName(path), ".oni-qualification-" + Guid.NewGuid().ToString("N") + ".tmp");
+            string identity = null;
+            try
             {
-                string identity = Identify(file.SafeFileHandle, path);
-                file.Write(bytes, 0, bytes.Length);
-                file.Flush(true);
+                using (var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.Delete))
+                {
+                    identity = Identify(file.SafeFileHandle, staging);
+                    write(file);
+                    file.Flush(true);
+                    File.Move(staging, path);
+                }
                 return identity;
+            }
+            finally
+            {
+                if (identity != null && File.Exists(staging) && !RemoveOwnedFile(staging, identity, null))
+                    throw new IOException("The temporary options staging file was replaced.");
             }
         }
 
         public static bool RemoveExact(string path, string identity, byte[] bytes)
+        {
+            if (bytes == null) throw new ArgumentNullException(nameof(bytes));
+            return RemoveOwnedFile(path, identity, bytes);
+        }
+
+        private static bool RemoveOwnedFile(string path, string identity, byte[] bytes)
         {
             const uint readAndDelete = 0x80010000;
             using (var handle = Open(path, readAndDelete, 0, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero))
@@ -233,6 +255,13 @@ namespace OniQualification
                     throw new Win32Exception(error);
                 }
                 if (Identify(handle, path) != identity) return false;
+                if (bytes == null)
+                {
+                    byte discard = 1;
+                    if (!SetFileInformationByHandle(handle, 4, ref discard, 1))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    return true;
+                }
                 using (var file = new FileStream(handle, FileAccess.Read))
                 {
                     if (file.Length != bytes.Length) return false;
@@ -259,10 +288,25 @@ function New-ConstructionOptions {
         $directory = Get-OrdinaryPath ([IO.Path]::GetDirectoryName($optionsPath))
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($directory)) | Out-Null
         $directoryIdentity = [OniQualification.OptionsCustody]::CreateOptionsDirectory($directory)
-        Assert-OptionsAbsent
-        Assert-NoPlayer
-        return @{ File = [OniQualification.OptionsCustody]::Create($optionsPath, $optionsBytes); Directory = $directoryIdentity }
+        try {
+            Assert-OptionsAbsent
+            Assert-NoPlayer
+            return @{ File = [OniQualification.OptionsCustody]::Create($optionsPath, $optionsBytes); Directory = $directoryIdentity }
+        } catch {
+            if ($directoryIdentity) { Remove-OwnedOptionsDirectory $directory $directoryIdentity }
+            throw
+        }
     } finally { $guard.Dispose() }
+}
+
+function Remove-OwnedOptionsDirectory([string] $Directory, [string] $Identity) {
+    try {
+        $directory = Get-OrdinaryPath $Directory
+        Assert-NoPlayer
+        if (![OniQualification.OptionsCustody]::RemoveEmptyDirectory($directory, $Identity)) {
+            Write-Warning "The options directory was changed or is nonempty and was preserved: $directory"
+        }
+    } catch { Write-Warning "The options directory was preserved: $($_.Exception.Message)" }
 }
 
 function Remove-ConstructionOptions([hashtable] $Identity) {
@@ -275,13 +319,7 @@ function Remove-ConstructionOptions([hashtable] $Identity) {
                 throw 'The options file changed or was replaced during the attempt.'
             }
             if ($Identity.Directory) {
-                try {
-                    $directory = Get-OrdinaryPath ([IO.Path]::GetDirectoryName($path))
-                    Assert-NoPlayer
-                    if (![OniQualification.OptionsCustody]::RemoveEmptyDirectory($directory, $Identity.Directory)) {
-                        Write-Warning "The options directory was changed or is nonempty and was preserved: $directory"
-                    }
-                } catch { Write-Warning "The options directory was preserved: $($_.Exception.Message)" }
+                Remove-OwnedOptionsDirectory ([IO.Path]::GetDirectoryName($path)) $Identity.Directory
             }
         } finally { $guard.Dispose() }
     } catch { throw "Temporary options were preserved. Inspect $optionsPath before retrying. $($_.Exception.Message)" }
@@ -303,6 +341,20 @@ function Invoke-Pipeline([string[]] $ArgumentList) {
         $process.WaitForExit()
         return @{ Code = $process.ExitCode; Output = $output }
     } finally { $process.Dispose() }
+}
+
+function Assert-ReleaseFixturePolicy {
+    $fixture = $fixtures['blueprints-delivery']
+    $inspection = Invoke-Pipeline @('test-in-game', 'inspect-inputs', '--release-fixture-manifest', $manifestPath,
+        '--candidate', $Candidate, '--candidate-digest', $CandidateDigest, '--fixture', $fixture.Path, '--fixture-sha256', $fixture.sha256)
+    if ($inspection.Code -ne 0) { throw 'The pipeline rejected the candidate release fixture policy before any player was started.' }
+    $verified = $inspection.Output | ConvertFrom-Json -AsHashtable
+    $manifestSha = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+    if ($verified.candidateRunId -cne [IO.Path]::GetFileName($Candidate) -or $verified.candidateDigest -ne $CandidateDigest -or
+        $verified.fixtureSha256 -ne $fixture.sha256 -or $verified.fixtureBytes -ne $fixture.bytes -or
+        $verified.retailFixtureManifestSha256 -ne $manifestSha) {
+        throw 'The pipeline inspected a different candidate, fixture or release manifest.'
+    }
 }
 
 function Get-ResultPath([string] $Path) {
@@ -439,19 +491,23 @@ foreach ($protected in $Candidate, $GameDirectory, $CompanionDirectory, $fixture
 $optionsPath = Get-OrdinaryPath (Join-Path $kleiRoot 'mods/config/DeliveryTemperatureLimit/config.json')
 $optionsBytes = [Text.Encoding]::UTF8.GetBytes('{"SchemaVersion":1,"TemperatureUnit":"kelvin","UnderConstructionLimit":true}')
 $manifestPath = Get-OrdinaryPath (Join-Path $fixtureRoot 'manifest.json')
-$manifest = Read-Record $manifestPath 65536
 $fixtures = @{}
-foreach ($id in 'blueprints-delivery', 'blueprints-intervening', 'proto-current', 'proto-legacy') {
-    $selected = @($manifest.fixtures | Where-Object id -CEQ $id)
-    if ($selected.Count -ne 1 -or $selected[0].file -cne [IO.Path]::GetFileName($selected[0].file) -or
-        $selected[0].sha256 -cnotmatch '^[0-9a-f]{64}$') { throw "Invalid fixture manifest entry: $id" }
-    $entry = $selected[0]
-    $entry.Path = Get-OrdinaryPath (Join-Path $fixtureRoot $entry.file)
-    if ([IO.FileInfo]::new($entry.Path).Length -ne $entry.bytes -or (Get-FileHash -LiteralPath $entry.Path -Algorithm SHA256).Hash -ne $entry.sha256) {
-        throw "Fixture bytes differ from the committed manifest: $id"
+$manifestLease = [IO.File]::OpenRead($manifestPath)
+try {
+    $manifest = Read-Record $manifestPath 65536
+    foreach ($id in 'blueprints-delivery', 'blueprints-intervening', 'proto-current', 'proto-legacy') {
+        $selected = @($manifest.fixtures | Where-Object id -CEQ $id)
+        if ($selected.Count -ne 1 -or $selected[0].file -cne [IO.Path]::GetFileName($selected[0].file) -or
+            $selected[0].sha256 -cnotmatch '^[0-9a-f]{64}$') { throw "Invalid fixture manifest entry: $id" }
+        $entry = $selected[0]
+        $entry.Path = Get-OrdinaryPath (Join-Path $fixtureRoot $entry.file)
+        if ([IO.FileInfo]::new($entry.Path).Length -ne $entry.bytes -or (Get-FileHash -LiteralPath $entry.Path -Algorithm SHA256).Hash -ne $entry.sha256) {
+            throw "Fixture bytes differ from the committed manifest: $id"
+        }
+        $fixtures[$id] = $entry
     }
-    $fixtures[$id] = $entry
-}
+    Assert-ReleaseFixturePolicy
+} finally { $manifestLease.Dispose() }
 
 $roles = [ordered]@{
     'save-current' = @{ Command = 'save-reload'; Scenario = 'save-load-temperature-limits'; Scope = 'shared-profile-save-reload'; Fixture = 'proto-current' }

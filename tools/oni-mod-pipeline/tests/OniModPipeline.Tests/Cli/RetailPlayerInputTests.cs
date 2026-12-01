@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 using MaksymShostak.OniModPipeline.Cli;
 using MaksymShostak.OniModPipeline.Diagnostics;
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
@@ -12,6 +14,26 @@ public sealed class RetailPlayerInputTests
     // Published SHA-256 vector for the three bytes "abc"; the input check verifies
     // byte identity only. Native save compatibility requires a separate player run.
     private const string FixtureHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    [Test]
+    [Arguments("match", 0)]
+    [Arguments("different-manifest", 2)]
+    [Arguments("unlisted-save", 2)]
+    public async Task InspectInputs_ChecksReleaseFixturePolicyBeforeGameLaunch(string input, int code)
+    {
+        await using var candidate = await CandidateFixture.CreateMixedAsync();
+        using var temp = new TemporaryDirectory();
+        string fixture = temp.GetPath("colony.sav"), manifest = temp.GetPath("manifest.json");
+        await File.WriteAllTextAsync(fixture, input == "unlisted-save" ? "another source" : "delivery source");
+        await File.WriteAllTextAsync(manifest, RetailAcceptanceEvidenceTests.TestFixtureManifest + (input == "different-manifest" ? "\n" : ""));
+        string sha = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(fixture)));
+        var provenance = await candidate.ReadJsonAsync<BuildProvenance>(candidate.Layout.BuildProvenancePath);
+        var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(), ["test-in-game", "inspect-inputs",
+            "--candidate", candidate.Root, "--candidate-digest", provenance.ReleaseContentDigest,
+            "--fixture", fixture, "--fixture-sha256", sha, "--release-fixture-manifest", manifest]);
+        await Assert.That(result.ExitCode).IsEqualTo(code).Because(result.StandardError);
+        if (code == 0) await Assert.That(result.StandardOutput).Contains("retailFixtureManifestSha256");
+    }
 
     [Test]
     public async Task InspectInputs_RefusesLinkedFixtureAncestorsBeforeOpeningTheCandidate()

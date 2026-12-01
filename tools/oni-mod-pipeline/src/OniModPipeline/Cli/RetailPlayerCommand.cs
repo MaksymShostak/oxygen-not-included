@@ -13,11 +13,20 @@ internal static class RetailPlayerCommand
         var command = new Command("test-in-game", "Qualify a specific mod candidate in the retail player.");
         var inspect = new Command("inspect-inputs", "Verify the candidate inventory and QA save without starting the game.");
         var inputs = new InputOptions(inspect);
+        var fixturePolicy = new Option<string?>("--release-fixture-manifest") { Description = "Require the fixture and the specified manifest to match the indexed release acceptance policy before any player starts." };
+        inspect.Options.Add(fixturePolicy);
         inspect.SetAction(async (result, token) =>
         {
             try
             {
                 var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
+                string? approvedDigest = null;
+                if (result.GetValue(fixturePolicy) is { } policyPath)
+                {
+                    var candidate = RetailAcceptanceCandidate.From(verified.Candidate);
+                    await RetailAcceptanceEvidence.ReadApprovedFixtureManifestAsync(policyPath, candidate, token, verified.Fixture).ConfigureAwait(false);
+                    approvedDigest = candidate.FixtureManifestSha256;
+                }
                 var layout = verified.Candidate.Layout;
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new
                 {
@@ -28,7 +37,7 @@ internal static class RetailPlayerCommand
                     candidateDigest = verified.Candidate.ContentDigest,
                     buildProvenanceSha256 = verified.Candidate.PreparedProvenanceSha256,
                     fixtureSha256 = verified.Fixture.Sha256,
-                    fixtureBytes = verified.Fixture.ByteLength
+                    fixtureBytes = verified.Fixture.ByteLength, retailFixtureManifestSha256 = approvedDigest
                 }));
                 return (int)PipelineExitCode.Success;
             }

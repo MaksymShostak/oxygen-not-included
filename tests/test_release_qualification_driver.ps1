@@ -9,8 +9,15 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($driver, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw "Driver parse failure: $errors" }
+$admission = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and
+    $node.GetCommandName() -eq 'Assert-ReleaseFixturePolicy' }, $true)
+$suiteWrite = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('[IO.Directory]::CreateDirectory($qaRoot)') }
+if (!$admission -or !$suiteWrite -or $admission.Extent.StartOffset -ge $suiteWrite.Extent.StartOffset) {
+    throw 'The driver must validate the candidate fixture policy before opening the suite for writes.'
+}
 foreach ($name in 'Get-OrdinaryPath', 'Read-Record', 'Enter-ProfileGuard', 'Assert-OptionsAbsent', 'Initialize-OptionsCustody',
-    'New-ConstructionOptions', 'Remove-ConstructionOptions', 'Invoke-Pipeline', 'Get-ResultPath', 'Read-QualifiedRole', 'Start-Role') {
+    'New-ConstructionOptions', 'Remove-OwnedOptionsDirectory', 'Remove-ConstructionOptions', 'Invoke-Pipeline',
+    'Assert-ReleaseFixturePolicy', 'Get-ResultPath', 'Read-QualifiedRole', 'Start-Role') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (!$definition) { throw "Missing driver routine: $name" }
     $parameters = if ($definition.Parameters) { ($definition.Parameters | ForEach-Object { $_.Extent.Text }) -join ',' } else { '' }
@@ -85,6 +92,31 @@ try {
     }
     [IO.Directory]::Delete($optionsDirectory, $false)
 
+    $directoryId = [OniQualification.OptionsCustody]::CreateOptionsDirectory($optionsDirectory)
+    $failWrite = [Action[IO.FileStream]] {
+        param($stream)
+        $stream.WriteByte(123)
+        $stream.Flush()
+        throw [IO.IOException]::new('injected flush failure')
+    }
+    Expect-Failure { [OniQualification.OptionsCustody]::CreateStaged($optionsPath, $failWrite) } 'injected flush failure'
+    if ((Test-Path -LiteralPath $optionsPath) -or [IO.Directory]::GetFileSystemEntries($optionsDirectory).Length -ne 0) {
+        throw 'An interrupted write left a live or staging options file.'
+    }
+    $competingWrite = [Action[IO.FileStream]] {
+        param($stream)
+        $stream.Write($optionsBytes, 0, $optionsBytes.Length)
+        [IO.File]::WriteAllText($optionsPath, 'operator file')
+    }
+    Expect-Failure { [OniQualification.OptionsCustody]::CreateStaged($optionsPath, $competingWrite) } 'CreateStaged'
+    if ([IO.File]::ReadAllText($optionsPath) -cne 'operator file' -or
+        [IO.Directory]::GetFileSystemEntries($optionsDirectory).Length -ne 1) {
+        throw 'Promotion replaced existing options or left its staging file.'
+    }
+    [IO.File]::Delete($optionsPath)
+    Remove-OwnedOptionsDirectory $optionsDirectory $directoryId
+    if (Test-Path -LiteralPath $optionsDirectory) { throw 'The failed creation left its owned empty directory.' }
+
     $owned = New-ConstructionOptions
     $unrelated = Join-Path $optionsDirectory 'other.json'
     [IO.File]::WriteAllText($unrelated, 'operator file')
@@ -121,12 +153,21 @@ try {
     $capture = Join-Path $root 'captured arguments.json'
     $fake = Join-Path $root 'fake cli.ps1'
     @'
-param($CapturePath, $SyntheticRowPath, [int] $ChildExit)
+param($CapturePath, $SyntheticRowPath, $PolicyManifest, $PolicyCandidate, [int] $ChildExit)
 @{ Args = $args; Cert = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE; PathGuard = $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH } |
     ConvertTo-Json -Compress | Set-Content -LiteralPath $CapturePath
 if ($args[1] -eq 'inspect-result') {
     Get-Content -Raw -LiteralPath $SyntheticRowPath
     exit $ChildExit
+}
+if ($args[1] -eq 'inspect-inputs') {
+    $values = @{}
+    for ($i = 2; $i -lt $args.Length; $i += 2) { $values[$args[$i]] = $args[$i + 1] }
+    if ($values['--release-fixture-manifest'] -ne $PolicyManifest -or $values['--candidate'] -ne $PolicyCandidate) { exit 2 }
+    @{ candidateRunId = [IO.Path]::GetFileName($values['--candidate']); candidateDigest = $values['--candidate-digest'];
+       fixtureSha256 = $values['--fixture-sha256']; fixtureBytes = [IO.FileInfo]::new($values['--fixture']).Length;
+       retailFixtureManifestSha256 = (Get-FileHash -LiteralPath $PolicyManifest -Algorithm SHA256).Hash } | ConvertTo-Json -Compress
+    exit 0
 }
 'fake receipt'
 $SyntheticRowPath
@@ -136,8 +177,9 @@ exit $ChildExit
     $CandidateDigest = 'c' * 64
     $ResultsDirectory = Join-Path $root 'results with spaces'
     $resultPath = Join-Path $ResultsDirectory "$CandidateDigest/22222222222222222222222222222222/result.json"
-    $prefix = @('-NoProfile', '-NonInteractive', '-File', $fake, $capture, $resultPath, '0')
     $Candidate = Join-Path $root 'candidate has spaces'
+    $manifestPath = Join-Path $root 'approved manifest.json'
+    $prefix = @('-NoProfile', '-NonInteractive', '-File', $fake, $capture, $resultPath, $manifestPath, $Candidate, '0')
     $GameDirectory = Join-Path $root 'game files'
     $RuntimeAssemblySha256 = 'a' * 64
     $CompanionDirectory = Join-Path $root 'QA bundle'
@@ -148,6 +190,36 @@ exit $ChildExit
         inventory = @{ Command = 'inspect-bin-fixture'; Scope = 'shared-profile-storage-bin'; Scenario = 'storage-bin-fixture'; Fixture = 'proto' }
     }
     $fixtures = @{ proto = @{ Path = (Join-Path $root 'fixture copy.sav'); sha256 = 'd' * 64 } }
+    $approvedFixture = Join-Path $root 'approved fixture.sav'
+    [IO.File]::WriteAllText($approvedFixture, 'approved fixture bytes')
+    $fixtures['blueprints-delivery'] = @{
+        Path = $approvedFixture; sha256 = (Get-FileHash -LiteralPath $approvedFixture -Algorithm SHA256).Hash;
+        bytes = [IO.FileInfo]::new($approvedFixture).Length
+    }
+    @{ fixtures = @($fixtures['blueprints-delivery']) } | ConvertTo-Json | Set-Content -LiteralPath $manifestPath
+    Assert-ReleaseFixturePolicy
+    $approvedManifest = $manifestPath
+    $approvedRow = $fixtures['blueprints-delivery']
+    $manifestPath = Join-Path $root 'different manifest.json'
+    $differentFixture = Join-Path $root 'different fixture.sav'
+    [IO.File]::WriteAllText($differentFixture, 'different but internally consistent fixture')
+    $fixtures['blueprints-delivery'] = @{
+        Path = $differentFixture; sha256 = (Get-FileHash -LiteralPath $differentFixture -Algorithm SHA256).Hash;
+        bytes = [IO.FileInfo]::new($differentFixture).Length
+    }
+    @{ fixtures = @($fixtures['blueprints-delivery']) } | ConvertTo-Json | Set-Content -LiteralPath $manifestPath
+    Expect-Failure { Assert-ReleaseFixturePolicy; Start-Role 'save-current' @() 900 } 'before any player was started'
+    if ((Get-Content -Raw -LiteralPath $capture | ConvertFrom-Json).Args[1] -ne 'inspect-inputs') { throw 'The rejected manifest reached a player command.' }
+    $manifestPath = $approvedManifest
+    $fixtures['blueprints-delivery'] = $approvedRow
+    $approvedCandidate = $Candidate
+    $Candidate = Join-Path $root 'different candidate'
+    $approvedCandidateDigest = $CandidateDigest
+    $CandidateDigest = 'a' * 64
+    Expect-Failure { Assert-ReleaseFixturePolicy; Start-Role 'save-current' @() 900 } 'before any player was started'
+    if ((Get-Content -Raw -LiteralPath $capture | ConvertFrom-Json).Args[1] -ne 'inspect-inputs') { throw 'The rejected candidate reached a player command.' }
+    $Candidate = $approvedCandidate
+    $CandidateDigest = $approvedCandidateDigest
     $productSha = 'e' * 64
     $row = @{
         attemptId = '2' * 32; status = 'unavailable'; phase = 'complete'; candidateRunId = [IO.Path]::GetFileName($Candidate)

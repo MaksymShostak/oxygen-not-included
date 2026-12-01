@@ -19,10 +19,10 @@ public sealed class RetailAcceptanceEvidenceTests
     {
         fixtures = new[]
         {
-            new { id = "blueprints-delivery", sha256 = Hash("delivery source"), producerBuild = 764961, bytes = 1000 },
-            new { id = "blueprints-intervening", sha256 = Hash("intervening source"), producerBuild = 744825, bytes = 1200 },
-            new { id = "proto-current", sha256 = Hash("current source"), producerBuild = 764961, bytes = 1300 },
-            new { id = "proto-legacy", sha256 = Hash("legacy source"), producerBuild = 679336, bytes = 1400 }
+            new { id = "blueprints-delivery", sha256 = Hash("delivery source"), producerBuild = 764961, bytes = 15 },
+            new { id = "blueprints-intervening", sha256 = Hash("intervening source"), producerBuild = 744825, bytes = 18 },
+            new { id = "proto-current", sha256 = Hash("current source"), producerBuild = 764961, bytes = 14 },
+            new { id = "proto-legacy", sha256 = Hash("legacy source"), producerBuild = 679336, bytes = 13 }
         }
     });
     internal static string TestFixtureManifestSha256 => Hash(TestFixtureManifest);

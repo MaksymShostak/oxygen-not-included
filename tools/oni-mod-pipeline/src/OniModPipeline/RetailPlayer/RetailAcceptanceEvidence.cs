@@ -155,6 +155,16 @@ internal sealed class RetailAcceptanceEvidence
         return Hash(JsonSerializer.SerializeToUtf8Bytes(ids));
     }
 
+    internal static async Task<string> ReadApprovedFixtureManifestAsync(string path, RetailAcceptanceCandidate candidate,
+        CancellationToken token, FileDigest? selectedFixture = null)
+    {
+        string policy = new UTF8Encoding(false, true).GetString(await ReadBytesAsync(path, 65536, token).ConfigureAwait(false));
+        var approved = RetailAcceptanceProof.ReadFixturePolicy(policy, candidate.FixtureManifestSha256);
+        if (selectedFixture != null && !approved.Values.Any(f => f.Sha256 == selectedFixture.Sha256 && f.Bytes == selectedFixture.ByteLength))
+            throw new InvalidDataException("This save is outside the fixture set approved for the release candidate.");
+        return policy;
+    }
+
     internal static async Task<RetailAcceptanceProof> CaptureAsync(string candidateDirectory, string digest, string fixtureManifest,
         string[] results, string[] logs, string privateOutput, CancellationToken token)
     {
@@ -164,8 +174,7 @@ internal sealed class RetailAcceptanceEvidence
         if (!string.Equals(candidate.ContentDigest, digest, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Candidate digest differs from the selected release.");
         if (results.Length != 6 || logs.Length != 6) throw new InvalidDataException("Supply six original result/log pairs in matching order.");
-        string policy = new UTF8Encoding(false, true).GetString(await ReadBytesAsync(fixtureManifest, 65536, token).ConfigureAwait(false));
-        RetailAcceptanceProof.ReadFixturePolicy(policy, candidate.FixtureManifestSha256);
+        string policy = await ReadApprovedFixtureManifestAsync(fixtureManifest, candidate, token).ConfigureAwait(false);
         string output = Path.TrimEndingDirectorySeparator(RetailAcceptanceCandidate.SelectExternalEvidence(source.Layout, privateOutput));
         SmokeWorkspace.CheckPath(output);
         string parent = Path.GetDirectoryName(output) ?? throw new InvalidDataException("Select a fresh private output directory.");
