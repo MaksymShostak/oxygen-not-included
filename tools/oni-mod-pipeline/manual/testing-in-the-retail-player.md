@@ -189,6 +189,10 @@ Each arm prepares 100 kg from each in-range pile in its own working copy and pla
 This leaves real demand for the hot control.
 ONI chooses the errands.
 The observer correlates the Duplicant, source stack or split, and store mass increase at that construction site.
+ONI can merge carried ceramic from several piles.
+The observer keeps the set of possible source piles when it sees the native pickup and merge operations and can reconcile their masses.
+For example, a 200 kg hot delivery traced entirely to the middle and hot piles must contain some hot-source ceramic because the middle pile held only 100 kg.
+Overlapping deposits, an unknown source or insufficient measured mass cannot establish that conclusion.
 
 ```powershell
 $comparison = [Guid]::NewGuid().ToString('N')

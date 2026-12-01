@@ -88,3 +88,26 @@ The new acceptance authority applies only to candidates prepared with the revise
 On an unexpected write, unverified player identity, missing package or failed control, retain the attempt and diagnose that boundary before retrying.
 Roll back future policy by reverting the profile and recorder changes together.
 Source rollback cannot change an existing release decision.
+
+## Verification on 1 December 2026
+
+The pipeline prepared and installed version `2026.12.1` from `0b91c049`, with content digest `dbf18bac806f43a242da3acf734ebadab93cfe243b00a383310eb83c735f5753`.
+Its immutable plan assigns seven rows to retail evidence and the authenticated Uploader rehearsal to the account holder.
+All 1,041 mod regression tests and four independent exact-package tests passed.
+Retail build 764961 produced the following observations.
+
+| Area                     | Observation                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Ordinary bin             | A Duplicant delivered allowed ceramic. The game refused the hot source at the bounded bin and delivered it after the upper bound was relaxed.                                                                                                                                                                                                                                                                |
+| Construction             | Comparison `7fac0e6bff694dfc8a1ddc8f5eec76b4` passed explicit version 4 reassessment. The enabled arm admitted both 100 kg in-range piles and refused the hot pile. With limits disabled, a 200 kg hot delivery came from the middle and hot piles, and the middle pile held only 100 kg. The original disabled-arm result remains version 3 and inconclusive.                                               |
+| Side screen              | Editing, keyboard focus, post-clear delivery and ordering passed. Shutdown produced `DTL-UI-DISABLED` in `TemperatureLimitInputScreen.OnDisable` after the verified quit marker. A separate construction process reproduced the exception. Both complete process logs failed verification.                                                                                                                   |
+| Current and legacy saves | The original expected bounds loaded, and the bin and rocket-interior tile retained their distinct limits through a native save, another colony and reload. Duplicants delivered in-range material to both. The private control piles merged or lost out to other available material before both targets produced the required source-specific evidence. The post-reload filter verdict remains inconclusive. |
+| Release                  | The failed shutdown logs and incomplete positive and negative controls block the gameplay bundle. No Uploader acceptance or publication was recorded.                                                                                                                                                                                                                                                        |
+
+The four committed fixture hashes and the normal Proto colony summary matched their pre-run values.
+The construction options directory returned to its prior absence after the enabled starts.
+
+All 1,010 pipeline tests passed with the version 4 construction evaluator.
+In a fresh version 4 start, the disabled arm recorded a pass for a native 400 kg delivery at 327.48 K traced to the middle and hot piles.
+The paired enabled arm again passed its gameplay checks and then hit the same shutdown exception, so the pair could not qualify the release.
+The QA player exited and the installed product hash matched the candidate.
