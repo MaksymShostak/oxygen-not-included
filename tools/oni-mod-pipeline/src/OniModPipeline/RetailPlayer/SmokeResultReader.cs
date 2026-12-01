@@ -149,8 +149,9 @@ internal static class SmokeResultReader
             if (save && !tickOnly)
             {
                 if (!completeSave) throw new InvalidDataException("The save qualification lacks a reconciled native observation.");
-                int version = EvaluationVersion("saveEvaluationVersion", SaveReloadEvidence.CurrentEvaluationVersion);
+
                 var plan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing producer save roles.");
+                int version = EvaluationVersion("saveEvaluationVersion", SaveReloadEvidence.EvaluationVersion(plan));
                 if (!string.Equals(plan.SourceHash, fixture, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The planned save differs from the selected input.");
                 if (plan.HistoryProtocol == 2 && (!record.TryGetProperty("privateHistoryThroughQuit", out var protectedHistory) || protectedHistory.ValueKind != JsonValueKind.True))
                     throw new InvalidDataException("The terminal save result lacks full-session private history protection.");
