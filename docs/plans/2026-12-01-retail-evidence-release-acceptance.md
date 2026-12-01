@@ -111,3 +111,17 @@ All 1,010 pipeline tests passed with the version 4 construction evaluator.
 In a fresh version 4 start, the disabled arm recorded a pass for a native 400 kg delivery at 327.48 K traced to the middle and hot piles.
 The paired enabled arm again passed its gameplay checks and then hit the same shutdown exception, so the pair could not qualify the release.
 The QA player exited and the installed product hash matched the candidate.
+
+## Replacement candidate
+
+Keep the unpublished version `2026.12.1` and prepare a fresh candidate after fixing the shutdown exception.
+Retain the first candidate and its failed logs.
+Exercise normal keyboard capture with a live screen manager, then verify teardown when ONI has already released that manager.
+Require clean, complete process logs including messages written after the companion's quit acknowledgement.
+
+Use the four committed saves again.
+For the two Proto trials, stage two small same-material controls on separate reachable floor cells near each restored target in its private working copy.
+Check the mass removed from the donor, the temperatures and identities of both pieces, and their positions after ONI updates its pickup data.
+Only a subsequent native decision and a traced Duplicant delivery count toward qualification.
+
+Verify the replacement package and installed DLL, run all retail roles against that candidate, and replay their original evidence before requesting the authenticated Uploader observation.
