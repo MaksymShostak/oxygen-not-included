@@ -1,0 +1,66 @@
+{
+  "fixtures": [
+    {
+      "id": "proto-legacy",
+      "file": "Proto 321.sav",
+      "producerBuild": 679336,
+      "saveFormat": "7.36",
+      "bytes": 7654934,
+      "sha256": "82b88c189ec2e59b93b772a3f1213ac72b268e195d3d3df33a686965a9d8743b",
+      "dlcIds": [
+        "EXPANSION1_ID",
+        "DLC2_ID",
+        "DLC3_ID",
+        "DLC4_ID"
+      ],
+      "role": "Legacy storage-limit migration"
+    },
+    {
+      "id": "blueprints-delivery",
+      "file": "Blueprints - DTL fixture.sav",
+      "producerBuild": 764961,
+      "saveFormat": "7.39",
+      "bytes": 1351969,
+      "sha256": "ea9ab313f735b85a0f48825a7385a5cbf84d673d7c998c068b958d52e60f0059",
+      "dlcIds": [
+        "EXPANSION1_ID",
+        "DLC2_ID",
+        "DLC3_ID",
+        "DLC4_ID",
+        "DLC5_ID"
+      ],
+      "role": "Ceramic delivery, construction and UI controls"
+    },
+    {
+      "id": "blueprints-intervening",
+      "file": "Blueprints 0.sav",
+      "producerBuild": 744825,
+      "saveFormat": "7.38",
+      "bytes": 1347121,
+      "sha256": "4b8c75668eea068561b19284b3f77dbe70f700078c9176acf7c871e16200376b",
+      "dlcIds": [
+        "EXPANSION1_ID",
+        "DLC2_ID",
+        "DLC3_ID",
+        "DLC4_ID",
+        "DLC5_ID"
+      ],
+      "role": "Distinct intervening colony for Proto round trips"
+    },
+    {
+      "id": "proto-current",
+      "file": "Proto-current.sav",
+      "producerBuild": 764961,
+      "saveFormat": "7.39",
+      "bytes": 7820287,
+      "sha256": "e4345b0ccea3a1fdc54d6179324bb41ade5fa984b4e0dec71b8b87f3c70b08ba",
+      "dlcIds": [
+        "EXPANSION1_ID",
+        "DLC2_ID",
+        "DLC3_ID",
+        "DLC4_ID"
+      ],
+      "role": "Current-build storage-limit persistence and delivery"
+    }
+  ]
+}

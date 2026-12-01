@@ -10,7 +10,8 @@ A smoke result establishes loading and simulation progress only.
 ## Select inputs and build the QA companion
 
 Obtain the candidate directory and release-content digest from the release preparation you intend to test.
-Obtain the disposable save's SHA-256 from its producer and retain that original separately.
+For the four public QA saves, select the file and expected SHA-256 from the [retail fixture manifest](../../../tests/fixtures/retail-player/manifest.json).
+Pass the repository copy as `--fixture` and its recorded digest as `--fixture-sha256` so the runner can stage a fresh working copy.
 The following read-only command checks both hashes and the complete candidate inventory, including its listing files.
 It also verifies the build provenance bytes against the preparation evidence index.
 
