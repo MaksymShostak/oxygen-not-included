@@ -115,7 +115,7 @@ internal static class RetailSmokeRunner
             await WritePrivateRecordAsync(workspace.PrivateDirectory, "identity.json", identity.Value, token);
             var expected = new SmokeRuntimeIdentity(workspace.GameHash, workspace.KleiRoot, workspace.PersistentData,
                 logPath, workspace.Scope == "isolated", workspace.ProductDirectory, workspace.ProductHash,
-                workspace.CompanionDirectory, workspace.CompanionHash, playerMode);
+                workspace.CompanionDirectory, workspace.CompanionHash, playerMode, saved != null);
             expected.Verify(identity.Value, peer.Id);
             control?.MatchPlayer(identity.Value);
             if (control != null && !control.IsDifferentProcess(peer.Id, peerStartedUtc.Value))
@@ -211,10 +211,10 @@ internal static class RetailSmokeRunner
                 terminal.GetProperty("world").GetInt32() != (saveRow?.GetProperty("terminalWorld").GetInt32() ?? ticks.Value.GetProperty("lastWorld").GetInt32()))
                 throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
             acknowledged = true;
-            if (saved?.HistoryProtocol == 2)
+            if (expected.RequiresPrivateHistory)
             {
                 protectedHistory = terminal.TryGetProperty("privateHistoryThroughQuit", out var protectedUntilQuit) && protectedUntilQuit.GetBoolean();
-                if (protectedHistory != true) throw new InvalidDataException("The private save-history guards did not remain active through the terminal acknowledgement.");
+                if (protectedHistory != true) throw new InvalidDataException("Private colony history was not protected through the terminal acknowledgement.");
             }
             observersDetached = terminal.TryGetProperty("observersDetached", out var cleanup) ? cleanup.GetBoolean() : plan == null && !build.HasValue;
             await peer.WaitForExitAsync(token);
@@ -308,6 +308,7 @@ internal static class RetailSmokeRunner
                 sideScreen = uiRow, sideScreenResults = uiResults, sideScreenEvaluationVersion = ui ? SideScreenEvidence.CurrentEvaluationVersion : (int?)null,
                 sessionLog = logReview, supportReport = supportRow, supportFiles, supportResults,
                 savePlan, saveReload = saveRow, checkpoint = disk, saveResults, privateHistoryThroughQuit = protectedHistory,
+                privateHistoryProtocol = Field(identity, "privateHistoryProtocol"),
                 saveEvaluationVersion = saved != null ? SaveReloadEvidence.CurrentEvaluationVersion : (int?)null,
                 binPlan = planJson, bounded, relaxed, status = verdict.Status, reason = verdict.Reason
             };

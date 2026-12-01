@@ -7,10 +7,15 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Reconciles native loader observations with the independent host paths, assemblies and profile.</summary>
 internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, string PersistentData,
     string LogPath, bool Isolated, string ProductDirectory, string ProductHash,
-    string CompanionDirectory, string CompanionHash, string PlayerMode = "windowed")
+    string CompanionDirectory, string CompanionHash, string PlayerMode = "windowed", bool SaveRoundTrip = false)
 {
+    internal bool RequiresPrivateHistory => !Isolated || SaveRoundTrip;
+
     internal void Verify(JsonElement frame, int pid)
     {
+        if (RequiresPrivateHistory && (!frame.TryGetProperty("privateHistoryProtocol", out var protocol) ||
+            protocol.ValueKind != JsonValueKind.Number || !protocol.TryGetInt32(out int version) || version != 1))
+            throw new InvalidDataException("This companion cannot protect shared colony history before loading the fixture.");
         if (frame.GetProperty("processId").GetInt32() != pid ||
             frame.GetProperty("gameBuild").GetInt32() < 764025 || SmokeEvidence.Text(frame, "gameSha256") != GameHash ||
             !SmokeEvidence.SamePath(SmokeEvidence.Text(frame, "kleiRoot"), KleiRoot) ||

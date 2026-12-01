@@ -61,6 +61,10 @@ internal static class SmokeResultReader
             string? reference = SmokeEvidence.Text(record, "candidateBuildReferenceSha256");
             string? selection = SmokeEvidence.Text(record, "runtimeSelection"), provider = SmokeEvidence.Text(record, "launchProvider");
             SmokeRuntimeIdentity.VerifyLoadout(record, scope == "isolated");
+            if ((scope != "isolated" || save) && record.TryGetProperty("privateHistoryProtocol", out var protocol) &&
+                (protocol.ValueKind != JsonValueKind.Number || !protocol.TryGetInt32(out int historyVersion) || historyVersion != 1 ||
+                !record.TryGetProperty("privateHistoryThroughQuit", out var history) || history.ValueKind != JsonValueKind.True))
+                throw new InvalidDataException("The private history protection did not reconcile at shutdown.");
             if (baseline != null)
             {
                 if (!BatchQualification.HasSwitchObservations(record)) throw new InvalidDataException("A batch result must contain both native switch observations.");

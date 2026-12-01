@@ -9,6 +9,7 @@ public sealed class SmokeRuntimeIdentityTests
 {
     [Test]
     [Arguments("match")]
+    [Arguments("missing-shared-history")]
     [Arguments("loaded-from-elsewhere")]
     [Arguments("different-module")]
     [Arguments("duplicate")]
@@ -32,13 +33,14 @@ public sealed class SmokeRuntimeIdentityTests
         string hash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(assembly.Location)));
         string mvid = assembly.ManifestModule.ModuleVersionId.ToString("D");
         var expected = new SmokeRuntimeIdentity("game-hash", data.GetPath("Klei"), data.GetPath("Unity"),
-            data.GetPath("Player.log"), true, production, hash, companion, hash);
+            data.GetPath("Player.log"), trial != "missing-shared-history", production, hash, companion, hash);
         var ids = new List<string> { SmokeWorkspace.ProductId, SmokeWorkspace.CompanionId };
         if (trial == "duplicate") ids.Add(SmokeWorkspace.ProductId);
         var identity = JsonSerializer.SerializeToElement(new
         {
             processId = trial == "another-process" ? 23 : 22, batch = false, gameBuild = 764025, gameSha256 = "game-hash",
             displayMode = trial == "fullscreen" ? "FullScreenWindow" : "Windowed",
+            privateHistoryProtocol = trial == "missing-shared-history" ? 0 : 1,
             kleiRoot = trial == "wrong-root" ? data.GetPath("other-profile") : expected.KleiRoot,
             modsRoot = Path.Combine(expected.KleiRoot, "mods"), persistentData = expected.PersistentData,
             logPath = expected.LogPath, steamCloudEnabled = trial == "shared-cloud", activeMods = ids,

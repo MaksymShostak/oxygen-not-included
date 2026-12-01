@@ -20,15 +20,17 @@ namespace OniPlayerTests
         private readonly Harmony harmony;
         private readonly string root, directory, checkpoint;
         private readonly int mainThread;
+        private readonly bool hasSavePlan;
         private Game? ownedGame;
         private SaveGame? ownedSave;
         private int reads;
 
-        private PrivateSaveHistory(string checkpoint, string attempt)
+        private PrivateSaveHistory(string attempt, bool hasSavePlan)
         {
             directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MaksymShostak", "OniPlayerTests", "attempts", attempt);
             this.checkpoint = Path.Combine(directory, "checkpoint.sav");
-            if (!Guid.TryParseExact(attempt, "N", out _) || !Same(checkpoint, this.checkpoint)) throw new InvalidOperationException("The private history root requires the exact attempt checkpoint.");
+            if (!Guid.TryParseExact(attempt, "N", out _)) throw new InvalidOperationException("Invalid private history attempt.");
+            this.hasSavePlan = hasSavePlan;
             root = Path.Combine(directory, "colony-history");
             SaveReloadFixture.RequireOrdinaryPath(root);
             if (Directory.Exists(root) || File.Exists(root)) throw new InvalidOperationException("The private native history root is not fresh.");
@@ -36,9 +38,11 @@ namespace OniPlayerTests
             harmony = new Harmony("MaksymShostak.OniPlayerTests.savehistory." + attempt);
         }
 
-        internal static PrivateSaveHistory Install(string checkpoint, string attempt)
+        internal static bool Required(string profileScope, bool hasSavePlan) => profileScope != "isolated" || hasSavePlan;
+
+        internal static PrivateSaveHistory Install(string attempt, bool hasSavePlan)
         {
-            var guard = new PrivateSaveHistory(checkpoint, attempt);
+            var guard = new PrivateSaveHistory(attempt, hasSavePlan);
             var targets = new[] { Summary, TimelapsePath };
             if (targets.Any(t => t == null || Harmony.GetPatchInfo(t)?.Transpilers.Count > 0) || Interlocked.CompareExchange(ref current, guard, null) != null)
                 throw new InvalidOperationException("Another history writer transformation prevents a verified private route.");
@@ -63,8 +67,18 @@ namespace OniPlayerTests
             new[] { Summary, TimelapsePath }.All(t => Harmony.GetPatchInfo(t)?.Transpilers.Count(p => p.owner == harmony.Id) == 1);
 
         private static bool Same(string a, string b) => string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
-        private bool OwnsPath(string selected) => Same(selected, checkpoint) || Same(selected, Path.Combine(directory, "colony.sav")) ||
-            Same(selected, Path.Combine(directory, "sentinel.sav"));
+        private bool OwnsPath(string selected) => Same(selected, Path.Combine(directory, "colony.sav")) ||
+            (hasSavePlan && (Same(selected, checkpoint) || Same(selected, Path.Combine(directory, "sentinel.sav"))));
+
+        // Loading and teardown may temporarily clear the save pointer. Bind identity while the actual path is still known.
+        internal void BindActiveFixture(string selected)
+        {
+            if (Game.Instance != null && !string.IsNullOrWhiteSpace(selected) && OwnsPath(selected))
+            {
+                ownedGame = Game.Instance;
+                ownedSave = SaveGame.Instance;
+            }
+        }
         private static bool Leaf(string value) => !string.IsNullOrWhiteSpace(value) && value != "." && value != ".." && value == value.TrimEnd(' ', '.') &&
             !Path.IsPathRooted(value) && Path.GetFileName(value) == value && value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
         private static void VerifyNames()
@@ -77,7 +91,7 @@ namespace OniPlayerTests
 
         internal string SaveCheckpoint(string path)
         {
-            if (!Installed || !Same(path, checkpoint) || !OwnsPath(SaveLoader.GetActiveSaveFilePath()))
+            if (!hasSavePlan || !Installed || !Same(path, checkpoint) || !OwnsPath(SaveLoader.GetActiveSaveFilePath()))
                 throw new InvalidOperationException("The private history guards do not own this checkpoint.");
             VerifyNames();
             int previous = reads;
@@ -106,7 +120,7 @@ namespace OniPlayerTests
             var game = Game.Instance;
             var save = SaveGame.Instance;
             bool exactPath = !string.IsNullOrWhiteSpace(selected) && scope.OwnsPath(selected);
-            if (!OwnedHistory(exactPath, game != null, game != null && ReferenceEquals(scope.ownedGame, game),
+            if (!OwnedHistory(exactPath, string.IsNullOrWhiteSpace(selected), game != null, game != null && ReferenceEquals(scope.ownedGame, game),
                 save != null && ReferenceEquals(scope.ownedSave, save))) return Util.RootFolder();
             if (exactPath) { scope.ownedGame = game; scope.ownedSave = save; }
             VerifyNames();
@@ -116,7 +130,7 @@ namespace OniPlayerTests
         }
 
         // World generation clears the selected filename. An unassigned path alone never identifies an owned game.
-        internal static bool OwnedHistory(bool exactPath, bool gamePresent, bool previousGame, bool previousSave) =>
-            exactPath || (gamePresent ? previousGame : previousSave);
+        internal static bool OwnedHistory(bool exactPath, bool pathUnassigned, bool gamePresent, bool previousGame, bool previousSave) =>
+            exactPath || (pathUnassigned && (gamePresent ? previousGame : previousSave));
     }
 }

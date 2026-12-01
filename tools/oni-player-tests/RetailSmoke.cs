@@ -257,7 +257,8 @@ namespace OniPlayerTests
                 // Only this attempt's fixed private copy can be selected by the protocol.
                 fixturePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "MaksymShostak", "OniPlayerTests", "attempts", attempt, "colony.sav");
-                if (permit.SavePlan != null) privateHistory = PrivateSaveHistory.Install(Path.Combine(Path.GetDirectoryName(fixturePath)!, "checkpoint.sav"), attempt);
+                if (PrivateSaveHistory.Required(permit.Scope, permit.SavePlan != null))
+                    privateHistory = PrivateSaveHistory.Install(attempt, permit.SavePlan != null);
                 phase = Phase.Menu;
             }
             else if (kind == "inspect-bin-fixture" && phase == Phase.Quit && permit.Scenario == "storage-bin-fixture" &&
@@ -488,6 +489,7 @@ namespace OniPlayerTests
             }
             var reply = Envelope("identity");
             reply["processId"] = process.Id;
+            reply["privateHistoryProtocol"] = 1;
             // ChangeList is a const. Direct access would report the companion compiler's build after a game update.
             reply["gameBuild"] = (uint)(typeof(KleiVersion).GetField(nameof(KleiVersion.ChangeList))?.GetRawConstantValue()
                 ?? throw new InvalidDataException("The game's changelist is unavailable."));
@@ -655,6 +657,7 @@ namespace OniPlayerTests
         private void VerifyActiveFixture()
         {
             if (Game.Instance == null || !IsActiveFixture()) throw new InvalidOperationException("Active save is not the QA copy.");
+            privateHistory?.BindActiveFixture(fixturePath);
         }
 
         private JObject Envelope(string kind) => new JObject

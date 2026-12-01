@@ -48,11 +48,18 @@ try { $null = $route.Invoke($null, $null) } catch {
 if (!$inactiveRefused) { throw 'An inactive route supplied a history path.' }
 $owned = $type.GetMethod('OwnedHistory', $flags)
 foreach ($row in @(
-    @($true,$true,$false,$false,$true),
-    @($false,$true,$true,$false,$true),
-    @($false,$false,$false,$true,$true),
-    @($false,$true,$false,$true,$false),
-    @($false,$false,$false,$false,$false))) {
-    if ($owned.Invoke($null, [object[]]$row[0..3]) -ne $row[4]) { throw 'An empty save path claimed a different colony or lost its owned teardown.' }
+    @($true,$false,$true,$false,$false,$true),
+    @($false,$true,$true,$true,$false,$true),
+    @($false,$true,$false,$false,$true,$true),
+    @($false,$true,$true,$false,$true,$false),
+    @($false,$false,$true,$true,$true,$false),
+    @($false,$false,$false,$false,$true,$false))) {
+    if ($owned.Invoke($null, [object[]]$row[0..4]) -ne $row[5]) { throw 'Private history ownership was lost or assigned to another save.' }
+}
+$required = $type.GetMethod('Required', $flags)
+foreach ($scope in 'shared-profile-smoke','shared-profile-storage-bin','shared-profile-ui','shared-profile-support','isolated') {
+    foreach ($save in $false,$true) {
+        if ($required.Invoke($null, [object[]]@($scope,$save)) -ne ($scope -ne 'isolated' -or $save)) { throw "Wrong history requirement for $scope." }
+    }
 }
 'Both installed native history writers have exactly three root reads. The redirect rejects other layouts and inactive calls.'
