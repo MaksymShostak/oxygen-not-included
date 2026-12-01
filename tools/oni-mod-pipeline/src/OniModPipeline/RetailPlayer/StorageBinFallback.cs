@@ -6,6 +6,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal static class StorageBinFallback
 {
     internal const string Scenario = "storage-bin-fallback-copy";
+    internal const int CurrentEvidenceVersion = 1;
 
     internal static bool ValidBoundedCopy(StorageBinPlan p, JsonElement c) =>
         SmokeEvidence.Text(c, "definition") == "StorageLocker" && c.GetProperty("sourceId").GetInt32() == p.BinId &&
@@ -38,8 +39,8 @@ internal static class StorageBinFallback
         var first = p.UsesIntermediate ? copied : original;
         var target = p.UsesIntermediate ? original : copied;
         int pile = p.UsesIntermediate ? p.FallbackSourceId : p.ColdId;
+        if (CheckOriginalDeposits(p, copy, bounded) is { } adverse) return adverse;
         var deposits = bounded.GetProperty(p.UsesIntermediate ? "fallbackTransfers" : "transfers");
-        if (p.UsesIntermediate && CheckOriginalDeposits(p, copy, bounded) is { } adverse) return adverse;
         foreach (var sweep in bounded.GetProperty("sweeps").EnumerateArray())
         {
             double k = sweep.GetProperty("kelvin").GetDouble(), chosen = sweep.GetProperty("time").GetDouble();
@@ -71,12 +72,21 @@ internal static class StorageBinFallback
     // A measured forbidden transfer is decisive even if the other bin never supplies its positive control.
     internal static SmokeVerdict? CheckOriginalDeposits(StorageBinPlan p, JsonElement copy, JsonElement bounded)
     {
+        bool newCoverage = p.FallbackEvidenceVersion == CurrentEvidenceVersion;
+        if (!newCoverage && !p.UsesIntermediate) return null;
+        if (newCoverage && (!bounded.TryGetProperty("fallbackEvidenceVersion", out var version) || version.ValueKind != JsonValueKind.Number ||
+            !version.TryGetInt32(out int observedVersion) || observedVersion != p.FallbackEvidenceVersion ||
+            !bounded.TryGetProperty("fallbackTransfers", out var reported) || reported.ValueKind != JsonValueKind.Array))
+            return new("inconclusive", "The bounded trial did not confirm deposit observation on both bins.");
+
         var target = p with { LowK = copy.GetProperty("sourceAfterLow").GetInt32(), HighK = copy.GetProperty("sourceAfterHigh").GetInt32() };
-        double start = bounded.GetProperty("startTime").GetDouble();
-        double end = Math.Min(start + p.PhaseSeconds, bounded.GetProperty("endTime").GetDouble());
+        double start = bounded.GetProperty("startTime").GetDouble(), reportedEnd = bounded.GetProperty("endTime").GetDouble();
+        double deadline = start + p.PhaseSeconds, end = Math.Min(deadline, reportedEnd);
         bool missingTransfer = false;
         foreach (var deposit in bounded.GetProperty("fallbackTransfers").EnumerateArray())
         {
+            double completed = deposit.GetProperty("time").GetDouble();
+            if (newCoverage && double.IsFinite(completed) && completed > deadline && completed <= reportedEnd) continue;
             if (!StorageBinDelivery.IsPhysicalDeposit(target, deposit, "bounded", start, end, start) ||
                 SmokeEvidence.Text(deposit, "assignmentPhase") != "bounded") missingTransfer = true;
             else if (!StorageBinDelivery.Allows(target, deposit.GetProperty("kelvin").GetDouble()))

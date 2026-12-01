@@ -5,7 +5,8 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Independent roles and whole-Kelvin thresholds fixed before starting a delivery trial.</summary>
 internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
     int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false, int FallbackSourceId = -1, int FallbackSourceCell = -1,
-    bool IsStorageTile = false, bool PlaceTile = false, int TileEvidenceVersion = 0, ColdControlMass? ColdControl = null)
+    bool IsStorageTile = false, bool PlaceTile = false, int TileEvidenceVersion = 0, ColdControlMass? ColdControl = null,
+    int FallbackEvidenceVersion = 0)
 {
     internal bool UsesIntermediate => FallbackSourceId >= 0;
 
@@ -13,6 +14,7 @@ internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId
     {
         if (World < 0 || (PlaceTile ? BinId != -1 || !IsStorageTile || !EnableCeramic : BinId < 0) || (IsStorageTile && AddFallback) ||
             (TileEvidenceVersion != 0 && (!IsStorageTile || TileEvidenceVersion is not (2 or 3))) ||
+            (FallbackEvidenceVersion != 0 && (!AddFallback || FallbackEvidenceVersion != StorageBinFallback.CurrentEvidenceVersion)) ||
             (ColdControl is { } mass && (!IsStorageTile || TileEvidenceVersion < 2 || !float.IsFinite(mass.BeforeKg) ||
                 !(mass.AfterKg > 0 && mass.AfterKg < mass.BeforeKg))) ||
             Cell < 0 || ColdId < 0 || HotId < 0 || ColdId == HotId || ColdCell < 0 || HotCell < 0 ||
@@ -51,7 +53,8 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
         var mass = ColdControlKg is { } requestedKg ? new ColdControlMass(cold.GetProperty("kg").GetSingle(), requestedKg) : null;
         var plan = new StorageBinPlan(world, target, Cell, cold.GetProperty("id").GetInt32(),
             cold.GetProperty("cell").GetInt32(), hot.GetProperty("id").GetInt32(), hot.GetProperty("cell").GetInt32(),
-            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1, IsStorageTile ? 3 : 0, mass);
+            LowK, HighK, PhaseSeconds, EnableCeramic, AddFallback, intermediateId, intermediateCell, IsStorageTile, target == -1, IsStorageTile ? 3 : 0, mass,
+            AddFallback ? StorageBinFallback.CurrentEvidenceVersion : 0);
         plan.Validate();
         if (!StorageBinDelivery.Allows(plan, cold.GetProperty("kelvin").GetDouble()) ||
             StorageBinDelivery.Allows(plan, hot.GetProperty("kelvin").GetDouble()))
@@ -100,13 +103,14 @@ internal static class StorageBinDelivery
             if (!StorageBinFallback.ValidBoundedCopy(plan, copy))
                 return new("failed", "The bounded receiver did not establish a genuine independent native copy.");
             receiverPlan = plan with { BinId = copy.GetProperty("receiverId").GetInt32(), Cell = copy.GetProperty("receiverCell").GetInt32() };
-            if (plan.UsesIntermediate && StorageBinFallback.CheckOriginalDeposits(plan, copy, bounded) is { Status: "failed" } forbidden)
+            if (StorageBinFallback.CheckOriginalDeposits(plan, copy, bounded) is { Status: "failed" } forbidden)
                 return forbidden;
         }
         double depositedColdKg = 0;
         var first = CheckPhase(receiverPlan, bounded, false, lastTick, ref depositedColdKg);
         if (first.Status is "failed" or "unavailable") return first;
-        if (relaxed == null) return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
+        if (relaxed == null)
+            return first.Status == "passed" ? new("inconclusive", "The relaxed delivery control is missing.") : first;
         if (plan.IsStorageTile && relaxed.Value.GetProperty("ready").GetBoolean() &&
             (!StorageTileDelivery.Matches(plan, relaxed.Value, lastTick) ||
              !JsonElement.DeepEquals(bounded.GetProperty("tileSetup"), relaxed.Value.GetProperty("tileSetup"))))

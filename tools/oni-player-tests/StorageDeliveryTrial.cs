@@ -17,6 +17,7 @@ namespace OniPlayerTests
         private readonly Func<bool> ownsFixture;
         private readonly Storage storage;
         private readonly Storage? alternateStorage;
+        private readonly bool sweepDeliversToOriginal;
         private readonly TreeFilterable? filter;
         private readonly Component? limits;
         private readonly Type limitType;
@@ -73,7 +74,12 @@ namespace OniPlayerTests
             this.persistence = persistence;
             if (persistence != null) alternateStorage = persistence.TileStorage;
             if (tileFixture != null) phase = "setup";
-            if ((int?)plan["fallbackSourceId"] >= 0) alternateStorage = copyFixture?.Source.GetComponent<Storage>();
+            if (copyFixture != null)
+            {
+                alternateStorage = copyFixture.Source.GetComponent<Storage>() ??
+                    throw new InvalidOperationException("The original bin has no native storage to observe.");
+                sweepDeliversToOriginal = (int?)plan["fallbackSourceId"] >= 0;
+            }
             ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
             world = Read(plan, "world"); binId = target.GetComponent<KPrefabID>().InstanceID; cell = Grid.PosToCell(target.gameObject);
             low = construction == null ? Read(plan, "lowK") : 223; high = construction == null ? Read(plan, "highK") : 318; seconds = Read(plan, "phaseSeconds");
@@ -626,7 +632,7 @@ namespace OniPlayerTests
 
         internal bool CanReport => lost || (phase == "bounded" && sweeps?.Lost == true) || forbidden || Now - start >= seconds ||
             (persistence != null ? coldDelivered && hotDelivered : construction != null ? !construction.Enabled && hotDelivered && construction.FetchComplete :
-                phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(alternateStorage == null ? transfers : fallbackTransfers)) : hotDelivered);
+                phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(sweepDeliversToOriginal ? fallbackTransfers : transfers)) : hotDelivered);
 
         internal bool CanReportAfterBoarding(RocketSupplyFixture boarding) => lost || forbidden || Now - start >= seconds ||
             (coldDelivered && hotDelivered && boarding.HasSelectedDeposits(transfers.Concat(fallbackTransfers)));
@@ -669,6 +675,7 @@ namespace OniPlayerTests
                 ["sweepRanges"] = sweeps?.Ranges ?? 0, ["firstBinRejections"] = sweeps?.RejectedFirst ?? 0,
                 ["receiverAcceptances"] = sweeps?.AcceptedReceiver ?? 0,
                 ["decisions"] = Segment(decisions, false), ["transfers"] = Segment(transfers, false), ["outstandingJobs"] = jobs.Count,
+                ["fallbackEvidenceVersion"] = copyFixture != null && phase == "bounded" ? 1 : (int?)null,
                 ["fallbackTransfers"] = Segment(fallbackTransfers, false),
                 ["afterDeadline"] = new JObject { ["transfers"] = Segment(transfers, true), ["decisions"] = Segment(decisions, true),
                     ["fallbackTransfers"] = Segment(fallbackTransfers, true),
