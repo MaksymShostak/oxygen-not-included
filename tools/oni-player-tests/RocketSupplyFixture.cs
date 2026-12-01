@@ -11,6 +11,7 @@ namespace OniPlayerTests
     internal sealed class RocketSupplyFixture
     {
         private const float SettleSeconds = 5;
+        private const int MaximumHoldSamples = 720;
         private readonly SaveReloadFixture fixture;
         private readonly Func<bool> owns;
         private readonly Storage bin, tile;
@@ -18,6 +19,7 @@ namespace OniPlayerTests
         private MinionIdentity? worker;
         private readonly List<StagedPair> staged = new List<StagedPair>(2);
         private readonly List<AbsorbGuard> absorbGuards = new List<AbsorbGuard>(4);
+        private readonly List<ThermalHold> thermalHolds = new List<ThermalHold>(2);
         private readonly JArray guardDispositions = new JArray();
         private int guardsApplied, guardsReleased, guardsGone;
         private double tileRetryUntil, nextTileRetry;
@@ -25,6 +27,24 @@ namespace OniPlayerTests
         private int inside;
         internal readonly JObject Facts = new JObject();
         internal bool StagingGuardsReleased => absorbGuards.Count == 0;
+
+        private sealed class ThermalHold
+        {
+            internal readonly AbsorbGuard Guard;
+            internal readonly int Cell;
+            internal readonly SimHashes Element;
+            internal readonly float Kelvins;
+            internal readonly double StartedAt;
+            internal readonly JObject Facts;
+            internal int Count;
+            internal double LastTick;
+
+            internal ThermalHold(AbsorbGuard guard, int cell, SimHashes element, float kelvins, double time)
+            {
+                Guard = guard; Cell = cell; Element = element; Kelvins = kelvins; StartedAt = time;
+                Facts = new JObject { ["startedAt"] = time, ["appliedK"] = kelvins, ["count"] = 0 };
+            }
+        }
 
         private sealed class AbsorbGuard
         {
@@ -66,7 +86,11 @@ namespace OniPlayerTests
             this.fixture = fixture; this.owns = owns;
             bin = fixture.BinStorage ?? throw new InvalidOperationException("The restored bin is unavailable.");
             tile = fixture.TileStorage ?? throw new InvalidOperationException("The restored tile is unavailable.");
-            if (fixture.StageRefusalPiles) fixture.ReleaseStagedParcelAtNativeUse = ReleaseParcel;
+            if (fixture.StageRefusalPiles)
+            {
+                fixture.ReleaseStagedParcelAtNativeUse = ReleaseParcel;
+                fixture.StopStagedThermalHold = StopThermalHold;
+            }
         }
 
         private bool CanPrepare() => owns() && craft != null && craft.Status == Clustercraft.CraftStatus.Grounded &&
@@ -299,7 +323,13 @@ namespace OniPlayerTests
             float free = Math.Min(target.RemainingCapacity(), tileState != null
                 ? tileState.MaxCapacity - tileState.AmountStored : fixture.EffectiveFreeKg(target) ?? 0);
             float includedK = low + (high - low) / 2;
-            int Margin(Pickupable p) => (int)Math.Min(48, Math.Floor(p.PrimaryElement.Element.highTemp) - 6 - high);
+            int Margin(Pickupable p) => (int)Math.Min(isTile ? 48 : 120, Math.Floor(p.PrimaryElement.Element.highTemp) - 6 - high);
+            float ThermalResponse(Pickupable p)
+            {
+                var element = p.PrimaryElement.Element;
+                return element.specificHeatCapacity > 0 && Finite(element.specificHeatCapacity) && Finite(element.thermalConductivity)
+                    ? element.thermalConductivity / element.specificHeatCapacity : float.PositiveInfinity;
+            }
             bool InRange(Pickupable p) => (int)p.PrimaryElement.Temperature >= low && (int)p.PrimaryElement.Temperature < high;
             var local = Components.LiveMinionIdentities.Items.Where(m => m != null && (!isTile || m == worker) &&
                 StorageBinFixture.InWorld(m.gameObject, world, out _) && m.GetComponent<Navigator>() != null)
@@ -313,11 +343,12 @@ namespace OniPlayerTests
             float Competition(Pickupable p) => Math.Max(0, eligibleMass.TryGetValue(p.KPrefabID.PrefabTag, out float amount)
                 ? amount - (InRange(p) ? 10 : 0) : 0);
             var filter = target.GetComponent<TreeFilterable>();
-            var donor = candidates.Where(p => (!isTile || p.PrimaryElement.ElementID == SimHashes.Glass) && p.ReservedAmount == 0 &&
+            var donor = candidates.Where(p => (isTile ? p.PrimaryElement.ElementID == SimHashes.Glass : Finite(ThermalResponse(p))) && p.ReservedAmount == 0 &&
                 p.UnreservedFetchAmount == p.PrimaryElement.Mass && p.PrimaryElement.Mass > 10 &&
                 includedK > p.PrimaryElement.Element.lowTemp + 1 && Margin(p) >= 24 &&
                 filter != null && !filter.ContainsTag(p.KPrefabID.PrefabTag) && (isTile ? free > 5 : Competition(p) + 5 < free))
-                .OrderBy(Competition).ThenBy(p => InRange(p)).ThenBy(p => p.KPrefabID.InstanceID).FirstOrDefault();
+                .OrderBy(p => isTile ? 0f : ThermalResponse(p)).ThenBy(Competition).ThenBy(p => InRange(p))
+                .ThenBy(p => p.KPrefabID.InstanceID).FirstOrDefault();
             if (donor == null)
             {
                 choice["issue"] = isTile ? "No local unreserved Glass donor leaves headroom after competing stock." :
@@ -338,7 +369,7 @@ namespace OniPlayerTests
                 int nx = x + dx, ny = y + dy;
                 if (nx < 0 || ny < 0 || nx >= Grid.WidthInCells || ny >= Grid.HeightInCells) continue;
                 int pos = Grid.XYToCell(nx, ny);
-                if (pos == targetCell || pos == donorCell || !Supported(pos, world)) continue;
+                if (pos == targetCell || pos == donorCell || !Supported(pos, world) || Grid.Element[pos].IsLiquid) continue;
                 supported++;
                 if (occupied.Contains(pos)) { occupiedCells++; continue; }
                 if (servingArms.Any(arm => arm.IsCellReachable(pos))) { armCells++; continue; }
@@ -357,7 +388,8 @@ namespace OniPlayerTests
                         from first in witness.cells
                         from second in witness.cells
                         where InFetchArea(first, second)
-                        orderby Distance(Grid.PosToCell(person.gameObject), first), Distance(targetCell, first) + Distance(targetCell, second),
+                        let warmth = isTile ? 0f : Math.Min(high, Math.Min(Grid.Temperature[second], Grid.Temperature[Grid.CellBelow(second)]))
+                        orderby warmth descending, Distance(Grid.PosToCell(person.gameObject), first), Distance(targetCell, first) + Distance(targetCell, second),
                             first, second, person.GetComponent<KPrefabID>().InstanceID
                         select (person, first, second)).FirstOrDefault();
             if (pair.person == null)
@@ -376,7 +408,7 @@ namespace OniPlayerTests
                 ["competingEligibleKg"] = Competition(donor),
                 ["donorElement"] = donor.PrimaryElement.ElementID.ToString(),
                 ["elementLowTransitionK"] = donor.PrimaryElement.Element.lowTemp, ["elementHighTransitionK"] = donor.PrimaryElement.Element.highTemp,
-                ["exclusionMarginK"] = margin };
+                ["exclusionMarginK"] = margin, ["thermalResponse"] = ThermalResponse(donor) };
             choice["preparation"] = receipt;
             choice["pairKind"] = "staged";
             Pickupable? included = null, excluded = null;
@@ -445,6 +477,7 @@ namespace OniPlayerTests
 
         private void ReleaseParcel(Pickupable? parcel, string reason = "cleanup")
         {
+            if (parcel != null) StopThermalHold(parcel, reason == "cleanup" ? "fixture-ended" : reason);
             var guard = absorbGuards.FirstOrDefault(g => ReferenceEquals(g.Parcel, parcel));
             if (guard != null) ReleaseParcel(guard, reason);
         }
@@ -476,10 +509,75 @@ namespace OniPlayerTests
         internal void ReleaseStagingGuards()
         {
             if (!fixture.StageRefusalPiles) return;
+            foreach (var hold in thermalHolds.ToArray()) StopThermalHold(hold.Guard.Parcel, "fixture-ended");
             foreach (var guard in absorbGuards.ToArray()) ReleaseParcel(guard, "cleanup");
             Facts["stagingGuardCleanup"] = new JObject { ["applied"] = guardsApplied, ["released"] = guardsReleased,
                 ["gone"] = guardsGone, ["remaining"] = absorbGuards.Count, ["items"] = guardDispositions.DeepClone() };
             fixture.ReleaseStagedParcelAtNativeUse = null;
+            fixture.StopStagedThermalHold = null;
+        }
+
+        private void StopThermalHold(Pickupable? parcel, string reason)
+        {
+            var hold = thermalHolds.FirstOrDefault(h => ReferenceEquals(h.Guard.Parcel, parcel));
+            if (hold == null) return;
+            hold.Facts["stoppedAt"] = GameClock.Instance == null ? Math.Max(hold.StartedAt, hold.LastTick) : GameClock.Instance.GetTimeAsDouble();
+            hold.Facts["stopReason"] = reason;
+            thermalHolds.Remove(hold);
+        }
+
+        private void StartThermalHold(StagedPair pair, int cell)
+        {
+            if (!fixture.HoldRefusalTemperature) return;
+            var guard = absorbGuards.SingleOrDefault(g => ReferenceEquals(g.Parcel, pair.Excluded));
+            if (guard == null || thermalHolds.Count >= 2)
+                throw new InvalidOperationException("The private excluded parcel cannot be held at its controlled temperature.");
+            var hold = new ThermalHold(guard, cell, pair.Excluded.PrimaryElement.ElementID,
+                (float)pair.Receipt["excludedAppliedK"]!, GameClock.Instance.GetTimeAsDouble());
+            pair.Receipt["excludedThermalHold"] = hold.Facts;
+            thermalHolds.Add(hold);
+            UpdateThermalHold(hold, hold.StartedAt);
+        }
+
+        private void UpdateThermalHold(ThermalHold hold, double now)
+        {
+            var parcel = hold.Guard.Parcel;
+            if (!CanPrepare() || parcel == null || !fixture.IsExactReloadedScene(hold.Guard.Game, hold.Guard.Generation) ||
+                !ReferenceEquals(parcel.KPrefabID, hold.Guard.Prefab) || parcel.KPrefabID.InstanceID != hold.Guard.Id ||
+                !Guarded(parcel) || parcel.storage != null || parcel.ReservedAmount != 0 || parcel.UnreservedFetchAmount != 5 ||
+                parcel.PrimaryElement == null || parcel.PrimaryElement.Mass != 5 || parcel.PrimaryElement.ElementID != hold.Element ||
+                !StorageBinFixture.InWorld(parcel.gameObject, hold.Guard.World, out int actual) ||
+                actual != hold.Cell || parcel.GetCell() != hold.Cell || !Supported(hold.Cell, hold.Guard.World) || Grid.Element[hold.Cell].IsLiquid ||
+                parcel.KPrefabID.HasTag(GameTags.MarkedForMove) || parcel.KPrefabID.HasTag(GameTags.Garbage))
+            {
+                StopThermalHold(parcel, "custody-lost");
+                return;
+            }
+            if (hold.Count >= MaximumHoldSamples || now - hold.StartedAt >= fixture.ThermalHoldSeconds)
+            {
+                StopThermalHold(parcel, "hold-budget");
+                return;
+            }
+            if (hold.Count > 0 && now <= hold.LastTick) return;
+            // Only the exact private, unreserved, stationary excluded parcel is conditioned. No eligibility hook writes it.
+            parcel.PrimaryElement.Temperature = hold.Kelvins;
+            float actualK = parcel.PrimaryElement.Temperature;
+            if (actualK != hold.Kelvins)
+            {
+                StopThermalHold(parcel, "custody-lost");
+                return;
+            }
+            if (hold.Count == 0)
+            {
+                hold.Facts["firstTick"] = now;
+                hold.Facts["firstFrame"] = Time.frameCount;
+                hold.Facts["firstReadbackK"] = actualK;
+            }
+            hold.LastTick = now;
+            hold.Facts["lastTick"] = now;
+            hold.Facts["lastFrame"] = Time.frameCount;
+            hold.Facts["lastReadbackK"] = actualK;
+            hold.Facts["count"] = ++hold.Count;
         }
 
         private void ObserveStaged()
@@ -538,6 +636,9 @@ namespace OniPlayerTests
                     receipt[role + "ArmFree"] = !arms.Any(arm => arm.IsCellReachable(cell));
                     receipt[role + "OccupancyFree"] = !occupied.Contains(cell);
                     receipt[role + "Guarded"] = parcel.prevent_absorb_until_stored;
+                    receipt[role + "AmbientK"] = Grid.Temperature[cell];
+                    receipt[role + "FloorK"] = Grid.Temperature[Grid.CellBelow(cell)];
+                    receipt[role + "Liquid"] = Grid.Element[cell].IsLiquid;
                     float measuredK = element.Temperature;
                     int low = (int)pair.Choice["lowK"]!, high = (int)pair.Choice["highK"]!;
                     bool rightTemperature = Finite(measuredK) && (role == "included" ? (int)measuredK >= low && (int)measuredK < high : (int)measuredK >= high);
@@ -545,7 +646,8 @@ namespace OniPlayerTests
                         element.Mass == 5 && rightTemperature &&
                         element.ElementID == pair.Donor.PrimaryElement.ElementID && parcel.ReservedAmount == 0 && parcel.UnreservedFetchAmount == 5 &&
                         (bool?)receipt[role + "Marked"] == false && (bool?)receipt[role + "Supported"] == true && (bool?)receipt[role + "Reachable"] == true &&
-                        (bool?)receipt[role + "ArmFree"] == true && (bool?)receipt[role + "OccupancyFree"] == true && (bool?)receipt[role + "Guarded"] == true;
+                        (bool?)receipt[role + "ArmFree"] == true && (bool?)receipt[role + "OccupancyFree"] == true &&
+                        (bool?)receipt[role + "Guarded"] == true && (bool?)receipt[role + "Liquid"] == false;
                 }
                 // Native Split inherits any clearing status. Cancel marks on the two new objects, never on the donor.
                 pair.Included.GetComponent<Clearable>().CancelClearing();
@@ -572,7 +674,13 @@ namespace OniPlayerTests
                 int minimum = (int)pair.Choice["lowK"]!, maximum = (int)pair.Choice["highK"]!;
                 Pickupable? alternate = donorK >= minimum && donorK < maximum && originalK >= minimum && originalK < maximum &&
                     pair.Donor.UnreservedFetchAmount == pair.Donor.PrimaryElement.Mass ? pair.Donor : null;
-                OfferMaterial(pair.Target, pair.IsTile, pair.Choice, pair.Included, pair.Excluded, alternate);
+                try
+                {
+                    StartThermalHold(pair, excludedCell);
+                    OfferMaterial(pair.Target, pair.IsTile, pair.Choice, pair.Included, pair.Excluded, alternate);
+                    if (pair.Choice["offeredAt"] == null) StopThermalHold(pair.Excluded, "fixture-ended");
+                }
+                catch { StopThermalHold(pair.Excluded, "fixture-ended"); throw; }
             }
         }
 
@@ -649,7 +757,12 @@ namespace OniPlayerTests
         {
             if (craft == null || worker == null || Facts["order"] == null) return;
             if (craft.Status != Clustercraft.CraftStatus.Grounded || craft.ModuleInterface.IsLaunchRequested()) Facts["groundedThroughout"] = false;
-            if (!CanPrepare()) return;
+            if (!CanPrepare())
+            {
+                foreach (var hold in thermalHolds.ToArray()) StopThermalHold(hold.Guard.Parcel, "custody-lost");
+                return;
+            }
+            foreach (var hold in thermalHolds.ToArray()) UpdateThermalHold(hold, GameClock.Instance.GetTimeAsDouble());
             try { ObserveStaged(); }
             catch (InvalidOperationException ex) { Facts["issue"] = ex.Message; }
             bool insideNow = StorageBinFixture.InWorld(worker.gameObject, inside, out int cell);

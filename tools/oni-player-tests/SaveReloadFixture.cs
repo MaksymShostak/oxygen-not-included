@@ -27,7 +27,10 @@ namespace OniPlayerTests
         internal bool VerifyReloadedFilter => (bool?)plan["verifyReloadedFilter"] == true;
         internal bool PrepareRefusalPiles => (bool?)plan["prepareRefusalPiles"] == true;
         internal bool StageRefusalPiles => (bool?)plan["stageRefusalPiles"] == true;
+        internal bool HoldRefusalTemperature => (bool?)plan["holdRefusalTemperature"] == true;
+        internal int ThermalHoldSeconds => Math.Min((int?)plan["observationSeconds"] ?? 0, 180);
         internal Action<Pickupable, string>? ReleaseStagedParcelAtNativeUse { get; set; }
+        internal Action<Pickupable, string>? StopStagedThermalHold { get; set; }
         internal Clustercraft? SupplyCraft { private get; set; }
         internal readonly JObject Facts = new JObject();
         private int menuCount;
