@@ -8,6 +8,8 @@ ResumeResults accepts role-to-result.json mappings from this candidate and resul
 The inventory is also required when resuming bin, side-screen or construction results.
 After a fully reconciled inconclusive attempt, the script continues with independent
 roles and reports the qualified results that can be supplied on the next invocation.
+OnlyRoles runs the selected roles and their inventory prerequisite. It returns reusable
+result paths without creating a release bundle. Omit OnlyRoles to qualify a release.
 If an interruption leaves temporary options in the profile, a new invocation stops
 for operator review because it does not own the original file handle identity.
 #>
@@ -24,6 +26,7 @@ param(
     [string] $PrivateOutput,
     [Parameter(Mandatory, ParameterSetName = 'Shared')] [switch] $SharedProfile,
     [Parameter(Mandatory, ParameterSetName = 'Isolated')] [string] $IsolatedProfile,
+    [ValidateNotNullOrEmpty()] [string[]] $OnlyRoles,
     [switch] $AllowTemporaryConstructionOptions,
     [hashtable] $ResumeResults = @{},
     [ValidatePattern('^[0-9a-f]{32}$')] [string] $ReconcileAttempt,
@@ -376,6 +379,29 @@ function Get-ResultPath([string] $Path) {
     return $path
 }
 
+function Get-QualificationRoles([string[]] $Requested) {
+    $selected = @($roles.Keys)
+    if ($null -ne $Requested) {
+        foreach ($role in $Requested) {
+            if (!$roles.Contains($role)) { throw "Unknown qualification role: $role" }
+        }
+        $needed = @($Requested)
+        if ($Requested | Where-Object { $_ -in $inventoryConsumers }) { $needed += 'inventory' }
+        $selected = @($roles.Keys | Where-Object { $_ -in $needed })
+    }
+    foreach ($role in $ResumeResults.Keys) {
+        if (!$roles.Contains($role)) { throw "Unknown resume role: $role" }
+        if ($role -notin $selected) { throw "The resume role is outside the selection: $role" }
+        if ($role -in $inventoryConsumers -and !$ResumeResults.ContainsKey('inventory')) {
+            throw "Resuming $role also requires the matching inventory result."
+        }
+    }
+    if ('construction-enabled' -in $selected -and !$ResumeResults.ContainsKey('construction-enabled') -and !$AllowTemporaryConstructionOptions) {
+        throw 'The enabled construction arm requires -AllowTemporaryConstructionOptions.'
+    }
+    return $selected
+}
+
 function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $LaunchExitCode) {
     $spec = $roles[$Role]
     $fixture = $fixtures[$spec.Fixture]
@@ -419,7 +445,7 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
                 $plan.verifyReloadedFilter -ne $true -or $plan.prepareRefusalPiles -ne $true) { throw "Unexpected save/reload controls for $Role." }
         }
     }
-    if ($Role -in 'bin', 'side-screen', 'construction-enabled', 'construction-disabled' -and
+    if ($Role -in $inventoryConsumers -and
         $row.inventoryAttemptId -cne $roleResults['inventory'].AttemptId) {
         throw "The $Role result belongs to a different inventory attempt."
     }
@@ -468,10 +494,14 @@ $Candidate = Get-OrdinaryPath $Candidate
 $GameDirectory = Get-OrdinaryPath $GameDirectory
 $CompanionDirectory = Get-OrdinaryPath $CompanionDirectory
 $ResultsDirectory = Get-OrdinaryPath $ResultsDirectory
-$PrivateOutput = if ($PrivateOutput) { Get-OrdinaryPath $PrivateOutput } else {
-    Get-OrdinaryPath (Join-Path $ResultsDirectory ('qualification-' + [guid]::NewGuid().ToString('N')))
+if ($null -eq $OnlyRoles) {
+    $PrivateOutput = if ($PrivateOutput) { Get-OrdinaryPath $PrivateOutput } else {
+        Get-OrdinaryPath (Join-Path $ResultsDirectory ('qualification-' + [guid]::NewGuid().ToString('N')))
+    }
+    if ([IO.File]::Exists($PrivateOutput) -or [IO.Directory]::Exists($PrivateOutput)) { throw 'PrivateOutput must be a fresh directory.' }
+} else {
+    $PrivateOutput = $null
 }
-if ([IO.File]::Exists($PrivateOutput) -or [IO.Directory]::Exists($PrivateOutput)) { throw 'PrivateOutput must be a fresh directory.' }
 if ($IsolatedProfile) { $IsolatedProfile = Get-OrdinaryPath $IsolatedProfile }
 $CandidateDigest = $CandidateDigest.ToLowerInvariant()
 $RuntimeAssemblySha256 = $RuntimeAssemblySha256.ToLowerInvariant()
@@ -500,7 +530,7 @@ $qaRoot = Get-OrdinaryPath (Join-Path ([Environment]::GetFolderPath('LocalApplic
 $unityRoot = Get-OrdinaryPath (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData/LocalLow/Klei/Oxygen Not Included')
 foreach ($protected in $Candidate, $GameDirectory, $CompanionDirectory, $fixtureRoot, $kleiRoot, $qaRoot, $unityRoot) {
     if ((Test-Within $ResultsDirectory $protected) -or (Test-Within $protected $ResultsDirectory) -or
-        (Test-Within $PrivateOutput $protected) -or (Test-Within $protected $PrivateOutput)) {
+        ($PrivateOutput -and ((Test-Within $PrivateOutput $protected) -or (Test-Within $protected $PrivateOutput)))) {
         throw 'The results directory overlaps protected QA inputs or profile data.'
     }
 }
@@ -535,15 +565,8 @@ $roles = [ordered]@{
     'construction-enabled' = @{ Command = 'construction'; Scenario = 'construction-temperature-filter'; Scope = 'shared-profile-construction'; Fixture = 'blueprints-delivery' }
 }
 if ($IsolatedProfile) { foreach ($role in $roles.Values) { $role.Scope = 'isolated' } }
-foreach ($role in $ResumeResults.Keys) {
-    if (!$roles.Contains($role)) { throw "Unknown resume role: $role" }
-    if ($role -in 'bin', 'side-screen', 'construction-disabled', 'construction-enabled' -and !$ResumeResults.ContainsKey('inventory')) {
-        throw "Resuming $role also requires the matching inventory result."
-    }
-}
-if (!$ResumeResults.ContainsKey('construction-enabled') -and !$AllowTemporaryConstructionOptions) {
-    throw 'The enabled construction arm requires -AllowTemporaryConstructionOptions.'
-}
+$inventoryConsumers = @('bin', 'side-screen', 'construction-disabled', 'construction-enabled')
+$selectedRoles = @(Get-QualificationRoles $OnlyRoles)
 
 $roleResults = [ordered]@{}
 $script:pendingRecovery = $ReconcileAttempt
@@ -551,47 +574,54 @@ $script:pendingRecovery = $ReconcileAttempt
 $suitePath = Get-OrdinaryPath (Join-Path $qaRoot 'release-qualification.lock')
 $suiteLock = [IO.File]::Open($suitePath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 try {
-    foreach ($role in $roles.Keys) {
+    foreach ($role in $selectedRoles) {
         if ($ResumeResults.ContainsKey($role)) { $roleResults[$role] = Read-RoleResult $role $ResumeResults[$role] }
     }
-    $requiresLaunch = $roleResults.Count -lt $roles.Count
+    $requiresLaunch = $roleResults.Count -lt $selectedRoles.Count
     if ($requiresLaunch) { Assert-OptionsAbsent }
     $comparisons = @($roleResults.Values | Where-Object { $_.ComparisonId } | ForEach-Object { $_.ComparisonId } | Select-Object -Unique)
     if ($comparisons.Count -gt 1) { throw 'The resumed construction arms belong to different comparisons.' }
     $comparisonId = if ($comparisons.Count -eq 1) { $comparisons[0] } else { [guid]::NewGuid().ToString('N') }
 
-    foreach ($role in 'save-current', 'save-legacy') {
-        if (!$roleResults.Contains($role)) {
+    foreach ($role in $selectedRoles) {
+        if ($roleResults.Contains($role)) { continue }
+        if ($role -like 'save-*') {
             $sentinel = $fixtures['blueprints-intervening']
             $roleResults[$role] = Start-Role $role @('--fixture-kind', $role.Substring(5), '--bin-id', '8641761', '--tile-id', '8214294',
                 '--intervening-save', $sentinel.Path, '--intervening-sha256', $sentinel.sha256, '--phase-seconds', [string]$SavePhaseSeconds,
                 '--acknowledge-saved-mod-notice', '--prepare-rocket-supply', '--verify-reloaded-filter', '--prepare-refusal-piles') $SaveTimeoutSeconds
+            continue
         }
-    }
-    if (!$roleResults.Contains('inventory')) { $roleResults['inventory'] = Start-Role inventory @() $TimeoutSeconds }
-    if (!$roleResults['inventory'].Qualified) {
-        throw 'Release qualification is incomplete. Bin, side-screen and construction roles require a qualified inventory.'
-    }
-    $basis = @('--inventory-result', $roleResults['inventory'].Path)
-    $binControls = $basis + @('--bin-cell', '137495', '--phase-seconds', '90', '--enable-ceramic-in-copy')
-    if (!$roleResults.Contains('bin')) { $roleResults['bin'] = Start-Role bin ($binControls + @('--minimum-kelvin', '250', '--below-kelvin', '295')) $TimeoutSeconds }
-    if (!$roleResults.Contains('side-screen')) { $roleResults['side-screen'] = Start-Role 'side-screen' $binControls $TimeoutSeconds }
-    $site = $basis + @('--site-cell', '137496', '--comparison-id', $comparisonId, '--phase-seconds', '45')
-    if (!$roleResults.Contains('construction-disabled')) {
-        Assert-OptionsAbsent
-        $roleResults['construction-disabled'] = Start-Role 'construction-disabled' ($site + @('--arm', 'disabled')) $TimeoutSeconds
-    }
-    if (!$roleResults.Contains('construction-enabled')) {
-        $owned = New-ConstructionOptions
-        try {
-            $enabled = Start-Role 'construction-enabled' ($site + @('--arm', 'enabled')) $TimeoutSeconds
-        } finally { Remove-ConstructionOptions $owned }
-        $roleResults['construction-enabled'] = $enabled
+        if ($role -eq 'inventory') {
+            $roleResults[$role] = Start-Role $role @() $TimeoutSeconds
+            continue
+        }
+        if (!$roleResults['inventory'].Qualified) {
+            throw 'Release qualification is incomplete. Bin, side-screen and construction roles require a qualified inventory.'
+        }
+        $basis = @('--inventory-result', $roleResults['inventory'].Path)
+        if ($role -in 'bin', 'side-screen') {
+            $controls = $basis + @('--bin-cell', '137495', '--phase-seconds', '90', '--enable-ceramic-in-copy')
+            if ($role -eq 'bin') { $controls += @('--minimum-kelvin', '250', '--below-kelvin', '295') }
+            $roleResults[$role] = Start-Role $role $controls $TimeoutSeconds
+            continue
+        }
+        $site = $basis + @('--site-cell', '137496', '--comparison-id', $comparisonId, '--phase-seconds', '45')
+        if ($role -eq 'construction-disabled') {
+            Assert-OptionsAbsent
+            $roleResults[$role] = Start-Role $role ($site + @('--arm', 'disabled')) $TimeoutSeconds
+        } elseif ($role -eq 'construction-enabled') {
+            $owned = New-ConstructionOptions
+            try {
+                $enabled = Start-Role $role ($site + @('--arm', 'enabled')) $TimeoutSeconds
+            } finally { Remove-ConstructionOptions $owned }
+            $roleResults[$role] = $enabled
+        }
     }
     $resultPaths = [ordered]@{}
     $qualifiedResults = @()
     $qualifiedLogs = @()
-    foreach ($role in $roles.Keys) {
+    foreach ($role in $selectedRoles) {
         if (!$roleResults[$role].Qualified) { continue }
         if ((Get-FileHash -LiteralPath $roleResults[$role].Path -Algorithm SHA256).Hash -ne $roleResults[$role].Sha256) {
             throw "A verified result changed during the suite: $role"
@@ -606,6 +636,11 @@ try {
     $inconclusiveRoles = @($roleResults.Keys | Where-Object { !$roleResults[$_].Qualified })
     if ($inconclusiveRoles.Count) {
         throw "Release qualification is incomplete. Retry the inconclusive roles: $($inconclusiveRoles -join ', ')."
+    }
+    if ($null -ne $OnlyRoles) {
+        [ordered]@{ Candidate = $Candidate; CandidateDigest = $CandidateDigest; SelectedRoles = $selectedRoles;
+            Results = $resultPaths; Logs = $qualifiedLogs; BundleManifest = $null; Qualification = $null } | ConvertTo-Json -Depth 8
+        return
     }
     $qualification = Invoke-Pipeline (@('test-in-game', 'qualify-release', '--candidate', $Candidate, '--candidate-digest', $CandidateDigest,
         '--fixture-manifest', $manifestPath, '--result') + $qualifiedResults + @('--log') + $qualifiedLogs + @('--private-output', $PrivateOutput))

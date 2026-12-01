@@ -17,7 +17,7 @@ if (!$admission -or !$suiteWrite -or $admission.Extent.StartOffset -ge $suiteWri
 }
 foreach ($name in 'Get-OrdinaryPath', 'Read-Record', 'Enter-ProfileGuard', 'Assert-OptionsAbsent', 'Assert-ProfileReady', 'Initialize-OptionsCustody',
     'New-ConstructionOptions', 'Remove-OwnedOptionsDirectory', 'Remove-ConstructionOptions', 'Invoke-Pipeline',
-    'Assert-ReleaseFixturePolicy', 'Get-ResultPath', 'Read-RoleResult', 'Start-Role') {
+    'Assert-ReleaseFixturePolicy', 'Get-ResultPath', 'Get-QualificationRoles', 'Read-RoleResult', 'Start-Role') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (!$definition) { throw "Missing driver routine: $name" }
     $parameters = if ($definition.Parameters) { ($definition.Parameters | ForEach-Object { $_.Extent.Text }) -join ',' } else { '' }
@@ -186,6 +186,7 @@ exit $ChildExit
     $CompanionDirectory = Join-Path $root 'QA bundle'
     $CompanionSha256 = 'b' * 64
     $IsolatedProfile = ''
+    $inventoryConsumers = @('bin', 'side-screen', 'construction-disabled', 'construction-enabled')
     $roles = @{
         'save-current' = @{ Command = 'save-reload'; Scope = 'shared-profile-save-reload'; Scenario = 'save-load-temperature-limits'; Fixture = 'proto' }
         inventory = @{ Command = 'inspect-bin-fixture'; Scope = 'shared-profile-storage-bin'; Scenario = 'storage-bin-fixture'; Fixture = 'proto' }
@@ -309,6 +310,8 @@ exit $ChildExit
     $probe = @{ Started = [Collections.Generic.List[string]]::new(); Records = @{}; Inconclusive = 'save-current'; Proofs = 0 }
     function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
         $probe.Started.Add($Role)
+        if ($Role -in $inventoryConsumers -and ($Controls[0] -cne '--inventory-result' -or
+            $Controls[1] -cne $roleResults['inventory'].Path)) { throw "Incorrect inventory for $Role." }
         if ($Role -ceq 'construction-enabled' -and !(Test-Path -LiteralPath $optionsPath -PathType Leaf)) {
             throw 'The enabled construction arm ran without temporary options.'
         }
@@ -333,6 +336,8 @@ exit $ChildExit
         return @{ Code = 0; Output = (@{ manifest = $manifest } | ConvertTo-Json -Compress) }
     }
     $ResumeResults = @{}
+    $OnlyRoles = $null
+    $selectedRoles = @(Get-QualificationRoles $OnlyRoles)
     $roleResults = [ordered]@{}
     $suiteLock = [IO.MemoryStream]::new()
     $standardError = [Console]::Error
@@ -376,7 +381,57 @@ exit $ChildExit
     if ($probe.Proofs -ne 1 -or (Test-Path -LiteralPath $optionsPath)) {
         throw 'An inconclusive enabled arm left owned options or produced release proof.'
     }
-    'Driver continuation, resume, proof gating, process arguments, profile lock and options custody passed without launching ONI.'
+
+    $probe.Inconclusive = ''
+    $probe.Started.Clear()
+    $PrivateOutput = Join-Path $root 'focused run must leave this absent'
+    $inventoryPath = $roleResults['inventory'].Path
+    $ResumeResults = @{ inventory = $inventoryPath }
+    $OnlyRoles = @('construction-enabled', 'construction-disabled')
+    $selectedRoles = @(Get-QualificationRoles $OnlyRoles)
+    $roleResults = [ordered]@{}
+    $suiteLock = [IO.MemoryStream]::new()
+    $focused = & $suite | ConvertFrom-Json -AsHashtable
+    if (($probe.Started -join ',') -cne 'construction-disabled,construction-enabled' -or
+        ($focused.SelectedRoles -join ',') -cne 'inventory,construction-disabled,construction-enabled' -or
+        ($focused.Results.Keys -join ',') -cne ($focused.SelectedRoles -join ',') -or $focused.Results.inventory -cne $inventoryPath -or
+        $roleResults['construction-disabled'].ComparisonId -cne $roleResults['construction-enabled'].ComparisonId -or
+        $focused.Logs.Count -ne 2 -or $focused.BundleManifest -or $focused.Qualification -or $probe.Proofs -ne 1 -or
+        (Test-Path -LiteralPath $PrivateOutput) -or (Test-Path -LiteralPath $optionsPath)) {
+        throw 'Focused construction failed to reuse the inventory, run its paired arms, or withhold release proof.'
+    }
+
+    $AllowTemporaryConstructionOptions = $false
+    $OnlyRoles = @('construction-enabled')
+    Expect-Failure { Get-QualificationRoles $OnlyRoles } 'requires -AllowTemporaryConstructionOptions'
+    $ResumeResults['construction-enabled'] = $focused.Results['construction-enabled']
+    $selectedRoles = @(Get-QualificationRoles $OnlyRoles)
+    $roleResults = [ordered]@{}
+    $probe.Started.Clear()
+    $suiteLock = [IO.MemoryStream]::new()
+    $reused = & $suite | ConvertFrom-Json -AsHashtable
+    if ($probe.Started.Count -ne 0 -or $reused.Results.Count -ne 2 -or $probe.Proofs -ne 1) {
+        throw 'Focused reuse of the enabled arm launched a role or created proof.'
+    }
+    $ResumeResults.Remove('inventory')
+    Expect-Failure { Get-QualificationRoles $OnlyRoles } 'also requires the matching inventory'
+    Expect-Failure { Get-QualificationRoles @('save-legacy') } 'outside the selection'
+    $ResumeResults = @{}
+    Expect-Failure { Get-QualificationRoles @('unknown') } 'Unknown qualification role'
+    foreach ($case in @(
+        @{ Role = 'construction-disabled'; Expected = 'inventory,construction-disabled' }
+        @{ Role = 'save-legacy'; Expected = 'save-legacy' }
+    )) {
+        $OnlyRoles = @($case.Role)
+        $selectedRoles = @(Get-QualificationRoles $OnlyRoles)
+        $probe.Started.Clear()
+        $roleResults = [ordered]@{}
+        $suiteLock = [IO.MemoryStream]::new()
+        $focused = & $suite | ConvertFrom-Json -AsHashtable
+        if (($probe.Started -join ',') -cne $case.Expected -or ($focused.Results.Keys -join ',') -cne $case.Expected -or
+            $focused.BundleManifest -or $probe.Proofs -ne 1) { throw "Incorrect focused run for $($case.Role)." }
+    }
+    'Driver role selection, continuation, resume, proof gating, process arguments, profile lock and options custody passed without launching ONI.'
 } finally {
     if ((Get-OrdinaryPath $root) -eq $root -and [IO.Directory]::Exists($root)) { [IO.Directory]::Delete($root, $true) }
 }
