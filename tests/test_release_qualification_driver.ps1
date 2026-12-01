@@ -17,7 +17,7 @@ if (!$admission -or !$suiteWrite -or $admission.Extent.StartOffset -ge $suiteWri
 }
 foreach ($name in 'Get-OrdinaryPath', 'Read-Record', 'Enter-ProfileGuard', 'Assert-OptionsAbsent', 'Initialize-OptionsCustody',
     'New-ConstructionOptions', 'Remove-OwnedOptionsDirectory', 'Remove-ConstructionOptions', 'Invoke-Pipeline',
-    'Assert-ReleaseFixturePolicy', 'Get-ResultPath', 'Read-QualifiedRole', 'Start-Role') {
+    'Assert-ReleaseFixturePolicy', 'Get-ResultPath', 'Read-RoleResult', 'Start-Role') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (!$definition) { throw "Missing driver routine: $name" }
     $parameters = if ($definition.Parameters) { ($definition.Parameters | ForEach-Object { $_.Extent.Text }) -join ',' } else { '' }
@@ -186,7 +186,7 @@ exit $ChildExit
     $CompanionSha256 = 'b' * 64
     $IsolatedProfile = ''
     $roles = @{
-        'save-current' = @{ Command = 'save-reload'; Scope = 'shared-profile-save-reload'; Fixture = 'proto' }
+        'save-current' = @{ Command = 'save-reload'; Scope = 'shared-profile-save-reload'; Scenario = 'save-load-temperature-limits'; Fixture = 'proto' }
         inventory = @{ Command = 'inspect-bin-fixture'; Scope = 'shared-profile-storage-bin'; Scenario = 'storage-bin-fixture'; Fixture = 'proto' }
     }
     $fixtures = @{ proto = @{ Path = (Join-Path $root 'fixture copy.sav'); sha256 = 'd' * 64 } }
@@ -230,13 +230,44 @@ exit $ChildExit
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($resultPath)) | Out-Null
     $row | ConvertTo-Json | Set-Content -LiteralPath $resultPath
     $prefix[-1] = '4'
-    $inventory = Read-QualifiedRole inventory $resultPath
-    if ($inventory.AttemptId -cne $row.attemptId) { throw 'Measured unavailable inventory was rejected.' }
+    $inventory = Read-RoleResult inventory $resultPath
+    if (!$inventory.Qualified -or $inventory.AttemptId -cne $row.attemptId) { throw 'Measured unavailable inventory was rejected.' }
     $row.observedLogMarkers = $false
     $row | ConvertTo-Json | Set-Content -LiteralPath $resultPath
-    Expect-Failure { Read-QualifiedRole inventory $resultPath } 'reconciled shutdown'
+    Expect-Failure { Read-RoleResult inventory $resultPath } 'reconciled shutdown'
+    $SavePhaseSeconds = 180
+    $fixtures['blueprints-intervening'] = @{ Path = (Join-Path $root 'sentinel.sav'); sha256 = 'f' * 64 }
+    $row.savePlan = @{
+        kind = 'current'; bin = @{ id = 8641761 }; tiles = @(@{ id = 8214294 }); sentinelHash = $fixtures['blueprints-intervening'].sha256;
+        observationSeconds = $SavePhaseSeconds; boardForSupply = $true; verifyReloadedFilter = $true; prepareRefusalPiles = $true
+    }
+    $row.saveEvaluationVersion = 4
+    $logDirectory = [IO.Directory]::CreateDirectory((Join-Path $qaRoot "attempts/$($row.attemptId)")).FullName
+    $logPath = Join-Path $logDirectory 'Player.log'
+    [IO.File]::WriteAllText($logPath, 'captured probe log')
+    $row.sessionLog = @{ sha256 = (Get-FileHash -LiteralPath $logPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $row.status = 'inconclusive'
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult 'save-current' $resultPath } 'reconciled shutdown'
+    $actual = Start-Role 'save-current' @('--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles') 900
+    if ($actual.Qualified -or $actual.Path -ne $resultPath -or $actual.Log -ne $logPath) {
+        throw 'A completed inconclusive role was discarded or accepted as release proof.'
+    }
+    $row.operatorRecoveryRequired = $true
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Start-Role 'save-current' @() 900 } 'reconciled shutdown'
+    $row.operatorRecoveryRequired = $false
+    $row.observersDetached = $null
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Start-Role 'save-current' @() 900 } 'reconciled shutdown'
+    $row.observersDetached = $true
+    $row.status = 'failed'
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Start-Role 'save-current' @() 900 } 'reconciled shutdown'
     $prefix[-1] = '0'
-    function Read-QualifiedRole([string] $Role, [string] $Path) { return Get-ResultPath $Path }
+    function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $LaunchExitCode) {
+        return @{ Path = (Get-ResultPath $Path); Qualified = $true }
+    }
     $actual = Start-Role 'save-current' @('--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles') 900
     $observed = Get-Content -Raw -LiteralPath $capture | ConvertFrom-Json -AsHashtable
     $expected = @('test-in-game', 'save-reload', '--candidate', $Candidate, '--candidate-digest', $CandidateDigest,
@@ -245,21 +276,85 @@ exit $ChildExit
         '--companion-sha256', $CompanionSha256, '--results-directory', $ResultsDirectory,
         '--launch-mode', 'unattended', '--timeout-seconds', '900', '--shared-profile-save-reload',
         '--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles')
-    if ($actual -ne [IO.Path]::GetFullPath($resultPath) -or ($observed.Args -join [char]10) -cne ($expected -join [char]10) -or
+    if ($actual.Path -ne [IO.Path]::GetFullPath($resultPath) -or ($observed.Args -join [char]10) -cne ($expected -join [char]10) -or
         $observed.Cert -cne 'false' -or $observed.PathGuard -cne '0') { throw 'Child argv, path or process-only environment differs.' }
     Expect-Failure { Get-ResultPath (Join-Path $root 'unrelated/22222222222222222222222222222222/result.json') } 'outside'
-    $prefix[-1] = '4'
+    $prefix[-1] = '2'
+    Expect-Failure { Start-Role 'save-current' @() 900 } 'pipeline exit 2'
+
+    # Exercise the driver's actual locked suite with synthetic role results. Its
+    # preflight remains outside this probe, so all profile access stays in $root.
+    $suiteStatement = $ast.EndBlock.Statements[-1]
+    if ($suiteStatement -isnot [System.Management.Automation.Language.TryStatementAst] -or
+        $suiteStatement.Finally.Extent.Text -notlike '*$suiteLock.Dispose()*') { throw 'Cannot locate the locked qualification suite.' }
+    $suite = [scriptblock]::Create($suiteStatement.Extent.Text)
+    [IO.File]::Delete($optionsPath)
+    $TimeoutSeconds = 300
+    $SaveTimeoutSeconds = 900
+    $PrivateOutput = Join-Path $root 'private proof'
+    $roleNames = @('save-current', 'save-legacy', 'inventory', 'bin', 'side-screen', 'construction-disabled', 'construction-enabled')
+    $roles = [ordered]@{}
+    foreach ($role in $roleNames) { $roles[$role] = @{} }
+    $probe = @{ Started = [Collections.Generic.List[string]]::new(); Records = @{}; Inconclusive = 'save-current'; Proofs = 0 }
+    function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
+        $probe.Started.Add($Role)
+        $path = Join-Path $root ([guid]::NewGuid().ToString('N') + '.json')
+        [IO.File]::WriteAllText($path, $Role)
+        $comparison = if ($Role -like 'construction-*') { $Controls[[Array]::IndexOf($Controls, '--comparison-id') + 1] } else { $null }
+        $record = @{ Path = $path; Qualified = $Role -cne $probe.Inconclusive; ComparisonId = $comparison;
+            Sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash; Log = $path + '.log' }
+        $probe.Records[$path] = $record
+        return $record
+    }
+    function Read-RoleResult([string] $Role, [string] $Path) {
+        if ([IO.File]::ReadAllText($Path) -cne $Role -or !$probe.Records[$Path].Qualified) { throw 'Unexpected resumed evidence.' }
+        return $probe.Records[$Path]
+    }
+    function Invoke-Pipeline([string[]] $ArgumentList) {
+        if ($ArgumentList[1] -cne 'qualify-release') { throw 'Unexpected suite command.' }
+        $probe.Proofs++
+        $manifest = Join-Path $PrivateOutput 'release-gameplay-evidence.json'
+        [IO.Directory]::CreateDirectory($PrivateOutput) | Out-Null
+        [IO.File]::WriteAllText($manifest, '{}')
+        return @{ Code = 0; Output = (@{ manifest = $manifest } | ConvertTo-Json -Compress) }
+    }
+    $ResumeResults = @{}
+    $roleResults = [ordered]@{}
+    $suiteLock = [IO.MemoryStream]::new()
     $standardError = [Console]::Error
     $capturedError = [IO.StringWriter]::new()
     try {
         [Console]::SetError($capturedError)
-        Expect-Failure { Start-Role 'save-current' @('--fixture-kind', 'current') 900 } 'pipeline exit 4'
-        if (!$capturedError.ToString().Contains($resultPath)) { throw 'The inconclusive result path was lost.' }
-    } finally {
-        [Console]::SetError($standardError)
-        $capturedError.Dispose()
+        Expect-Failure { & $suite } 'Retry the inconclusive roles: save-current'
+        $report = $capturedError.ToString()
+    } finally { [Console]::SetError($standardError); $capturedError.Dispose() }
+    if (($probe.Started -join ',') -cne ($roleNames -join ',') -or $probe.Proofs -ne 0 -or
+        (Test-Path -LiteralPath $PrivateOutput) -or $report.Contains('Reusable save-current result')) {
+        throw 'An inconclusive save stopped an independent role or counted as release proof.'
     }
-    'Qualified driver argv, foreign result refusal, lock, and exact options ownership passed without launching ONI.'
+    foreach ($role in $roleNames | Select-Object -Skip 1) {
+        $path = $roleResults[$role].Path
+        if (!$report.Contains("Reusable $role result: $path")) { throw "Missing reusable result for $role." }
+        $ResumeResults[$role] = $path
+    }
+    $probe.Started.Clear()
+    $probe.Inconclusive = ''
+    $roleResults = [ordered]@{}
+    $suiteLock = [IO.MemoryStream]::new()
+    $proof = & $suite | ConvertFrom-Json -AsHashtable
+    if (($probe.Started -join ',') -cne 'save-current' -or $probe.Proofs -ne 1 -or $proof.Results.Count -ne 7) {
+        throw 'The retry did not reuse the six qualified roles and assemble the complete proof.'
+    }
+    $probe.Started.Clear()
+    $probe.Inconclusive = 'inventory'
+    $ResumeResults = @{}
+    $roleResults = [ordered]@{}
+    $suiteLock = [IO.MemoryStream]::new()
+    Expect-Failure { & $suite } 'require a qualified inventory'
+    if (($probe.Started -join ',') -cne 'save-current,save-legacy,inventory' -or $probe.Proofs -ne 1) {
+        throw 'An unqualified inventory was supplied to a dependent role or the proof command.'
+    }
+    'Driver continuation, resume, proof gating, process arguments, profile lock and options custody passed without launching ONI.'
 } finally {
     if ((Get-OrdinaryPath $root) -eq $root -and [IO.Directory]::Exists($root)) { [IO.Directory]::Delete($root, $true) }
 }

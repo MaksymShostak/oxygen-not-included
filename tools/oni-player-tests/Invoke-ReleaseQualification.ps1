@@ -6,7 +6,8 @@ Run the seven windowed release checks against the committed retail fixtures.
 Supply independently measured hashes and select the active QA profile explicitly.
 ResumeResults accepts role-to-result.json mappings from this candidate and results root.
 The inventory is also required when resuming bin, side-screen or construction results.
-The script stops on the first unqualified run and leaves earlier result files in place.
+After a fully reconciled inconclusive attempt, the script continues with independent
+roles and reports the qualified results that can be supplied on the next invocation.
 If an interruption leaves temporary options in the profile, a new invocation stops
 for operator review because it does not own the original file handle identity.
 #>
@@ -368,24 +369,27 @@ function Get-ResultPath([string] $Path) {
     return $path
 }
 
-function Read-QualifiedRole([string] $Role, [string] $Path) {
+function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $LaunchExitCode) {
     $spec = $roles[$Role]
     $fixture = $fixtures[$spec.Fixture]
     $path = Get-ResultPath $Path
     $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     $read = Invoke-Pipeline @('test-in-game', 'inspect-result', '--result', $path, '--candidate-digest', $CandidateDigest,
         '--fixture-sha256', $fixture.sha256, '--launch-mode', 'unattended', '--profile-scope', $spec.Scope, '--scenario', $spec.Scenario)
-    if ($read.Code -notin 0, 4) { throw "The pipeline did not accept the $Role result." }
+    if ($read.Code -notin 0, 4 -or ($null -ne $LaunchExitCode -and $read.Code -ne $LaunchExitCode)) {
+        throw "The pipeline did not confirm the $Role outcome."
+    }
     $row = $read.Output | ConvertFrom-Json -AsHashtable
     $accepted = ($read.Code -eq 0 -and $row.status -eq 'passed') -or
         ($Role -eq 'inventory' -and $read.Code -eq 4 -and $row.status -eq 'unavailable')
-    if (!$accepted -or $row.candidateRunId -cne [IO.Path]::GetFileName($Candidate) -or $row.phase -cne 'complete' -or
+    $inconclusive = $LaunchExitCode -eq 4 -and $row.status -ceq 'inconclusive'
+    if ((!$accepted -and !$inconclusive) -or $row.candidateRunId -cne [IO.Path]::GetFileName($Candidate) -or $row.phase -cne 'complete' -or
         $row.expectedProductSha256 -ne $productSha -or $row.expectedCompanionSha256 -ne $CompanionSha256 -or
         $row.observedGameSha256 -ne $RuntimeAssemblySha256 -or $row.terminalEvidenceVersion -ne 2 -or
         $row.terminalAcknowledged -ne $true -or $row.operatorRecoveryRequired -ne $false -or
         $row.gameExitCode -ne 0 -or $row.workingCopyVerified -ne $true -or $row.observersDetached -ne $true -or
         $row.fixtureIdentityMatched -ne $true -or
-        $row.observedLogMarkers -ne $true) {
+        (!$inconclusive -and $row.observedLogMarkers -ne $true)) {
         throw "The $Role result does not qualify for these exact inputs or lacks reconciled shutdown: $path"
     }
     switch ($Role) {
@@ -409,7 +413,7 @@ function Read-QualifiedRole([string] $Role, [string] $Path) {
         }
     }
     if ($Role -in 'bin', 'side-screen', 'construction-enabled', 'construction-disabled' -and
-        $row.inventoryAttemptId -cne $qualified['inventory'].AttemptId) {
+        $row.inventoryAttemptId -cne $roleResults['inventory'].AttemptId) {
         throw "The $Role result belongs to a different inventory attempt."
     }
     $comparison = if ($Role -like 'construction-*') { $row.constructionPlan.comparisonId } else { $null }
@@ -422,7 +426,7 @@ function Read-QualifiedRole([string] $Role, [string] $Path) {
         $logPath
     } else { $null }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha) { throw "The $Role result changed during inspection." }
-    return @{ Path = $path; AttemptId = $row.attemptId; ComparisonId = $comparison; Sha256 = $sha; Log = $log }
+    return @{ Path = $path; AttemptId = $row.attemptId; ComparisonId = $comparison; Sha256 = $sha; Log = $log; Qualified = $accepted }
 }
 
 function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
@@ -440,10 +444,16 @@ function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
     $script:pendingRecovery = ''
     $paths = @($result.Output -split '\r?\n' | Where-Object { $_ -match '^[A-Za-z]:[\\/].+[\\/]result\.json$' })
     if ($paths.Count -eq 1) { [Console]::Error.WriteLine("$Role result: $($paths[0])") }
-    if ($paths.Count -ne 1 -or ($result.Code -ne 0 -and !($Role -eq 'inventory' -and $result.Code -eq 4))) {
+    if ($paths.Count -ne 1 -or $result.Code -notin 0, 4) {
         throw "$Role did not qualify (pipeline exit $($result.Code)). $($result.Output.Trim())"
     }
-    return Read-QualifiedRole $Role $paths[0]
+    $observed = Read-RoleResult $Role $paths[0] $result.Code
+    if (!$observed.Qualified) {
+        $guard = Enter-ProfileGuard
+        $guard.Dispose()
+        [Console]::Error.WriteLine("Inconclusive $Role result: $($observed.Path)")
+    }
+    return $observed
 }
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -529,55 +539,63 @@ if (!$ResumeResults.ContainsKey('construction-enabled') -and !$AllowTemporaryCon
     throw 'The enabled construction arm requires -AllowTemporaryConstructionOptions.'
 }
 
-$qualified = [ordered]@{}
+$roleResults = [ordered]@{}
 $script:pendingRecovery = $ReconcileAttempt
 [IO.Directory]::CreateDirectory($qaRoot) | Out-Null
 $suitePath = Get-OrdinaryPath (Join-Path $qaRoot 'release-qualification.lock')
 $suiteLock = [IO.File]::Open($suitePath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 try {
     foreach ($role in $roles.Keys) {
-        if ($ResumeResults.ContainsKey($role)) { $qualified[$role] = Read-QualifiedRole $role $ResumeResults[$role] }
+        if ($ResumeResults.ContainsKey($role)) { $roleResults[$role] = Read-RoleResult $role $ResumeResults[$role] }
     }
-    if ($qualified.Count -lt $roles.Count) { Assert-OptionsAbsent }
-    $comparisons = @($qualified.Values | Where-Object { $_.ComparisonId } | ForEach-Object { $_.ComparisonId } | Select-Object -Unique)
+    if ($roleResults.Count -lt $roles.Count) { Assert-OptionsAbsent }
+    $comparisons = @($roleResults.Values | Where-Object { $_.ComparisonId } | ForEach-Object { $_.ComparisonId } | Select-Object -Unique)
     if ($comparisons.Count -gt 1) { throw 'The resumed construction arms belong to different comparisons.' }
     $comparisonId = if ($comparisons.Count -eq 1) { $comparisons[0] } else { [guid]::NewGuid().ToString('N') }
 
     foreach ($role in 'save-current', 'save-legacy') {
-        if (!$qualified.Contains($role)) {
+        if (!$roleResults.Contains($role)) {
             $sentinel = $fixtures['blueprints-intervening']
-            $qualified[$role] = Start-Role $role @('--fixture-kind', $role.Substring(5), '--bin-id', '8641761', '--tile-id', '8214294',
+            $roleResults[$role] = Start-Role $role @('--fixture-kind', $role.Substring(5), '--bin-id', '8641761', '--tile-id', '8214294',
                 '--intervening-save', $sentinel.Path, '--intervening-sha256', $sentinel.sha256, '--phase-seconds', [string]$SavePhaseSeconds,
                 '--acknowledge-saved-mod-notice', '--prepare-rocket-supply', '--verify-reloaded-filter', '--prepare-refusal-piles') $SaveTimeoutSeconds
         }
     }
-    if (!$qualified.Contains('inventory')) { $qualified['inventory'] = Start-Role inventory @() $TimeoutSeconds }
-    $basis = @('--inventory-result', $qualified['inventory'].Path)
-    $binControls = $basis + @('--bin-cell', '137495', '--phase-seconds', '90', '--enable-ceramic-in-copy')
-    if (!$qualified.Contains('bin')) { $qualified['bin'] = Start-Role bin ($binControls + @('--minimum-kelvin', '250', '--below-kelvin', '295')) $TimeoutSeconds }
-    if (!$qualified.Contains('side-screen')) { $qualified['side-screen'] = Start-Role 'side-screen' $binControls $TimeoutSeconds }
-    $site = $basis + @('--site-cell', '137496', '--comparison-id', $comparisonId, '--phase-seconds', '45')
-    if (!$qualified.Contains('construction-disabled')) {
-        Assert-OptionsAbsent
-        $qualified['construction-disabled'] = Start-Role 'construction-disabled' ($site + @('--arm', 'disabled')) $TimeoutSeconds
+    if (!$roleResults.Contains('inventory')) { $roleResults['inventory'] = Start-Role inventory @() $TimeoutSeconds }
+    if (!$roleResults['inventory'].Qualified) {
+        throw 'Release qualification is incomplete. Bin, side-screen and construction roles require a qualified inventory.'
     }
-    if (!$qualified.Contains('construction-enabled')) {
+    $basis = @('--inventory-result', $roleResults['inventory'].Path)
+    $binControls = $basis + @('--bin-cell', '137495', '--phase-seconds', '90', '--enable-ceramic-in-copy')
+    if (!$roleResults.Contains('bin')) { $roleResults['bin'] = Start-Role bin ($binControls + @('--minimum-kelvin', '250', '--below-kelvin', '295')) $TimeoutSeconds }
+    if (!$roleResults.Contains('side-screen')) { $roleResults['side-screen'] = Start-Role 'side-screen' $binControls $TimeoutSeconds }
+    $site = $basis + @('--site-cell', '137496', '--comparison-id', $comparisonId, '--phase-seconds', '45')
+    if (!$roleResults.Contains('construction-disabled')) {
+        Assert-OptionsAbsent
+        $roleResults['construction-disabled'] = Start-Role 'construction-disabled' ($site + @('--arm', 'disabled')) $TimeoutSeconds
+    }
+    if (!$roleResults.Contains('construction-enabled')) {
         $owned = New-ConstructionOptions
         try {
-            $qualified['construction-enabled'] = Start-Role 'construction-enabled' ($site + @('--arm', 'enabled')) $TimeoutSeconds
+            $enabled = Start-Role 'construction-enabled' ($site + @('--arm', 'enabled')) $TimeoutSeconds
         } finally { Remove-ConstructionOptions $owned }
+        $roleResults['construction-enabled'] = $enabled
+    }
+    $inconclusiveRoles = @($roleResults.Keys | Where-Object { !$roleResults[$_].Qualified })
+    if ($inconclusiveRoles.Count) {
+        throw "Release qualification is incomplete. Retry the inconclusive roles: $($inconclusiveRoles -join ', ')."
     }
     $resultPaths = [ordered]@{}
     $qualifiedResults = @()
     $qualifiedLogs = @()
     foreach ($role in $roles.Keys) {
-        if ((Get-FileHash -LiteralPath $qualified[$role].Path -Algorithm SHA256).Hash -ne $qualified[$role].Sha256) {
+        if ((Get-FileHash -LiteralPath $roleResults[$role].Path -Algorithm SHA256).Hash -ne $roleResults[$role].Sha256) {
             throw "A verified result changed during the suite: $role"
         }
-        $resultPaths[$role] = $qualified[$role].Path
+        $resultPaths[$role] = $roleResults[$role].Path
         if ($role -ne 'inventory') {
-            $qualifiedResults += $qualified[$role].Path
-            $qualifiedLogs += $qualified[$role].Log
+            $qualifiedResults += $roleResults[$role].Path
+            $qualifiedLogs += $roleResults[$role].Log
         }
     }
     $guard = Enter-ProfileGuard
@@ -594,8 +612,10 @@ try {
     [ordered]@{ Candidate = $Candidate; CandidateDigest = $CandidateDigest; Results = $resultPaths; Logs = $qualifiedLogs;
         PrivateOutput = $PrivateOutput; BundleManifest = $bundleManifest; Qualification = $proof } | ConvertTo-Json -Depth 8
 } catch {
-    foreach ($role in $qualified.Keys) {
-        [Console]::Error.WriteLine("Reusable $role result: $($qualified[$role].Path)")
+    foreach ($role in $roleResults.Keys) {
+        if ($roleResults[$role].Qualified) {
+            [Console]::Error.WriteLine("Reusable $role result: $($roleResults[$role].Path)")
+        }
     }
     throw
 } finally { $suiteLock.Dispose() }
