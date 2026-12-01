@@ -15,7 +15,7 @@ $suiteWrite = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWit
 if (!$admission -or !$suiteWrite -or $admission.Extent.StartOffset -ge $suiteWrite.Extent.StartOffset) {
     throw 'The driver must validate the candidate fixture policy before opening the suite for writes.'
 }
-foreach ($name in 'Get-OrdinaryPath', 'Read-Record', 'Enter-ProfileGuard', 'Assert-OptionsAbsent', 'Initialize-OptionsCustody',
+foreach ($name in 'Get-OrdinaryPath', 'Read-Record', 'Enter-ProfileGuard', 'Assert-OptionsAbsent', 'Assert-ProfileReady', 'Initialize-OptionsCustody',
     'New-ConstructionOptions', 'Remove-OwnedOptionsDirectory', 'Remove-ConstructionOptions', 'Invoke-Pipeline',
     'Assert-ReleaseFixturePolicy', 'Get-ResultPath', 'Read-RoleResult', 'Start-Role') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
@@ -149,6 +149,7 @@ try {
     [IO.File]::WriteAllBytes($optionsPath, $optionsBytes)
     Expect-Failure { Remove-ConstructionOptions $owned } 'preserved'
     if (!(Test-Path -LiteralPath $optionsPath)) { throw 'A replacement with identical bytes was removed.' }
+    [IO.File]::Delete($optionsPath)
 
     $capture = Join-Path $root 'captured arguments.json'
     $fake = Join-Path $root 'fake cli.ps1'
@@ -253,6 +254,17 @@ exit $ChildExit
     if ($actual.Qualified -or $actual.Path -ne $resultPath -or $actual.Log -ne $logPath) {
         throw 'A completed inconclusive role was discarded or accepted as release proof.'
     }
+    & {
+        $processRunner = ${function:Invoke-Pipeline}
+        function Invoke-Pipeline([string[]] $ArgumentList) {
+            $run = & $processRunner $ArgumentList
+            if ($ArgumentList[1] -eq 'inspect-result') { [IO.File]::WriteAllText($optionsPath, 'operator file') }
+            return $run
+        }
+        Expect-Failure { Start-Role 'save-current' @() 900 } 'Construction options already exist'
+    }
+    if ([IO.File]::ReadAllText($optionsPath) -cne 'operator file') { throw 'An unexpected options file was changed.' }
+    [IO.File]::Delete($optionsPath)
     $row.operatorRecoveryRequired = $true
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     Expect-Failure { Start-Role 'save-current' @() 900 } 'reconciled shutdown'
@@ -288,7 +300,6 @@ exit $ChildExit
     if ($suiteStatement -isnot [System.Management.Automation.Language.TryStatementAst] -or
         $suiteStatement.Finally.Extent.Text -notlike '*$suiteLock.Dispose()*') { throw 'Cannot locate the locked qualification suite.' }
     $suite = [scriptblock]::Create($suiteStatement.Extent.Text)
-    [IO.File]::Delete($optionsPath)
     $TimeoutSeconds = 300
     $SaveTimeoutSeconds = 900
     $PrivateOutput = Join-Path $root 'private proof'
@@ -298,6 +309,9 @@ exit $ChildExit
     $probe = @{ Started = [Collections.Generic.List[string]]::new(); Records = @{}; Inconclusive = 'save-current'; Proofs = 0 }
     function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
         $probe.Started.Add($Role)
+        if ($Role -ceq 'construction-enabled' -and !(Test-Path -LiteralPath $optionsPath -PathType Leaf)) {
+            throw 'The enabled construction arm ran without temporary options.'
+        }
         $path = Join-Path $root ([guid]::NewGuid().ToString('N') + '.json')
         [IO.File]::WriteAllText($path, $Role)
         $comparison = if ($Role -like 'construction-*') { $Controls[[Array]::IndexOf($Controls, '--comparison-id') + 1] } else { $null }
@@ -353,6 +367,14 @@ exit $ChildExit
     Expect-Failure { & $suite } 'require a qualified inventory'
     if (($probe.Started -join ',') -cne 'save-current,save-legacy,inventory' -or $probe.Proofs -ne 1) {
         throw 'An unqualified inventory was supplied to a dependent role or the proof command.'
+    }
+    $probe.Started.Clear()
+    $probe.Inconclusive = 'construction-enabled'
+    $roleResults = [ordered]@{}
+    $suiteLock = [IO.MemoryStream]::new()
+    Expect-Failure { & $suite } 'Retry the inconclusive roles: construction-enabled'
+    if ($probe.Proofs -ne 1 -or (Test-Path -LiteralPath $optionsPath)) {
+        throw 'An inconclusive enabled arm left owned options or produced release proof.'
     }
     'Driver continuation, resume, proof gating, process arguments, profile lock and options custody passed without launching ONI.'
 } finally {

@@ -98,6 +98,12 @@ function Assert-OptionsAbsent {
     }
 }
 
+function Assert-ProfileReady([string] $ConfirmedAttempt, [switch] $RequireAbsentOptions) {
+    $guard = Enter-ProfileGuard $ConfirmedAttempt
+    try { if ($RequireAbsentOptions) { Assert-OptionsAbsent } }
+    finally { $guard.Dispose() }
+}
+
 # Verify the same file and exact bytes on the handle used to delete it. An
 # intervening replacement cannot acquire the creation handle's ownership.
 function Initialize-OptionsCustody {
@@ -322,6 +328,7 @@ function Remove-ConstructionOptions([hashtable] $Identity) {
             if ($Identity.Directory) {
                 Remove-OwnedOptionsDirectory ([IO.Path]::GetDirectoryName($path)) $Identity.Directory
             }
+            Assert-OptionsAbsent
         } finally { $guard.Dispose() }
     } catch { throw "Temporary options were preserved. Inspect $optionsPath before retrying. $($_.Exception.Message)" }
 }
@@ -430,8 +437,7 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
 }
 
 function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
-    $guard = Enter-ProfileGuard $script:pendingRecovery
-    $guard.Dispose()
+    Assert-ProfileReady $script:pendingRecovery -RequireAbsentOptions:($Role -ne 'construction-enabled')
     $spec = $roles[$Role]
     $fixture = $fixtures[$spec.Fixture]
     $profile = if ($IsolatedProfile) { @('--isolated-profile', $IsolatedProfile) } else { @('--' + $spec.Scope) }
@@ -449,8 +455,8 @@ function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
     }
     $observed = Read-RoleResult $Role $paths[0] $result.Code
     if (!$observed.Qualified) {
-        $guard = Enter-ProfileGuard
-        $guard.Dispose()
+        # The enabled arm retains its owned options until its caller's finally block.
+        Assert-ProfileReady -RequireAbsentOptions:($Role -ne 'construction-enabled')
         [Console]::Error.WriteLine("Inconclusive $Role result: $($observed.Path)")
     }
     return $observed
@@ -548,7 +554,8 @@ try {
     foreach ($role in $roles.Keys) {
         if ($ResumeResults.ContainsKey($role)) { $roleResults[$role] = Read-RoleResult $role $ResumeResults[$role] }
     }
-    if ($roleResults.Count -lt $roles.Count) { Assert-OptionsAbsent }
+    $requiresLaunch = $roleResults.Count -lt $roles.Count
+    if ($requiresLaunch) { Assert-OptionsAbsent }
     $comparisons = @($roleResults.Values | Where-Object { $_.ComparisonId } | ForEach-Object { $_.ComparisonId } | Select-Object -Unique)
     if ($comparisons.Count -gt 1) { throw 'The resumed construction arms belong to different comparisons.' }
     $comparisonId = if ($comparisons.Count -eq 1) { $comparisons[0] } else { [guid]::NewGuid().ToString('N') }
@@ -581,14 +588,11 @@ try {
         } finally { Remove-ConstructionOptions $owned }
         $roleResults['construction-enabled'] = $enabled
     }
-    $inconclusiveRoles = @($roleResults.Keys | Where-Object { !$roleResults[$_].Qualified })
-    if ($inconclusiveRoles.Count) {
-        throw "Release qualification is incomplete. Retry the inconclusive roles: $($inconclusiveRoles -join ', ')."
-    }
     $resultPaths = [ordered]@{}
     $qualifiedResults = @()
     $qualifiedLogs = @()
     foreach ($role in $roles.Keys) {
+        if (!$roleResults[$role].Qualified) { continue }
         if ((Get-FileHash -LiteralPath $roleResults[$role].Path -Algorithm SHA256).Hash -ne $roleResults[$role].Sha256) {
             throw "A verified result changed during the suite: $role"
         }
@@ -598,8 +602,11 @@ try {
             $qualifiedLogs += $roleResults[$role].Log
         }
     }
-    $guard = Enter-ProfileGuard
-    $guard.Dispose()
+    Assert-ProfileReady -RequireAbsentOptions:$requiresLaunch
+    $inconclusiveRoles = @($roleResults.Keys | Where-Object { !$roleResults[$_].Qualified })
+    if ($inconclusiveRoles.Count) {
+        throw "Release qualification is incomplete. Retry the inconclusive roles: $($inconclusiveRoles -join ', ')."
+    }
     $qualification = Invoke-Pipeline (@('test-in-game', 'qualify-release', '--candidate', $Candidate, '--candidate-digest', $CandidateDigest,
         '--fixture-manifest', $manifestPath, '--result') + $qualifiedResults + @('--log') + $qualifiedLogs + @('--private-output', $PrivateOutput))
     if ($qualification.Code -ne 0) { throw "Release qualification did not pass (pipeline exit $($qualification.Code)). $($qualification.Output.Trim())" }
