@@ -1,12 +1,14 @@
 using System.Text;
+using MaksymShostak.OniModPipeline.WorkshopListing;
 
 namespace MaksymShostak.OniModPipeline.ReleaseCandidates;
 
 internal static class UploaderChecklistRenderer
 {
-    internal static string Render(ReleaseDocumentContext context)
+    internal static string Render(ReleaseDocumentContext context, PublishedPreviewStatus status)
     {
         ArgumentNullException.ThrowIfNull(context);
+        var item = context.Provenance.WorkshopListing.PublishedFileId;
         var builder = new StringBuilder();
         builder.AppendLine("# ONI Uploader checklist");
         builder.AppendLine();
@@ -32,7 +34,12 @@ internal static class UploaderChecklistRenderer
             "[ ] Paragraphs, blank lines, ---, headings, and [list] blocks remain separate after paste.");
         builder.AppendLine(
             $"[ ] Change notes come from `{context.Layout.ChangeNotesPath}`.");
-        builder.AppendLine($"[ ] Preview comes from `{context.PreviewPath}`.");
+        if (item == null)
+            builder.AppendLine($"[ ] Preview comes from `{context.PreviewPath}`.");
+        else if (status == PublishedPreviewStatus.Differs)
+            builder.AppendLine($"[ ] Select Update Preview Image and choose `{context.PreviewPath}`. The published preview for item `{item}` differs.");
+        else if (status == PublishedPreviewStatus.Unknown)
+            builder.AppendLine($"[ ] Automatic preview comparison was unavailable for item `{item}`. Compare the published image with `{context.PreviewPath}` before deciding whether to select Update Preview Image.");
         builder.AppendLine(
             "[ ] Title, mod types, tags, and DLC compatibility match release-summary.md.");
         builder.AppendLine(

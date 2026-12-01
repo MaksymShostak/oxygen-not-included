@@ -9,6 +9,8 @@ internal sealed record PreviewImageInspection(
 
 internal sealed class PreviewImageInspector
 {
+    internal const int SignatureBytes = 8;
+
     private static ReadOnlySpan<byte> PngSignature =>
         [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -31,7 +33,7 @@ internal sealed class PreviewImageInspector
                 $"extension '{extension}' is unsupported; use PNG, JPEG, GIF87a, or GIF89a.");
         }
 
-        Span<byte> header = stackalloc byte[8];
+        Span<byte> header = stackalloc byte[SignatureBytes];
         int read;
         long byteLength;
         using (var stream = new FileStream(
@@ -75,7 +77,7 @@ internal sealed class PreviewImageInspector
             PipelineExitCode.Success);
     }
 
-    private static (string Format, string CandidateExtension)? Detect(
+    internal static (string Format, string CandidateExtension)? Detect(
         ReadOnlySpan<byte> signature)
     {
         if (signature.StartsWith(PngSignature))

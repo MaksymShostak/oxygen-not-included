@@ -7,6 +7,7 @@ public sealed class ModProfileValidatorTests
 {
     [Test]
     [Arguments("mixed", true)]
+    [Arguments("retail-only", true)]
     [Arguments("human-only", true)]
     [Arguments("missing-pin", false)]
     [Arguments("uppercase-pin", false)]
@@ -14,8 +15,8 @@ public sealed class ModProfileValidatorTests
     [Arguments("unknown-check", false)]
     [Arguments("optional-retail", false)]
     [Arguments("partial-bundle", false)]
-    [Arguments("missing-uploader", false)]
-    public async Task ValidateBindsTheWholeRetailBundleAndKeepsTheUploaderHuman(string example, bool valid)
+    [Arguments("mixed-custom-human", true)]
+    public async Task ValidateBindsExactlyTheSupportedRetailBundleAndAcceptsIndependentHumanChecks(string example, bool valid)
     {
         using var temp = new TemporaryDirectory();
         var profile = CreateValidProfile(temp);
@@ -29,7 +30,8 @@ public sealed class ModProfileValidatorTests
             case "optional-retail": rows[0] = rows[0] with { Required = false }; break;
             case "partial-bundle": rows.RemoveAt(0); break;
         }
-        if (example != "missing-uploader") rows.Add(human);
+        if (example == "mixed-custom-human") rows.Add(human with { Id = "other-human-check" });
+        else if (example != "retail-only") rows.Add(human);
         profile = profile with { AcceptanceChecks = rows, RetailFixtureManifestSha256 = example switch
         {
             "human-only" or "missing-pin" => null,

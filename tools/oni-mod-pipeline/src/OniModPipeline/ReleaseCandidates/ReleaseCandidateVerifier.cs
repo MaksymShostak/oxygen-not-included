@@ -50,11 +50,13 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
     private readonly ContentHasher contentHasher;
     private readonly ListingTextRenderer listingTextRenderer;
     private readonly PreviewImageInspector previewImageInspector;
+    private readonly PublishedPreviewComparer publishedPreviewComparer;
 
     internal ReleaseCandidateVerifier(
         ContentHasher contentHasher,
         ListingTextRenderer listingTextRenderer,
-        PreviewImageInspector previewImageInspector)
+        PreviewImageInspector previewImageInspector,
+        PublishedPreviewComparer? publishedPreviewComparer = null)
     {
         ArgumentNullException.ThrowIfNull(contentHasher);
         ArgumentNullException.ThrowIfNull(listingTextRenderer);
@@ -62,6 +64,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         this.contentHasher = contentHasher;
         this.listingTextRenderer = listingTextRenderer;
         this.previewImageInspector = previewImageInspector;
+        this.publishedPreviewComparer = publishedPreviewComparer ?? PublishedPreviewComparer.Default;
     }
 
     internal static ReleaseCandidateVerifier CreateDefault() =>
@@ -82,12 +85,81 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         cancellationToken.ThrowIfCancellationRequested();
 
         CandidateLayout layout;
-        ReleaseReadinessReport prior;
         try
         {
             layout = CandidateLayout.FromCandidateDirectory(candidateDirectory);
             EnsureRegularDirectory(layout.CandidateDirectory, "release candidate");
             EnsureRegularDirectory(layout.ReleaseEvidenceDirectory, "release evidence");
+        }
+        catch (Exception exception) when (IsExpectedEvidenceException(exception))
+        {
+            return ReadinessLoadFailure(exception);
+        }
+
+        FileStream? lease;
+        try
+        {
+            lease = OpenPreviewVerificationLease(layout);
+        }
+        catch (Exception exception) when (IsExpectedEvidenceException(exception))
+        {
+            return new OperationResult<ReleaseReadinessReport>(
+                null,
+                [DiagnosticCatalog.ReleaseNotReady(
+                    $"Candidate preview verification lease is unavailable. Retry once the other verification has finished. {exception.Message}")],
+                PipelineExitCode.ReleaseNotReady);
+        }
+        using (lease)
+            return await VerifyLayoutAsync(layout, retailEvidencePath, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static FileStream? OpenPreviewVerificationLease(CandidateLayout layout)
+    {
+        try
+        {
+            // A valid prepared candidate pins the preview opt-in in its immutable provenance.
+            if (ReadJsonFile<BuildProvenance>(layout.BuildProvenancePath).WorkshopListing.PublishedFileId == null)
+                return null;
+        }
+        catch (Exception exception) when (IsExpectedEvidenceException(exception))
+        {
+            // Normal verification still classifies malformed provenance against the readiness index.
+            return null;
+        }
+
+        EnsureRegularDirectory(layout.VersionDirectory, "release version");
+        string path = Path.Combine(layout.VersionDirectory, $".verify-{layout.RunId}.lock");
+        var sibling = new FileInfo(path);
+        if (sibling.LinkTarget != null || Directory.Exists(path))
+            throw new InvalidDataException("The candidate verification lease must be an ordinary file.");
+        if (sibling.Exists) EnsureRegularFile(path, "candidate verification lease");
+        var lease = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            EnsureRegularFile(path, "candidate verification lease");
+            if (lease.Length != 0) throw new InvalidDataException("The candidate verification lease must be empty.");
+            // Preserve a single filesystem identity across retired handles and waiting processes.
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    private static OperationResult<ReleaseReadinessReport> ReadinessLoadFailure(Exception exception) =>
+        new(null, [DiagnosticCatalog.ReleaseNotReady(
+            $"Candidate readiness evidence could not be loaded: {exception.Message}")], PipelineExitCode.ReleaseNotReady);
+
+    private async Task<OperationResult<ReleaseReadinessReport>> VerifyLayoutAsync(
+        CandidateLayout layout,
+        string? retailEvidencePath,
+        CancellationToken cancellationToken)
+    {
+        ReleaseReadinessReport prior;
+        try
+        {
             prior = ReadJsonFile<ReleaseReadinessReport>(
                 layout.ReleaseReadinessReportPath);
             ValidatePriorReadinessIdentity(layout, prior);
@@ -98,11 +170,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         }
         catch (Exception exception) when (IsExpectedEvidenceException(exception))
         {
-            return new OperationResult<ReleaseReadinessReport>(
-                null,
-                [DiagnosticCatalog.ReleaseNotReady(
-                    $"Candidate readiness evidence could not be loaded: {exception.Message}")],
-                PipelineExitCode.ReleaseNotReady);
+            return ReadinessLoadFailure(exception);
         }
 
         if (!string.IsNullOrWhiteSpace(prior.IrreversibleInvalidation))
@@ -176,7 +244,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         var derivation = DeriveState(verified);
         var context = CreateDocumentContext(verified, derivation.State);
         var summaryBytes = ToLfUtf8(ReleaseSummaryRenderer.Render(context));
-        var checklistBytes = ToLfUtf8(UploaderChecklistRenderer.Render(context));
+        var checklistBytes = ToLfUtf8(UploaderChecklistRenderer.Render(context, verified.PreviewStatus));
         IReadOnlyList<EvidenceIndexEntry> evidenceIndex;
         try
         {
@@ -298,6 +366,11 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         ValidateBuildProvenance(provenance);
         var policyIssue = plan.EvidencePolicyIssue();
         if (policyIssue != null) throw AcceptanceMismatch(layout.AcceptanceTestPlanPath, policyIssue);
+
+        // Check the external item before measuring local content, installation and indexed evidence.
+        // A change made while Steam is responding must still be caught by those integrity checks.
+        var previewStatus = await publishedPreviewComparer.CompareAsync(
+            provenance.WorkshopListing.PublishedFileId, manifest.PreviewSha256, cancellationToken).ConfigureAwait(false);
 
         var planDigest = await contentHasher.HashFileAsync(
             layout.AcceptanceTestPlanPath,
@@ -463,6 +536,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
             retailBlocker,
             replayRetail && retailBlocker == null && !resultsExist,
             listing,
+            previewStatus,
             automatedTests);
     }
 
@@ -695,11 +769,13 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         AcceptanceTestResults results)
     {
         string resultsPath = plan.UsesRetailEvidence ? layout.RecordedAcceptanceResultsPath : layout.AcceptanceTestResultsPath;
+        bool validAttribution = plan.IsRetailOnly
+            ? results.RecordingSource == AcceptanceEvidenceSource.RetailPlayer && results.Tester == null
+            : results.RecordingSource == AcceptanceEvidenceSource.Human && !string.IsNullOrWhiteSpace(results.Tester) &&
+                results.Tester == results.Tester.Trim() && !results.Tester.Any(char.IsControl);
         if (results.SchemaVersion != 1 ||
             results.RecordedAtUtc.Offset != TimeSpan.Zero ||
-            string.IsNullOrWhiteSpace(results.Tester) ||
-            !string.Equals(results.Tester, results.Tester.Trim(), StringComparison.Ordinal) ||
-            results.Tester.Any(char.IsControl) ||
+            !validAttribution ||
             !string.Equals(
                 results.ContentDigest,
                 manifest.ContentDigest,
@@ -788,10 +864,15 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         {
             if (candidate.RetailVerifiedBeforeRecording)
             {
-                string pending = string.Join(", ", candidate.Plan.Checks.Where(check => check.EvidenceSource == AcceptanceEvidenceSource.Human)
-                    .Select(check => check.Id));
                 int count = AcceptanceEvidencePolicy.RetailCheckIds.Count;
-                blockers.Add(new("human-acceptance-pending", $"Verified {count}/{count} retail-player checks. Human acceptance is pending for {pending}."));
+                if (candidate.Plan.IsRetailOnly)
+                    blockers.Add(new("retail-acceptance-record-pending", $"Verified {count}/{count} retail-player checks. Run record-acceptance with this evidence bundle to seal the result."));
+                else
+                {
+                    string pending = string.Join(", ", candidate.Plan.Checks.Where(check => check.EvidenceSource == AcceptanceEvidenceSource.Human)
+                        .Select(check => check.Id));
+                    blockers.Add(new("human-acceptance-pending", $"Verified {count}/{count} retail-player checks. Human acceptance is pending for {pending}."));
+                }
             }
             else blockers.Add(new("acceptance-test-results-missing", candidate.Plan.MissingResultsReason));
         }
@@ -1780,6 +1861,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         ReleaseBlockingCondition? RetailBlocker,
         bool RetailVerifiedBeforeRecording,
         WorkshopListingAssembly Listing,
+        PublishedPreviewStatus PreviewStatus,
         IReadOnlyList<VerifiedAutomatedTest> AutomatedTests);
 
     private sealed record StateDerivation(

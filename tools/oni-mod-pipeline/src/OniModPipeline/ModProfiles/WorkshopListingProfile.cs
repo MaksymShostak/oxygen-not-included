@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 
 namespace MaksymShostak.OniModPipeline.ModProfiles;
 
@@ -9,7 +10,13 @@ internal sealed record WorkshopListingProfile(
     IReadOnlyList<string> ModTypes,
     IReadOnlyList<string> DlcCompatibility,
     int DescriptionByteLimit,
-    int ChangeNotesByteLimit);
+    int ChangeNotesByteLimit,
+    string? PublishedFileId = null)
+{
+    internal static bool IsValidPublishedFileId(string? value) =>
+        ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) &&
+        id != 0 && value == id.ToString(CultureInfo.InvariantCulture);
+}
 
 internal static class WorkshopListingVocabulary
 {

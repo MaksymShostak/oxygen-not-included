@@ -7,7 +7,7 @@ Use the same candidate directory for installation, acceptance and the manual ONI
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Starting from source         | [Review inputs](#review-every-release-input), check the release scope and run current tests before preparing the candidate.                                             |
 | Candidate prepared           | [Inspect the candidate](#inspect-the-candidate-before-installation) before installing it.                                                                               |
-| Candidate installed          | Collect the evidence declared in the plan, complete the [human checks](#perform-every-human-acceptance-check) and record acceptance once.                               |
+| Candidate installed          | Collect the evidence declared in the plan and [record acceptance once](#record-acceptance-exactly-once).                                                                |
 | Acceptance recorded          | [Verify upload readiness](#verify-upload-readiness-deterministically). Only `ready-for-upload` proceeds to the [manual handoff](#complete-the-manual-uploader-handoff). |
 
 [Workflow overview](development-and-release-workflow.md) · [Getting started](setting-up-a-checkout.md) · [Developing ONI mods](building-testing-and-installing-mods.md) · [Profile reference](profile-reference.md) · [Troubleshooting](troubleshooting.md)
@@ -30,9 +30,9 @@ For Delivery Temperature Limit, complete this checklist:
 - [ ] Review the stable listing text in `STEAM_DESCRIPTION.bbcode`.
 - [ ] For profiles with `[readme]`, run `oni-mod-pipeline sync-readme --mod <mod-root>`, inspect the generated block and conversion diagnostics, then run it again with `--check` before committing.
 - [ ] Replace `STEAM_CHANGE_NOTES.bbcode` with the reviewed notes for this update.
-- [ ] Review `Preview.png`, mod types, and DLC compatibility declared by `oni-mod-pipeline.toml`.
+- [ ] Review `Preview.png`, Workshop item `3759075866`, mod types, and DLC compatibility declared by `oni-mod-pipeline.toml`.
 - [ ] Review the package allowlist and the expected runtime inventory.
-- [ ] Review every required automated test and human acceptance check.
+- [ ] Review every required test and the evidence source for each acceptance check.
 - [ ] Confirm all project and package lock files represent the intended dependency closure.
 - [ ] Commit every contributing source change.
 
@@ -161,16 +161,26 @@ The preparation TRX describes the earlier build and remains part of the original
 
 ## Map candidate areas to the Uploader correctly
 
-| Candidate object                       | Uploader destination | Rule                                                                     |
-| -------------------------------------- | -------------------- | ------------------------------------------------------------------------ |
-| `workshop-content/`                    | **Update Data**      | Select this exact directory. It contains only the runtime package.       |
-| `workshop-listing/description.bbcode`  | **Description**      | Open the generated file in current Windows Notepad and copy it directly. |
-| `workshop-listing/change-notes.bbcode` | **Change Notes**     | Copy the generated CRLF artifact, not the tracked LF source.             |
-| `workshop-listing/preview.<ext>`       | **Preview**          | Select the exact validated preview path from the checklist.              |
-| `release-evidence/`                    | Nowhere              | Never upload lifecycle evidence as mod data or listing content.          |
+| Candidate object                       | Uploader destination     | Rule                                                                     |
+| -------------------------------------- | ------------------------ | ------------------------------------------------------------------------ |
+| `workshop-content/`                    | **Update Data**          | Select this exact directory. It contains only the runtime package.       |
+| `workshop-listing/description.bbcode`  | **Description**          | Open the generated file in current Windows Notepad and copy it directly. |
+| `workshop-listing/change-notes.bbcode` | **Change Notes**         | Copy the generated CRLF artifact, not the tracked LF source.             |
+| `workshop-listing/preview.<ext>`       | **Update Preview Image** | Follow the preview instruction in the generated checklist.               |
+| `release-evidence/`                    | Nowhere                  | Never upload lifecycle evidence as mod data or listing content.          |
 
 Never use a mutable `mods/Dev` or `mods/Local` installation as **Update Data**.
 The candidate's `workshop-content` is the digest-bound upload input.
+
+When the candidate identifies a published Workshop item, `prepare-release` and `verify-release` each fetch its public original preview and compare its SHA-256 with the candidate preview's hash.
+Use the checklist from the latest verification.
+
+| Comparison                                     | Action in the Uploader                                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| The hashes match                               | Leave **Update Preview Image** unchecked. The checklist omits the preview task.              |
+| The hashes differ                              | Check **Update Preview Image** and choose the candidate preview named in the checklist.      |
+| Steam's original preview could not be verified | Compare the published image with the candidate preview before deciding whether to update it. |
+| The candidate has no published item ID         | Follow the existing checklist instruction to select the candidate preview.                   |
 
 ## Prepare ONI for unambiguous acceptance
 
@@ -206,7 +216,7 @@ If a receipt already exists, installation fails before changing the destination.
 
 ## Collect retail gameplay evidence
 
-For the mixed-source Delivery Temperature Limit plan, seven rows use the licensed player.
+New Delivery Temperature Limit candidates declare seven acceptance checks, all measured in the licensed player.
 Use the four [committed fixtures](../../../tests/fixtures/retail-player/manifest.json) and the [retail qualification procedure](testing-in-the-retail-player.md).
 Collect the ordinary bin, the combined editing and keyboard case, the two matched construction starts, and both the current and legacy save/reload runs.
 Each save run must witness an in-range delivery and a product-attributed out-of-range refusal at the restored bin and rocket-interior tile.
@@ -222,13 +232,8 @@ Keep the successful bundle available for acceptance recording and final verifica
 A stale candidate run, changed file, failed control or incomplete process prevents qualification.
 The generated manifest pins the actual result and log bytes used for each role.
 
-Before opening the Uploader, replay the completed bundle against the installed candidate.
-
-```powershell
-oni-mod-pipeline verify-release --candidate $candidate --retail-evidence $privateBundle --format json
-```
-
-With all seven retail checks verified, the candidate remains `awaiting-acceptance` (exit 6) until the account holder records the Uploader observation.
+For a retail-only plan, verifying a completed bundle before recording it reports `awaiting-acceptance` (exit 6) with `retail-acceptance-record-pending`.
+Record the bundle against the installed candidate to complete this step.
 
 ## Perform every human acceptance check
 
@@ -238,17 +243,18 @@ Use the immutable plan at:
 <candidate>/release-evidence/acceptance-test-plan.json
 ```
 
-For each check whose evidence source is human, perform the recorded action, compare with the stated expectation and retain a factual note.
-The mixed-source Delivery Temperature Limit plan requires the authenticated Windows Uploader rehearsal below.
-Earlier candidates retain the all-human plan prepared with them.
-For those candidates, follow each original setup and control, including the gameplay, save/load and log observations.
+For an existing candidate, the plan prepared with it determines which checks still require a person.
+If a check declares human evidence, perform its recorded action, compare the result with its stated expectation and retain a factual note.
+Earlier mixed Delivery Temperature Limit plans include the authenticated Windows Uploader rehearsal below.
+For a human-only plan, perform each original check, including the gameplay, save/load and log observations it specifies.
+For the seven-check retail-only plan, proceed directly to [record acceptance](#record-acceptance-exactly-once).
 
 ## Verify the Windows Uploader text representation
 
 Candidate description and change-note artifacts are BOM-free UTF-8 with CRLF line endings and exactly one final CRLF.
 Their logical and artifact hashes are recorded in build provenance.
 
-Complete the required representation check without publishing:
+If the candidate's plan requires a human Uploader text check, rehearse it before recording acceptance.
 
 1. Open `<candidate>/workshop-listing/description.bbcode` in current Windows Notepad.
 2. Open the authenticated ONI Uploader's **Edit Mod** form.
@@ -263,17 +269,22 @@ Use the same direct-copy rule for generated change notes during the final handof
 
 ## Record acceptance exactly once
 
-In an interactive terminal, run:
+For the seven-check Delivery Temperature Limit plan, supply the installed candidate and complete retail bundle.
 
-```text
-oni-mod-pipeline record-acceptance --candidate <exact-candidate-directory> --tester <display-name> --retail-evidence <private-bundle>
+```powershell
+oni-mod-pipeline record-acceptance --candidate $candidate --retail-evidence $privateBundle
 ```
 
-Omit `--retail-evidence` for a historical human-only candidate.
-For a mixed plan the recorder replays the bundle and imports the verified retail rows, then prompts for the human observations.
-Enter the observed outcome and the Notepad and Uploader versions for the paste-and-cancel check.
+Omit `--tester`.
+The recorder replays all seven checks, requires no interactive input and accepts redirected stdin.
+The result contains `recordingSource: "retail-player"`, `tester: null`, all seven checks and their replayed evidence.
+
+For a historical mixed plan, run the same command in an interactive terminal and supply the tester's display name at the prompt or with `--tester <display-name>`.
+The recorder imports the verified retail checks and prompts for each human observation.
+For the Uploader check, record the Notepad and Uploader versions, the observed line structure and cancellation without publishing.
+For a human-only candidate, omit `--retail-evidence` and answer each check in an interactive terminal.
 Cancellation or a rejected bundle leaves the write-once result available for a later valid recording.
-The recorder verifies before and after prompting that:
+The recorder checks the following before recording and again before publishing the result.
 
 - candidate content still matches the manifest and canonical digest;
 - the acceptance plan still matches its provenance hash;
@@ -282,8 +293,8 @@ The recorder verifies before and after prompting that:
 - the installed directory contains exactly the declared runtime inventory plus the ownership marker; and
 - every installed runtime file matches the candidate by length and SHA-256.
 
-For a mixed plan the recorder atomically publishes `release-evidence/recorded-acceptance/` with the exact `acceptance-test-results.json` and its SHA-256 seal.
-The verifier checks the seal and reads those same bytes when evaluating and indexing the human outcome.
+For a retail-only or mixed plan, the recorder atomically publishes `release-evidence/recorded-acceptance/` with `acceptance-test-results.json` and its seal, `acceptance-test-results.sha256`.
+The verifier checks the seal and replays the original bundle against the recorded results.
 Human-only candidates retain the original `release-evidence/acceptance-test-results.json` path.
 It never overwrites an existing result.
 
@@ -293,7 +304,7 @@ It never overwrites an existing result.
 
 - Preparation creates immutable content and foundational evidence, plus initial derived readiness documents.
 - Candidate installation creates `installation-receipt.json` exactly once.
-- Acceptance recording publishes the declared result exactly once, including its recorder seal for mixed plans.
+- Acceptance recording publishes the declared result exactly once, including its seal for plans with retail evidence.
 - Verification may atomically regenerate only `release-summary.md`, `uploader-checklist.md`, and `release-readiness-report.json` from revalidated inputs.
 - No lifecycle command edits `workshop-content`, `workshop-listing`, build provenance, the content manifest, automated TRX results, or the acceptance plan.
 
@@ -305,12 +316,13 @@ Never edit or delete acceptance evidence to make an old candidate pass.
 
 ## Verify upload readiness deterministically
 
-Run:
+After recording acceptance, pass the same original bundle to final verification.
 
-```text
-oni-mod-pipeline verify-release --candidate <exact-candidate-directory> --retail-evidence <private-bundle>
+```powershell
+oni-mod-pipeline verify-release --candidate $candidate --retail-evidence $privateBundle
 ```
 
+For a human-only plan, omit `--retail-evidence`.
 Verification rechecks the candidate layout, content manifest and digest, build provenance, source-cleanliness evidence, required TRX results, generated listing bytes, preview, installation receipt, ownership marker, live installed inventory and hashes, acceptance-plan hash, and recorded results.
 
 It derives one lifecycle state:
@@ -323,14 +335,17 @@ It derives one lifecycle state:
 | `verification-failed` | Evidence or content is missing, inconsistent, unsafe, or tampered.                       | Preserve the candidate and diagnose the exact failure. An irreversible invalidation cannot be rehabilitated.  |
 
 Only `ready-for-upload` exits successfully.
-Every consistent verification run deterministically regenerates:
+Each verification refreshes the handoff documents.
 
 - `release-evidence/release-summary.md`;
 - `release-evidence/uploader-checklist.md`; and
 - `release-evidence/release-readiness-report.json`.
 
-Run verification twice when rehearsing the lifecycle or proving deterministic evidence, and run it again immediately before the final Uploader handoff.
-The candidate digest and derived evidence hashes must remain unchanged when no input changed.
+Run verification immediately before the final Uploader handoff.
+The candidate digest identifies the same immutable bytes across runs.
+A change to Steam's preview or its availability can change the preview instruction and the resulting checklist hash.
+Concurrent verifications of the same preview-enabled candidate use a lock beside the candidate directory so that its checklist and readiness report describe the same comparison.
+If another verification holds the lock, retry after it finishes.
 
 ## Complete the manual Uploader handoff
 
@@ -342,7 +357,8 @@ Open the candidate's generated `uploader-checklist.md` and check each item again
 - [ ] **Description** comes from the candidate's generated `description.bbcode`.
 - [ ] Paragraphs, blank lines, `---`, headings, and `[list]` blocks remain separate after paste.
 - [ ] **Change Notes** comes from the candidate's generated `change-notes.bbcode`.
-- [ ] **Preview** comes from the exact generated preview path.
+- [ ] The **Update Preview Image** selection follows the current checklist.
+      When an update is needed, it points to the exact candidate preview.
 - [ ] Title, mod types, tags, and DLC compatibility match `release-summary.md`.
 - [ ] The complete form is reviewed immediately before publication.
 

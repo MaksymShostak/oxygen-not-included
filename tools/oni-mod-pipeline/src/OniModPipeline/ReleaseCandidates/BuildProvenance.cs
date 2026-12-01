@@ -1,5 +1,6 @@
 using MaksymShostak.OniModPipeline.ModBuild;
 using MaksymShostak.OniModPipeline.WorkshopListing;
+using System.Text.Json.Serialization;
 
 namespace MaksymShostak.OniModPipeline.ReleaseCandidates;
 
@@ -17,7 +18,8 @@ internal sealed record WorkshopListingProvenance(
     ListingTextReport ChangeNotes,
     PreviewImageInspection Preview,
     IReadOnlyList<string> ModTypeLabels,
-    IReadOnlyList<string> DlcLabels);
+    IReadOnlyList<string> DlcLabels,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PublishedFileId = null);
 
 internal sealed record BuildProvenance(
     int SchemaVersion,

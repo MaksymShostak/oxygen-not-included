@@ -51,19 +51,25 @@ internal sealed class CandidateFixture : IAsyncDisposable
         return fixture;
     }
 
-    internal static async Task<CandidateFixture> CreateMixedAsync()
+    internal static Task<CandidateFixture> CreateMixedAsync() => CreateRetailAsync(includeUploader: true);
+
+    internal static Task<CandidateFixture> CreateRetailOnlyAsync() => CreateRetailAsync(includeUploader: false);
+
+    private static async Task<CandidateFixture> CreateRetailAsync(bool includeUploader)
     {
         var fixture = new PreparationFixture();
         try
         {
+            var checks = AcceptanceEvidencePolicy.RetailCheckIds.Select(id =>
+                new AcceptanceCheckProfile(id, id, true, "setup", "action", "expected", AcceptanceEvidenceSource.RetailPlayer)).ToList();
+            if (includeUploader)
+                checks.Add(new(AcceptanceEvidencePolicy.UploaderCheckId, "Uploader", true, "setup", "action", "expected"));
             var profile = fixture.Profile with
             {
                 PackageFiles = fixture.Profile.PackageFiles.Select(mapping => mapping.Destination == "Example.dll"
                     ? mapping with { Destination = "DeliveryTemperatureLimit.dll" } : mapping).ToArray(),
                 LocalInstall = new("DeliveryTemperatureLimit"),
-                AcceptanceChecks = AcceptanceEvidencePolicy.RetailCheckIds.Select(id =>
-                    new AcceptanceCheckProfile(id, id, true, "setup", "action", "expected", AcceptanceEvidenceSource.RetailPlayer))
-                    .Append(new(AcceptanceEvidencePolicy.UploaderCheckId, "Uploader", true, "setup", "action", "expected")).ToArray(),
+                AcceptanceChecks = checks,
                 RetailFixtureManifestSha256 = RetailAcceptanceEvidenceTests.TestFixtureManifestSha256
             };
             var metadata = fixture.Metadata with { StaticId = SmokeWorkspace.ProductId };

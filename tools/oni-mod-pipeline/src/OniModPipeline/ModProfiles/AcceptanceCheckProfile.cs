@@ -46,8 +46,6 @@ internal static class AcceptanceEvidencePolicy
             retail.Any(row => !row.Required) ||
             !retail.Select(row => row.Id).ToHashSet(StringComparer.Ordinal).SetEquals(RetailCheckIds))
             return "Retail-player acceptance requires exactly the seven supported, required check IDs.";
-        if (!rows.Any(row => row.Id == UploaderCheckId && row.Required && row.Source == AcceptanceEvidenceSource.Human))
-            return "Retail-player acceptance requires the separate human Workshop Uploader check.";
         return null;
     }
 }

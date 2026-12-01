@@ -24,18 +24,18 @@ It must identify exactly one profile.
 
 ## Understand the schema structure
 
-| Object                  |                                                        Cardinality | Purpose                                                                                                     |
-| ----------------------- | -----------------------------------------------------------------: | ----------------------------------------------------------------------------------------------------------- |
-| `schema-version`        |                                                        Exactly one | Selects the strict profile schema. Version `1` is supported.                                                |
-| `[mod]`                 |                                                        Exactly one | Identifies the authoritative ONI metadata files.                                                            |
-| `[build]`               |                                                        Zero or one | Declares one MSBuild entry point and its primary output for a compiled mod. Omit it for a content-only mod. |
-| `[[package-files]]`     |                                                        One or more | Defines the complete allowlist of runtime content and portable destinations.                                |
-| `[workshop-listing]`    |                                                        Exactly one | Declares listing text, preview, mod types, DLC compatibility, and optional byte ceilings.                   |
-| `[local-install]`       |                                                        Exactly one | Declares one portable managed directory name beneath `mods/Dev` or `mods/Local`.                            |
-| `[[test-projects]]`     |                                                       Zero or more | Declares automated test projects and whether each result blocks readiness.                                  |
-| `[[acceptance-checks]]` | Zero or more syntactically; one or more for a releasable candidate | Declares checks and their evidence sources copied into immutable candidate evidence.                        |
-| `[catalogs]`            |                                                        Zero or one | [Declare and validate translation catalogs](#optional-catalog-inputs).                                      |
-| `[readme]`              |                                                        Zero or one | [Synchronize the managed README description](#optional-readme-description).                                 |
+| Object                  |                                                        Cardinality | Purpose                                                                                                                          |
+| ----------------------- | -----------------------------------------------------------------: | -------------------------------------------------------------------------------------------------------------------------------- |
+| `schema-version`        |                                                        Exactly one | Selects the strict profile schema. Version `1` is supported.                                                                     |
+| `[mod]`                 |                                                        Exactly one | Identifies the authoritative ONI metadata files.                                                                                 |
+| `[build]`               |                                                        Zero or one | Declares one MSBuild entry point and its primary output for a compiled mod. Omit it for a content-only mod.                      |
+| `[[package-files]]`     |                                                        One or more | Defines the complete allowlist of runtime content and portable destinations.                                                     |
+| `[workshop-listing]`    |                                                        Exactly one | Declares listing text, preview, mod types, DLC compatibility, optional byte ceilings and an optional published Workshop item ID. |
+| `[local-install]`       |                                                        Exactly one | Declares one portable managed directory name beneath `mods/Dev` or `mods/Local`.                                                 |
+| `[[test-projects]]`     |                                                       Zero or more | Declares automated test projects and whether each result blocks readiness.                                                       |
+| `[[acceptance-checks]]` | Zero or more syntactically; one or more for a releasable candidate | Declares checks and their evidence sources copied into immutable candidate evidence.                                             |
+| `[catalogs]`            |                                                        Zero or one | [Declare and validate translation catalogs](#optional-catalog-inputs).                                                           |
+| `[readme]`              |                                                        Zero or one | [Synchronize the managed README description](#optional-readme-description).                                                      |
 
 <details>
 
@@ -264,18 +264,26 @@ Runtime content may use subdirectories, but only the two metadata files are requ
 
 The `[workshop-listing]` table contains:
 
-| Key                       | Type                            | Required | Meaning                                                                            |
-| ------------------------- | ------------------------------- | -------- | ---------------------------------------------------------------------------------- |
-| `description`             | Relative file path              | Yes      | Reviewed tracked Workshop description source.                                      |
-| `change-notes`            | Relative file path              | Yes      | Reviewed tracked change-note source for the current release.                       |
-| `preview`                 | Relative file path              | Yes      | PNG, JPEG, GIF87a, or GIF89a preview with a matching extension and file signature. |
-| `mod-types`               | Array of closed identifiers     | Yes      | One or more unique identifiers mapped to current Uploader labels.                  |
-| `dlc-compatibility`       | Array of closed identifiers     | Yes      | One or more unique identifiers mapped to current Uploader DLC labels.              |
-| `description-byte-limit`  | Integer from `1` through `8000` | No       | Maximum generated UTF-8 description size; defaults to `8000`.                      |
-| `change-notes-byte-limit` | Integer from `1` through `8000` | No       | Maximum generated UTF-8 change-note size; defaults to `8000`.                      |
+| Key                       | Type                            | Required | Meaning                                                                                             |
+| ------------------------- | ------------------------------- | -------- | --------------------------------------------------------------------------------------------------- |
+| `description`             | Relative file path              | Yes      | Reviewed tracked Workshop description source.                                                       |
+| `change-notes`            | Relative file path              | Yes      | Reviewed tracked change-note source for the current release.                                        |
+| `preview`                 | Relative file path              | Yes      | PNG, JPEG, GIF87a, or GIF89a preview with a matching extension and file signature.                  |
+| `published-file-id`       | Quoted decimal string           | No       | Published Steam Workshop item whose public original preview is compared with the candidate preview. |
+| `mod-types`               | Array of closed identifiers     | Yes      | One or more unique identifiers mapped to current Uploader labels.                                   |
+| `dlc-compatibility`       | Array of closed identifiers     | Yes      | One or more unique identifiers mapped to current Uploader DLC labels.                               |
+| `description-byte-limit`  | Integer from `1` through `8000` | No       | Maximum generated UTF-8 description size; defaults to `8000`.                                       |
+| `change-notes-byte-limit` | Integer from `1` through `8000` | No       | Maximum generated UTF-8 change-note size; defaults to `8000`.                                       |
 
 Supported preview extensions are `.png`, `.jpg`, `.jpeg`, and `.gif`.
 Candidate preparation normalizes JPEG output to `.jpg`; the extension must agree with the detected signature.
+
+Delivery Temperature Limit declares `published-file-id = "3759075866"` under `[workshop-listing]`.
+Use the positive, unsigned 64-bit item ID in decimal, with no leading zeros.
+Preparation captures the ID in candidate provenance.
+Preparation and final verification each refresh the preview comparison for the Uploader checklist.
+An omitted ID keeps the instruction to select the candidate preview.
+[Preview comparison outcomes](preparing-releases.md#map-candidate-areas-to-the-uploader-correctly)
 
 ### Mod type identifiers
 
@@ -349,17 +357,17 @@ Test IDs must match `^[a-z0-9]+(?:-[a-z0-9]+)*$` and remain unique across both a
 The test command runs each declared project through Microsoft.Testing.Platform, requires one parseable TRX result per project, and records the result under the declared ID.
 Choose IDs for the stable behavior contract, not for a temporary bug number or implementation class.
 
-## Human acceptance reference
+## Acceptance check reference
 
 Each `[[acceptance-checks]]` item contains:
 
 | Key               | Type                            | Required         | Meaning                                                                |
 | ----------------- | ------------------------------- | ---------------- | ---------------------------------------------------------------------- |
 | `id`              | Lowercase kebab-case identifier | Yes              | Stable evidence identity, unique across tests and acceptance checks.   |
-| `title`           | Nonempty string                 | Yes              | Observable result stated clearly for a human tester.                   |
+| `title`           | Nonempty string                 | Yes              | Observable result to establish for this check.                         |
 | `required`        | Boolean                         | Yes              | Whether a failed check blocks `ready-for-upload`.                      |
 | `setup`           | String                          | No syntactically | Preconditions and test data needed to make the observation meaningful. |
-| `action`          | String                          | No syntactically | Exact behavior the tester performs.                                    |
+| `action`          | String                          | No syntactically | Exact behavior the selected evidence source exercises.                 |
 | `expected`        | String                          | No syntactically | Observable result that distinguishes pass from fail.                   |
 | `evidence-source` | String                          | No               | `human` (default) or `retail-player`.                                  |
 
@@ -367,10 +375,13 @@ Although setup, action, and expected are syntactically optional in schema v1, us
 Candidate preparation copies these fields in declared order into immutable `acceptance-test-plan.json`; vague or empty instructions produce weak evidence even when the profile parses.
 
 Use stable semantic IDs such as `storage-bin-temperature-filter`.
-The Delivery Temperature Limit retail policy requires the seven supported gameplay and log IDs together, a required human Uploader row, and a top-level `retail-fixture-manifest-sha256` matching the committed fixture manifest bytes.
-The preparer binds that policy to the immutable candidate plan.
+New Delivery Temperature Limit candidates declare the seven supported gameplay and log checks together, each with `evidence-source = "retail-player"`.
+The top-level `retail-fixture-manifest-sha256` pins the committed fixture manifest.
+The preparer binds the policy to the immutable candidate plan.
+An earlier plan that declares human checks still requires its original observations.
 
-Required checks should cover every human-observable behavior that must block publication, including representative control cases, save/load behavior, relevant log review, and the Uploader text-representation seam when applicable.
+Declare the evidence needed to establish each required behavior, including representative controls, save/load behavior and relevant log review.
+The account holder reviews the authenticated Uploader form at handoff.
 
 ## Apply portable path semantics
 

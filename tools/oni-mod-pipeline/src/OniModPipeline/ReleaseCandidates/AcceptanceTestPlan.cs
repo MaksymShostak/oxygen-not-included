@@ -25,7 +25,8 @@ internal sealed record AcceptanceTestPlan(
     string? RetailFixtureManifestSha256 = null)
 {
     internal bool UsesRetailEvidence => Checks.Any(check => check.EvidenceSource == AcceptanceEvidenceSource.RetailPlayer);
-    internal string MissingResultsReason => UsesRetailEvidence
+    internal bool IsRetailOnly => Checks.Count != 0 && Checks.All(check => check.EvidenceSource == AcceptanceEvidenceSource.RetailPlayer);
+    internal string MissingResultsReason => IsRetailOnly ? "The retail-player acceptance results have not been recorded for this content digest." : UsesRetailEvidence
         ? "Retail-player evidence and human acceptance have not been recorded for this content digest."
         : "Human acceptance results have not been recorded for this content digest.";
 

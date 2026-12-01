@@ -38,6 +38,7 @@ source = "translations"
 destination = "translations"
 
 [workshop-listing]
+published-file-id = "3759075866"
 description = "STEAM_DESCRIPTION.bbcode"
 change-notes = "STEAM_CHANGE_NOTES.bbcode"
 preview = "Preview.png"
@@ -121,11 +122,3 @@ required = true
 setup = "Complete the candidate-bound Storage Bin, both construction starts, side-screen and current and legacy save/reload scenarios in separate verified game processes."
 action = "Exit the game and inspect Player.log for DeliveryTemperatureLimit, Harmony patch, Unity lifecycle, and unhandled exception messages."
 expected = "The log contains the mod's expected initialization messages and no new relevant errors or exceptions."
-
-[[acceptance-checks]]
-id = "workshop-description-uploader-line-structure"
-title = "Generated Workshop description preserves line structure in the ONI Uploader"
-required = true
-setup = "Open the candidate workshop-listing/description.bbcode in current Windows Notepad, open the authenticated ONI Uploader Edit Mod form, and leave every update checkbox disabled."
-action = "Copy all text from Notepad, paste it into Description, inspect the structure, record the Notepad and Uploader versions in the result note, then cancel the form without publishing."
-expected = "Paragraphs, blank lines, ---, headings, and [list] blocks remain on separate lines, and no Workshop update is submitted."

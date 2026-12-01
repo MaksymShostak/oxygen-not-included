@@ -5,7 +5,7 @@ It is suitable for a newly started disposable QA colony.
 A midgame economy, a rocket and a prepared delivery errand are unnecessary for this check.
 The separate Storage Bin scenario in the implementation plan needs a reachable Duplicant, a bin and two stacks of the same material at different temperatures.
 A smoke result establishes loading and simulation progress only.
-[Gameplay qualification plan](../../../docs/plans/2026-11-30-oni-retail-player-automation.md) · [Release acceptance procedure](preparing-releases.md#perform-every-human-acceptance-check)
+[Gameplay qualification plan](../../../docs/plans/2026-11-30-oni-retail-player-automation.md) · [Release acceptance procedure](preparing-releases.md#record-acceptance-exactly-once)
 
 ## Select inputs and build the QA companion
 
@@ -286,7 +286,7 @@ The optional `--acknowledge-saved-mod-notice` applies only to original non-actio
 
 Use `test-in-game inspect-listing --candidate $candidate --candidate-digest $releaseDigest --exact-candidate-trx $trx --trx-sha256 $trxHash`.
 This verifies the actual UTF-8/CRLF listing and BBCode, blank lines, preview and external passing `ExactReleaseCandidate` row against this run, commit and digest.
-An authenticated Uploader paste-and-cancel remains an operator check.
+An earlier candidate that declares an authenticated Uploader paste-and-cancel check requires the account holder's observation.
 
 Use `test-in-game review-log-set --candidate-digest $releaseDigest --result @resultFiles --log @logFiles` for the maintained multi-process review.
 Supply the private logs in the same order as their result files.
@@ -390,4 +390,6 @@ Omit `-OnlyRoles` to build the complete release bundle.
 
 The driver collects the contributing records and their own process logs into a private bundle.
 Keep the bundle with the operator's release evidence.
-Use the [release procedure](preparing-releases.md#collect-retail-gameplay-evidence) to attach it and record the Uploader observation.
+For a new Delivery Temperature Limit candidate, pass the same bundle to `record-acceptance` and then `verify-release`.
+The account holder reviews the Uploader at handoff.
+[Release procedure](preparing-releases.md#record-acceptance-exactly-once)

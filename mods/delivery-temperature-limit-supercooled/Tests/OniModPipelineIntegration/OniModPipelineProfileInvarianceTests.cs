@@ -14,6 +14,8 @@ internal sealed record OniModPipelineTestProjectContract(
     string Path,
     bool Required);
 
+internal sealed record OniModPipelineAcceptanceCheckContract(string Id, bool Required, string EvidenceSource);
+
 internal sealed record OniModPipelineProfileContract(
     string BuildEntryPoint,
     string BuildConfiguration,
@@ -21,9 +23,10 @@ internal sealed record OniModPipelineProfileContract(
     string PrimaryOutput,
     IReadOnlyList<string> MergeInputs,
     IReadOnlyList<OniModPipelinePackageFileContract> PackageFiles,
+    string? PublishedFileId,
     string LocalInstallDirectory,
     IReadOnlyList<OniModPipelineTestProjectContract> TestProjects,
-    IReadOnlyList<string> RequiredAcceptanceCheckIds);
+    IReadOnlyList<OniModPipelineAcceptanceCheckContract> AcceptanceChecks);
 
 internal static partial class OniModPipelineProfileContractReader
 {
@@ -53,15 +56,17 @@ internal static partial class OniModPipelineProfileContractReader
         var section = string.Empty;
         var buildValues = new Dictionary<string, string>(StringComparer.Ordinal);
         var packageFiles = new List<OniModPipelinePackageFileContract>();
+        string? publishedFileId = null;
         var localInstallValues = new Dictionary<string, string>(StringComparer.Ordinal);
         var testProjects = new List<OniModPipelineTestProjectContract>();
-        var requiredAcceptanceCheckIds = new List<string>();
+        var acceptanceChecks = new List<OniModPipelineAcceptanceCheckContract>();
         string? pendingPackageSource = null;
         string? pendingTestProjectId = null;
         string? pendingTestProjectPath = null;
         var pendingTestProjectRequired = false;
         string? pendingAcceptanceCheckId = null;
         var pendingAcceptanceCheckRequired = false;
+        var pendingAcceptanceEvidenceSource = "human";
 
         foreach (var rawLine in lines)
         {
@@ -91,9 +96,10 @@ internal static partial class OniModPipelineProfileContractReader
                 if (section == "acceptance-checks")
                 {
                     AddPendingAcceptanceCheck(
-                        requiredAcceptanceCheckIds,
+                        acceptanceChecks,
                         pendingAcceptanceCheckId,
-                        pendingAcceptanceCheckRequired);
+                        pendingAcceptanceCheckRequired,
+                        pendingAcceptanceEvidenceSource);
                 }
 
                 section = line.Trim('[', ']');
@@ -103,6 +109,7 @@ internal static partial class OniModPipelineProfileContractReader
                 pendingTestProjectRequired = false;
                 pendingAcceptanceCheckId = null;
                 pendingAcceptanceCheckRequired = false;
+                pendingAcceptanceEvidenceSource = "human";
                 continue;
             }
 
@@ -134,6 +141,9 @@ internal static partial class OniModPipelineProfileContractReader
                         ReadQuotedValue(rawValue)));
                     pendingPackageSource = null;
                     break;
+                case "workshop-listing" when key == "published-file-id":
+                    publishedFileId = ReadQuotedValue(rawValue);
+                    break;
                 case "local-install":
                     localInstallValues.Add(key, ReadQuotedValue(rawValue));
                     break;
@@ -152,6 +162,9 @@ internal static partial class OniModPipelineProfileContractReader
                 case "acceptance-checks" when key == "required":
                     pendingAcceptanceCheckRequired = bool.Parse(rawValue);
                     break;
+                case "acceptance-checks" when key == "evidence-source":
+                    pendingAcceptanceEvidenceSource = ReadQuotedValue(rawValue);
+                    break;
             }
         }
 
@@ -167,9 +180,10 @@ internal static partial class OniModPipelineProfileContractReader
         if (section == "acceptance-checks")
         {
             AddPendingAcceptanceCheck(
-                requiredAcceptanceCheckIds,
+                acceptanceChecks,
                 pendingAcceptanceCheckId,
-                pendingAcceptanceCheckRequired);
+                pendingAcceptanceCheckRequired,
+                pendingAcceptanceEvidenceSource);
         }
 
         return new(
@@ -179,9 +193,10 @@ internal static partial class OniModPipelineProfileContractReader
             ReadQuotedBuildValue(buildValues, "primary-output"),
             ReadQuotedArray(buildValues["merge-inputs"]),
             packageFiles,
+            publishedFileId,
             localInstallValues["directory-name"],
             testProjects,
-            requiredAcceptanceCheckIds);
+            acceptanceChecks);
     }
 
     private static void AddPendingTestProject(
@@ -200,9 +215,10 @@ internal static partial class OniModPipelineProfileContractReader
     }
 
     private static void AddPendingAcceptanceCheck(
-        ICollection<string> requiredAcceptanceCheckIds,
+        ICollection<OniModPipelineAcceptanceCheckContract> checks,
         string? id,
-        bool required)
+        bool required,
+        string source)
     {
         if (id is null)
         {
@@ -210,10 +226,7 @@ internal static partial class OniModPipelineProfileContractReader
                 "Every acceptance-checks table must declare an id.");
         }
 
-        if (required)
-        {
-            requiredAcceptanceCheckIds.Add(id);
-        }
+        checks.Add(new(id, required, source));
     }
 
     private static string ReadQuotedBuildValue(
@@ -305,6 +318,7 @@ public sealed class OniModPipelineProfileInvarianceTests
                     "translations")
             }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
         await Assert.That(profile.LocalInstallDirectory).IsEqualTo("DeliveryTemperatureLimit");
+        await Assert.That(profile.PublishedFileId).IsEqualTo("3759075866");
         await Assert.That(profile.TestProjects.ToArray()).IsEquivalentTo(new[]
             {
                 new OniModPipelineTestProjectContract(
@@ -312,7 +326,7 @@ public sealed class OniModPipelineProfileInvarianceTests
                     "Tests/DeliveryTemperatureLimit.Tests.csproj",
                     Required: true)
             }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        await Assert.That(profile.RequiredAcceptanceCheckIds.ToArray()).IsEquivalentTo(new[]
+        await Assert.That(profile.AcceptanceChecks.ToArray()).IsEquivalentTo(new[]
             {
                 "storage-bin-temperature-filter",
                 "storage-tile-rocket-temperature-filter",
@@ -320,9 +334,8 @@ public sealed class OniModPipelineProfileInvarianceTests
                 "temperature-side-screen-editing",
                 "temperature-side-screen-keyboard",
                 "save-load-temperature-limits",
-                "delivery-temperature-log-review",
-                "workshop-description-uploader-line-structure"
-            }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+                "delivery-temperature-log-review"
+            }.Select(id => new OniModPipelineAcceptanceCheckContract(id, true, "retail-player")).ToArray(), TUnit.Assertions.Enums.CollectionOrdering.Matching);
     }
 
     private static async Task<string> ProfilePath() =>

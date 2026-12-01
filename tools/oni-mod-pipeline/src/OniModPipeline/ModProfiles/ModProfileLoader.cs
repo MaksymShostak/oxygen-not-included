@@ -47,6 +47,7 @@ internal sealed class ModProfileLoader
                 StringComparer.Ordinal),
             ["workshop-listing"] = new HashSet<string>(
                 [
+                    "published-file-id",
                     "description",
                     "change-notes",
                     "preview",
@@ -264,6 +265,15 @@ internal sealed class ModProfileLoader
             changeNotesByteLimit,
             "workshop-listing.change-notes-byte-limit");
 
+        string? publishedFileId = null;
+        if (table.ContainsKey("published-file-id"))
+        {
+            const string field = "workshop-listing.published-file-id";
+            publishedFileId = ReadRequiredString(table, "published-file-id", field);
+            if (!WorkshopListingProfile.IsValidPublishedFileId(publishedFileId))
+                throw Invalid(field, "expected a nonzero Steam published file ID in canonical decimal form.");
+        }
+
         return new WorkshopListingProfile(
             ReadRequiredString(table, "description", "workshop-listing.description"),
             ReadRequiredString(table, "change-notes", "workshop-listing.change-notes"),
@@ -274,7 +284,8 @@ internal sealed class ModProfileLoader
                 "dlc-compatibility",
                 "workshop-listing.dlc-compatibility"),
             descriptionByteLimit,
-            changeNotesByteLimit);
+            changeNotesByteLimit,
+            publishedFileId);
     }
 
     private static void ValidateListingByteLimit(int byteLimit, string keyPath)

@@ -1,6 +1,6 @@
 # ONI mod development workflow
 
-ONI Mod Pipeline is the repository's supported workflow for developing an Oxygen Not Included mod, producing exact test and build artifacts, preparing an immutable release candidate, recording candidate-bound retail evidence and human acceptance, and proving that the candidate is ready for a deliberate manual ONI Uploader handoff.
+ONI Mod Pipeline builds and tests an Oxygen Not Included mod, prepares an immutable release candidate, records the evidence its acceptance plan requires and verifies readiness for manual ONI Uploader handoff.
 The user-facing command is `oni-mod-pipeline`.
 
 For a ZIP of the committed Git tree, run `python clean.py` from the checkout and choose export at the prompt.
@@ -65,12 +65,15 @@ If a prepared candidate is wrong, failed, or invalidated, preserve it as evidenc
 | `install --mod … --build-result …` | Installing one known development build                                            | One ownership-guarded Dev or Local installation                       | The printed installation destination                                             |
 | `prepare-release`                  | Every contributing release input is reviewed, committed, and clean                | One new immutable candidate directory                                 | The printed candidate directory, content digest, and `awaiting-acceptance` state |
 | `install --candidate …`            | Beginning acceptance of one exact candidate                                       | One ownership-guarded installation plus one candidate receipt         | The printed installation destination and receipt result                          |
-| `record-acceptance`                | Retail rows have verified evidence and the tester completed the human rows        | One create-new acceptance result                                      | The printed `acceptance-test-results.json` path                                  |
+| `record-acceptance`                | Evidence is available for every check in the candidate's plan                     | One create-new acceptance result                                      | The printed `acceptance-test-results.json` path                                  |
 | `verify-release`                   | Acceptance evidence exists and immediately before Uploader handoff                | Only the candidate's derived summary, checklist, and readiness report | Candidate state and exact Uploader paths                                         |
 
 Use `--format json` when an automated caller needs structured output from a command that supports it.
 Human-readable output is the default.
-`record-acceptance` collects human observations interactively and accepts the replayable retail bundle for explicitly opted-in rows.
+For a new Delivery Temperature Limit candidate, pass the completed retail bundle to `record-acceptance` and again to `verify-release`.
+Recording the seven retail checks requires no tester name or prompts.
+Historical plans with human checks still require an interactive terminal.
+[Release procedure](preparing-releases.md#record-acceptance-exactly-once)
 
 ## Carry exact paths between commands
 
@@ -91,11 +94,11 @@ Do not replace it with a similarly named directory, a mutable Dev/Local install,
 
 The workflow uses three kinds of objects with different semantics:
 
-| Object             | Purpose                                                                                                               | May be edited?                                                           |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Tracked mod source | Authoritative code, metadata, profile, tests, listing text, preview, and dependency declarations                      | Yes, through normal reviewed source changes before candidate preparation |
-| Candidate content  | Exact runtime package and Workshop listing bytes identified by one canonical content digest                           | No; prepare a new candidate after any source correction                  |
-| Release evidence   | Provenance, manifests, test results, installation receipt, human acceptance, readiness report, summary, and checklist | Only through the lifecycle command that owns each evidence file          |
+| Object             | Purpose                                                                                                                  | May be edited?                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Tracked mod source | Authoritative code, metadata, profile, tests, listing text, preview, and dependency declarations                         | Yes, through normal reviewed source changes before candidate preparation |
+| Candidate content  | Exact runtime package and Workshop listing bytes identified by one canonical content digest                              | No; prepare a new candidate after any source correction                  |
+| Release evidence   | Provenance, manifests, test results, installation receipt, recorded acceptance, readiness report, summary, and checklist | Only through the lifecycle command that owns each evidence file          |
 
 The candidate keeps these object types in separate directories:
 
@@ -120,8 +123,7 @@ Listing fields come from `workshop-listing`.
   The pipeline validates and records the version but never increments or rewrites it.
 - Tracked Workshop description and change-note files remain the reviewed source of truth.
   Candidate preparation renders separate Windows-Uploader-compatible files without rewriting the source.
-- Human acceptance is an attestation about the exact installed candidate bytes.
-  It is not inferred from automated tests.
+- The immutable plan identifies which retail measurements or human observations qualify the exact installed candidate.
 - `ready-for-upload` means the candidate passed pipeline verification.
   It does not mean the authenticated form was reviewed or that publication occurred.
 

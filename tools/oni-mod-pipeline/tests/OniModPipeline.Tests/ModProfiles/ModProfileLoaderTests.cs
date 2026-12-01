@@ -9,6 +9,25 @@ public sealed class ModProfileLoaderTests
 
     [Test]
     [Arguments(null, true)]
+    [Arguments("\"3759075866\"", true)]
+    [Arguments("\"18446744073709551615\"", true)]
+    [Arguments("3759075866", false)]
+    [Arguments("\"0\"", false)]
+    [Arguments("\"000123\"", false)]
+    [Arguments("\"18446744073709551616\"", false)]
+    [Arguments("\"3759075866/other\"", false)]
+    public async Task LoadRequiresCanonicalPublishedFileIdWhenConfigured(string? field, bool valid)
+    {
+        using var temp = new TemporaryDirectory();
+        string manifest = field == null ? ValidManifest : ValidManifest.Replace("[workshop-listing]",
+            $"[workshop-listing]\npublished-file-id = {field}", StringComparison.Ordinal);
+        var result = profileLoader.Load(WriteManifest(temp, manifest));
+        await Assert.That(result.IsSuccess).IsEqualTo(valid);
+        if (valid) await Assert.That(result.Value!.WorkshopListing.PublishedFileId).IsEqualTo(field?.Trim('"'));
+    }
+
+    [Test]
+    [Arguments(null, true)]
     [Arguments("\"human\"", true)]
     [Arguments("\"retail-player\"", true)]
     [Arguments("\"retal-player\"", false)]

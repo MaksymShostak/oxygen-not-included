@@ -452,12 +452,12 @@ internal static class CliApplication
         var candidateOption = new Option<string?>("--candidate")
         {
             Description =
-                "Exact installed release-candidate directory whose human acceptance will be recorded."
+                "Exact installed release-candidate directory whose acceptance results will be recorded."
         };
         var testerOption = new Option<string?>("--tester")
         {
             Description =
-                "Tester display name; when omitted, the interactive recorder prompts for it."
+                "Optional nonempty tester name for human observations. Retail-only plans ignore a supplied name."
         };
         var retailEvidenceOption = new Option<string?>("--retail-evidence")
         {
@@ -476,7 +476,7 @@ internal static class CliApplication
 
         var command = new Command(
             "record-acceptance",
-            "Record one interactive, write-once attestation for exact installed candidate bytes.");
+            "Record write-once results for an installed candidate. Only plans with human observations prompt for input.");
         command.Options.Add(candidateOption);
         command.Options.Add(testerOption);
         command.Options.Add(retailEvidenceOption);

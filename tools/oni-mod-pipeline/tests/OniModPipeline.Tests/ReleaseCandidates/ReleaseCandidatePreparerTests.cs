@@ -413,7 +413,8 @@ internal sealed class PreparationFixture : IDisposable
     internal PreparationFixture(
         PreparationFailure failure = PreparationFailure.None,
         bool cleanupThrowsAfterDelete = false,
-        MaksymShostak.OniModPipeline.Catalogs.CatalogRunner? catalogRunner = null)
+        MaksymShostak.OniModPipeline.Catalogs.CatalogRunner? catalogRunner = null,
+        PublishedPreviewComparer? publishedPreviewComparer = null)
     {
         this.failure = failure;
         WorktreeRoot = temporaryDirectory.GetPath("repository");
@@ -499,7 +500,7 @@ internal sealed class PreparationFixture : IDisposable
                 new MaksymShostak.OniModPipeline.Readme.ReadmeSynchronizer(
                     new MaksymShostak.OniModPipeline.Readme.InstalledBbcodeConverter(
                         new MaksymShostak.OniModPipeline.Processes.ExternalProcessRunner()),
-                    new PassThroughReadmeCanonicalizer())), catalogRunner);
+                    new PassThroughReadmeCanonicalizer())), catalogRunner, publishedPreviewComparer);
     }
 
     internal string WorktreeRoot { get; }

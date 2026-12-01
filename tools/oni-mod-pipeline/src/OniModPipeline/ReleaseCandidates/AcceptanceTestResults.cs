@@ -26,13 +26,15 @@ internal sealed record AcceptanceCheckResult(
 
 internal sealed record AcceptanceTestResults(
     int SchemaVersion,
-    string Tester,
+    string? Tester,
     DateTimeOffset RecordedAtUtc,
     string ContentDigest,
     string AcceptancePlanSha256,
     IReadOnlyList<AcceptanceCheckResult> Checks,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    RetailAcceptanceProof? RetailEvidence = null);
+    RetailAcceptanceProof? RetailEvidence = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    AcceptanceEvidenceSource RecordingSource = AcceptanceEvidenceSource.Human);
 
 internal sealed record AcceptanceRecordingResult(
     string ResultsPath,

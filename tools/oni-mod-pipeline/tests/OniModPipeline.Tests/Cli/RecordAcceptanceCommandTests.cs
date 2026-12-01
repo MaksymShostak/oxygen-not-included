@@ -6,7 +6,7 @@ namespace MaksymShostak.OniModPipeline.Tests.Cli;
 public sealed class RecordAcceptanceCommandTests
 {
     [Test]
-    public async Task RecordAcceptance_WhenHelpIsRequested_DocumentsOnlyInteractiveCandidateInputs()
+    public async Task RecordAcceptance_WhenHelpIsRequested_DocumentsCandidateAndSourceSpecificInputs()
     {
         using var fixture = new PipelineCommandFixture(includeTests: false);
         var recorder = new CapturingAcceptanceRecorder();

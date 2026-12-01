@@ -20,7 +20,8 @@ Release provenance supports full SHA-1 checkouts with a standard index and loose
 Split indexes, sparse indexes and reftable repositories can produce `ONIP5001`.
 For those formats, prepare the same commit in a separate full checkout using the standard index and files ref backend.
 The build-floor check only needs the checkout marker and catalog.
-The final Workshop text check and handoff also require current Windows Notepad and the authenticated ONI Uploader.
+The account holder uses Windows Notepad and the authenticated ONI Uploader for the final Workshop handoff.
+An earlier candidate that declares a human paste-and-cancel check also requires those tools during acceptance.
 
 ONI Mod Pipeline does not download the SDK, install or update ONI, create the ONI user-data hierarchy, install the Uploader, or authenticate a Steam account.
 
@@ -195,7 +196,10 @@ oni-mod-pipeline diagnose --mod mods/delivery-temperature-limit-supercooled --fo
 
 JSON output provides structured diagnostics, a command-specific value, and the stable exit code.
 Do not scrape human output in another program.
-`record-acceptance` is intentionally interactive and does not support JSON input or output.
+`record-acceptance` reads the evidence sources from the candidate's immutable plan.
+A retail-only plan accepts the original bundle via `--retail-evidence` without interactive input.
+A plan with human checks prompts in an interactive terminal.
+[Recording acceptance](preparing-releases.md#record-acceptance-exactly-once)
 
 ## Confirm the checkout is ready
 

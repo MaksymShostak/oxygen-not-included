@@ -73,30 +73,34 @@ internal static class ReleaseSummaryRenderer
         }
 
         builder.AppendLine();
-        bool mixed = context.AcceptancePlan?.UsesRetailEvidence == true;
-        builder.AppendLine(mixed ? "## Release acceptance" : "## Human acceptance");
+        bool hasRetailChecks = context.AcceptancePlan?.UsesRetailEvidence == true;
+        builder.AppendLine(hasRetailChecks ? "## Release acceptance" : "## Human acceptance");
         builder.AppendLine();
         if (context.AcceptancePlan is null || context.AcceptanceResults is null)
         {
             builder.AppendLine(
                 $"- Acceptance checks declared: `{context.Provenance.AcceptanceCheckCount}`");
-            if (mixed && context.AcceptancePlan is { } plan)
+            if (hasRetailChecks && context.AcceptancePlan is { } plan)
             {
                 var human = plan.Checks.Where(check => check.EvidenceSource == AcceptanceEvidenceSource.Human).ToArray();
                 builder.AppendLine($"- Retail gameplay checks: `{plan.Checks.Count - human.Length}`");
-                builder.AppendLine($"- Human observations: `{human.Length}` ({string.Join(", ", human.Select(check => EscapeTable(check.Title)))})");
+                if (human.Length != 0)
+                    builder.AppendLine($"- Human observations: `{human.Length}` ({string.Join(", ", human.Select(check => EscapeTable(check.Title)))})");
             }
             builder.AppendLine("- Result: `not recorded`");
             builder.AppendLine("- Candidate remains `awaiting-acceptance` until exact installed bytes pass the immutable acceptance plan and verification.");
         }
         else
         {
-            builder.AppendLine(mixed ? $"- Human observer: {context.AcceptanceResults.Tester}" : $"- Tester: {context.AcceptanceResults.Tester}");
+            if (context.AcceptancePlan.IsRetailOnly)
+                builder.AppendLine("- ONI Mod Pipeline recorded the verified retail-player evidence.");
+            else
+                builder.AppendLine(hasRetailChecks ? $"- Human observer: {context.AcceptanceResults.Tester}" : $"- Tester: {context.AcceptanceResults.Tester}");
             builder.AppendLine(
                 $"- Recorded at (UTC): `{context.AcceptanceResults.RecordedAtUtc.ToString("O", CultureInfo.InvariantCulture)}`");
             builder.AppendLine();
-            builder.AppendLine(mixed ? "| Acceptance check | Required | Source | Outcome | Note |" : "| Acceptance check | Required | Outcome | Note |");
-            builder.AppendLine(mixed ? "| --- | --- | --- | --- | --- |" : "| --- | --- | --- | --- |");
+            builder.AppendLine(hasRetailChecks ? "| Acceptance check | Required | Source | Outcome | Note |" : "| Acceptance check | Required | Outcome | Note |");
+            builder.AppendLine(hasRetailChecks ? "| --- | --- | --- | --- | --- |" : "| --- | --- | --- | --- |");
             foreach (var result in context.AcceptanceResults.Checks)
             {
                 var planCheck = context.AcceptancePlan.Checks.Single(check =>
@@ -104,7 +108,7 @@ internal static class ReleaseSummaryRenderer
                 builder.AppendLine(
                     $"| {EscapeTable(result.Title)} | " +
                     $"{(planCheck.Required ? "yes" : "no")} | " +
-                    (mixed ? (planCheck.EvidenceSource == AcceptanceEvidenceSource.RetailPlayer ? "Retail player | " : "Human | ") : string.Empty) +
+                    (hasRetailChecks ? (planCheck.EvidenceSource == AcceptanceEvidenceSource.RetailPlayer ? "Retail player | " : "Human | ") : string.Empty) +
                     $"{(result.Outcome == AcceptanceOutcome.Passed ? "passed" : "failed")} | " +
                     $"{EscapeTable(result.Note ?? string.Empty)} |");
             }

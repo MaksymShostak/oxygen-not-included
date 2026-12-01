@@ -244,10 +244,12 @@ Do not delete the Steam directory or expect ONI Mod Pipeline to unsubscribe it.
 > Never repair a candidate by editing content, hashes, receipts, acceptance results, or invalidation state.
 > Preserve the failed candidate and create a new one after correcting the tracked cause.
 
-### Acceptance requires an interactive terminal
+### A plan with human checks requires an interactive terminal
 
-`record-acceptance` prompts for each immutable check and therefore refuses redirected or noninteractive input with `ONIP5008`.
-Run it in an interactive terminal and use `--tester <display-name>` only to provide the tester identity up front.
+`ONIP5008` means the candidate's immutable plan includes a human observation.
+Run `record-acceptance` in an interactive terminal and enter the tester name at the prompt or supply `--tester <display-name>`.
+For a seven-check retail-only candidate, omit `--tester` and supply the original bundle with `--retail-evidence`.
+That plan accepts redirected stdin and records the verified retail evidence without prompting.
 
 ### Acceptance results already exist
 
@@ -291,15 +293,15 @@ If the generated representation itself is wrong, cancel the Uploader form withou
 
 ## Find the exact artifact or evidence
 
-| Successful command    | Exact path it reports or creates                                                                                                   |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `build`               | `build-result.json` in one isolated build run                                                                                      |
-| `test`                | One automated-test-results directory containing declared TRX evidence                                                              |
-| `prepare-release`     | Candidate directory, canonical content digest, and initial state                                                                   |
-| development `install` | Managed Dev/Local destination containing `.oni-mod-pipeline-owner.json`                                                            |
-| candidate `install`   | Managed destination plus candidate `release-evidence/installation-receipt.json`                                                    |
-| `record-acceptance`   | Mixed plan `release-evidence/recorded-acceptance/` (result and seal) or human-only `release-evidence/acceptance-test-results.json` |
-| `verify-release`      | Regenerated `release-summary.md`, `uploader-checklist.md`, and `release-readiness-report.json`                                     |
+| Successful command    | Exact path it reports or creates                                                                                                                   |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build`               | `build-result.json` in one isolated build run                                                                                                      |
+| `test`                | One automated-test-results directory containing declared TRX evidence                                                                              |
+| `prepare-release`     | Candidate directory, canonical content digest, and initial state                                                                                   |
+| development `install` | Managed Dev/Local destination containing `.oni-mod-pipeline-owner.json`                                                                            |
+| candidate `install`   | Managed destination plus candidate `release-evidence/installation-receipt.json`                                                                    |
+| `record-acceptance`   | Retail-only or mixed plan `release-evidence/recorded-acceptance/` (result and seal), or human-only `release-evidence/acceptance-test-results.json` |
+| `verify-release`      | Regenerated `release-summary.md`, `uploader-checklist.md`, and `release-readiness-report.json`                                                     |
 
 Never select an object by “latest,” a timestamp guess, a directory sort, or similarity of names.
 Carry the exact printed path forward.

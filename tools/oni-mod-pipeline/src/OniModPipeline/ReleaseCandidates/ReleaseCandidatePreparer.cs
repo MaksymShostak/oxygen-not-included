@@ -233,6 +233,7 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
     private readonly Func<Guid> transientSuffixFactory;
     private readonly ReadmeReleaseValidator readmeValidator;
     private readonly CatalogRunner catalogRunner;
+    private readonly PublishedPreviewComparer publishedPreviewComparer;
 
     internal ReleaseCandidatePreparer(
         IReleaseModBuilder modBuilder,
@@ -247,7 +248,8 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
         Func<byte[]> entropySource,
         Func<Guid> transientSuffixFactory,
         ReadmeReleaseValidator readmeValidator,
-        CatalogRunner? catalogRunner = null)
+        CatalogRunner? catalogRunner = null,
+        PublishedPreviewComparer? publishedPreviewComparer = null)
     {
         ArgumentNullException.ThrowIfNull(modBuilder);
         ArgumentNullException.ThrowIfNull(automatedTestRunner);
@@ -274,6 +276,7 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
         this.transientSuffixFactory = transientSuffixFactory;
         this.readmeValidator = readmeValidator ?? throw new ArgumentNullException(nameof(readmeValidator));
         this.catalogRunner = catalogRunner ?? new CatalogRunner(new ExternalProcessRunner());
+        this.publishedPreviewComparer = publishedPreviewComparer ?? PublishedPreviewComparer.Default;
     }
 
     internal static ReleaseCandidatePreparer CreateDefault(
@@ -565,6 +568,8 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                 provenance,
                 cancellationToken).ConfigureAwait(false);
 
+            var previewStatus = await publishedPreviewComparer.CompareAsync(
+                provenance.WorkshopListing.PublishedFileId, contentManifest.PreviewSha256, cancellationToken).ConfigureAwait(false);
             var documentContext = new ReleaseDocumentContext(
                 request.Metadata,
                 layout,
@@ -591,7 +596,7 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                 cancellationToken).ConfigureAwait(false);
             await artifactWriter.WriteLfTextAsync(
                 stagedChecklistPath,
-                UploaderChecklistRenderer.Render(documentContext),
+                UploaderChecklistRenderer.Render(documentContext, previewStatus),
                 cancellationToken).ConfigureAwait(false);
 
             var evidencePaths = new List<string>
@@ -1033,7 +1038,8 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                 listing.ChangeNotesReport,
                 listing.Preview,
                 listing.ModTypeLabels.ToArray(),
-                listing.DlcLabels.ToArray()),
+                listing.DlcLabels.ToArray(),
+                request.Profile.WorkshopListing.PublishedFileId),
             request.Profile.AcceptanceChecks.Count,
             acceptancePlanDigest.Sha256,
             contentManifest.ContentDigest);

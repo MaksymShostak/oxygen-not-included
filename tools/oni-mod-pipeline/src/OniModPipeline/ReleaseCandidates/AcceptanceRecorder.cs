@@ -73,21 +73,6 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
         ArgumentException.ThrowIfNullOrWhiteSpace(candidateDirectory);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!console.IsInteractive)
-        {
-            return Failure(
-                DiagnosticCatalog.AcceptanceRequiresInteractiveTerminal(),
-                PipelineExitCode.ReleaseNotReady);
-        }
-
-        if (tester is not null && string.IsNullOrWhiteSpace(tester))
-        {
-            return Failure(
-                DiagnosticCatalog.RequiredAcceptanceMissing(
-                    "The explicitly supplied tester display name is empty."),
-                PipelineExitCode.InvalidInput);
-        }
-
         CandidateLayout layout;
         try
         {
@@ -114,6 +99,11 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             initial = await VerifyCandidateAndInstallationAsync(
                 layout,
                 cancellationToken).ConfigureAwait(false);
+            if (!initial.Plan.IsRetailOnly && tester is not null && string.IsNullOrWhiteSpace(tester))
+                return Failure(DiagnosticCatalog.RequiredAcceptanceMissing("The explicitly supplied tester display name is empty."),
+                    PipelineExitCode.InvalidInput);
+            if (!initial.Plan.IsRetailOnly && !console.IsInteractive)
+                return Failure(DiagnosticCatalog.AcceptanceRequiresInteractiveTerminal(), PipelineExitCode.ReleaseNotReady);
             if (initial.Plan.UsesRetailEvidence != (retailEvidencePath != null))
                 throw new InvalidDataException(initial.Plan.UsesRetailEvidence
                     ? "This immutable plan requires --retail-evidence for its retail-player checks."
@@ -140,13 +130,13 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
         console.WriteLine($"Candidate version: {initial.Plan.Version}");
         console.WriteLine($"Candidate content digest: {initial.Plan.ContentDigest}");
 
-        var testerName = (tester ?? console.ReadRequired("Tester display name: ")).Trim();
-        if (testerName.Length == 0 || testerName.Any(char.IsControl))
+        string? testerName = null;
+        if (!initial.Plan.IsRetailOnly)
         {
-            return Failure(
-                DiagnosticCatalog.RequiredAcceptanceMissing(
-                    "The tester display name must be nonempty and contain no control characters."),
-                PipelineExitCode.InvalidInput);
+            testerName = (tester ?? console.ReadRequired("Tester display name: ")).Trim();
+            if (testerName.Length == 0 || testerName.Any(char.IsControl))
+                return Failure(DiagnosticCatalog.RequiredAcceptanceMissing("The tester display name must be nonempty and contain no control characters."),
+                    PipelineExitCode.InvalidInput);
         }
 
         var checkResults = new List<AcceptanceCheckResult>(initial.Plan.Checks.Count);
@@ -239,7 +229,8 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             initial.Manifest.ContentDigest,
             initial.AcceptancePlanSha256,
             checkResults,
-            retailProof);
+            retailProof,
+            initial.Plan.IsRetailOnly ? AcceptanceEvidenceSource.RetailPlayer : AcceptanceEvidenceSource.Human);
         try
         {
             EnsureRegularDirectory(
