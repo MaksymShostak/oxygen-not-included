@@ -9,9 +9,10 @@ internal static class GameplayLogSet
     internal sealed record Markers(int Initialized, int Prefabs, int Load, int Ticks, int Activity, int Complete, int Quit);
     internal sealed record Row(string Scenario, string Role, string AttemptId, int Pid, DateTimeOffset StartedUtc, string FixtureSha256,
         string ProductSha256, string CompanionSha256, string RuntimeSha256, int Build, string Launch, string Scope, string Gameplay,
-        string Binding, string LogStatus, string? LogSha256, long Bytes, int Lines, int Diagnostics, string Status, string Reason,
+        string Binding, string LogStatus, string? LogSha256, long Bytes, int Lines, int Diagnostics,
+        IReadOnlyList<SessionLogReview.Diagnostic> DiagnosticLocations, string Status, string Reason,
         string? ConstructionComparison = null, Markers? MarkerLines = null);
-    internal sealed record Report(string CandidateDigest, string Coverage, string Status, string Reason, string[] Missing, IReadOnlyList<Row> Processes, int SchemaVersion = 1);
+    internal sealed record Report(string CandidateDigest, string Coverage, string Status, string Reason, string[] Missing, IReadOnlyList<Row> Processes, int SchemaVersion = 2);
     private static readonly string[] Required = ["bin", "tile", "construction-enabled", "construction-disabled", "side-screen", "save-reload"];
 
     internal static async Task<Report> ReadAsync(string candidate, string[] results, string[] logs, CancellationToken token)
@@ -48,7 +49,7 @@ internal static class GameplayLogSet
             rows.Add(new(scenario, role, Field("attemptId"), record.GetProperty("processId").GetInt32(), record.GetProperty("processStartedUtc").GetDateTimeOffset(),
                 fixture, Field("expectedProductSha256"), Field("expectedCompanionSha256"), Field("expectedGameSha256"), record.GetProperty("gameBuild").GetInt32(),
                 launch, scope, Field("status"), captured ? "captured-at-exit" : "inspected-after-run", log.Status, log.Sha256, log.Bytes,
-                log.Lines, log.DiagnosisCount, bound.Status, bound.Reason, scenario == ConstructionDelivery.Scenario ?
+                log.Lines, log.DiagnosisCount, log.Diagnostics, bound.Status, bound.Reason, scenario == ConstructionDelivery.Scenario ?
                     record.GetProperty("constructionPlan").GetProperty("comparisonId").GetString() : null,
                 new(log.InitializationLine, log.PrefabsLine, log.LoadingLine, log.TicksLine, log.ActivityLine, log.CompletionLine, log.QuitLine)));
         }
