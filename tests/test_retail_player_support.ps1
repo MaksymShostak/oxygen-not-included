@@ -8,7 +8,7 @@ param(
 # Transform the real presenter's callback instructions without invoking it or opening a URL.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $ManagedDirectory).Path
-foreach ($dependency in 'Assembly-CSharp-firstpass.dll','Assembly-CSharp.dll','Newtonsoft.Json.dll') {
+foreach ($dependency in 'netstandard.dll','Assembly-CSharp-firstpass.dll','Assembly-CSharp.dll','Newtonsoft.Json.dll') {
     $null = [Reflection.Assembly]::LoadFrom([IO.Path]::Combine($root, $dependency))
 }
 $harmony = [Reflection.Assembly]::LoadFrom([IO.Path]::Combine($root, '0Harmony.dll'))

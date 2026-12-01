@@ -145,10 +145,10 @@ namespace OniPlayerTests
             foreach (int frame in Click(Button("AdvancedTroubleshootingHeader"))) yield return frame; yield return 0;
             Facts["defaultInclude"] = Include();
             if (Include()) throw new InvalidOperationException("The report dialog included a log by default.");
-            foreach (string stage in new[] { "standard", "available", "missing", "shortened", "failed" })
+            foreach (string stage in new[] { "standard", "available", "missing", "shortened", "capped", "failed" })
             {
                 if (stage == "available") { foreach (int frame in Click((GameObject)Field("includeLogControl")!)) yield return frame; yield return 0; }
-                bool include = Include(), link = hooks!.HandoffReady && (stage == "available" || stage == "failed");
+                bool include = Include(), link = hooks!.HandoffReady && (stage == "available" || stage == "capped" || stage == "failed");
                 if (include != (stage != "standard")) throw new InvalidOperationException("The actual log consent differs from the selected private case.");
                 hooks!.Begin(stage);
                 var row = new JObject { ["stage"] = stage, ["include"] = include, ["requestedLink"] = link, ["startFrame"] = Time.frameCount };
