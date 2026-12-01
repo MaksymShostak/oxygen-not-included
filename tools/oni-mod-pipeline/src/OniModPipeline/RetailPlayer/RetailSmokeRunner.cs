@@ -116,6 +116,8 @@ internal static class RetailSmokeRunner
                 logPath, workspace.Scope == "isolated", workspace.ProductDirectory, workspace.ProductHash,
                 workspace.CompanionDirectory, workspace.CompanionHash, playerMode, saved != null);
             expected.Verify(identity.Value, peer.Id);
+            if (saved?.ProducerBuildMismatch(identity.Value.GetProperty("gameBuild").GetInt32()) is { } mismatch)
+                throw new InvalidDataException(mismatch);
             control?.MatchPlayer(identity.Value);
             if (control != null && !control.IsDifferentProcess(peer.Id, peerStartedUtc.Value))
                 throw new InvalidDataException("The selected batch player is the windowed control process.");

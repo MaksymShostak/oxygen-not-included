@@ -10,6 +10,10 @@ internal sealed record SavedRole(int Id, float X, float Y, bool Stored, int? Low
 internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string SourceHash, string Colony, string SentinelColony, string SentinelHash,
     SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0, bool BoardForSupply = false)
 {
+    internal string? ProducerBuildMismatch(int gameBuild) => Kind == "current" && SourceBuild != gameBuild
+        ? $"The current fixture was produced by ONI build {SourceBuild}, but the running player is build {gameBuild}."
+        : null;
+
     internal void Validate()
     {
         bool Hash(string s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
@@ -56,7 +60,7 @@ internal sealed record PersistenceResults(SmokeVerdict FirstLoad, SmokeVerdict R
 internal static class SaveReloadEvidence
 {
     internal const string Scenario = "save-load-temperature-limits";
-    internal const int CurrentEvaluationVersion = 2;
+    internal const int CurrentEvaluationVersion = 3;
 
     internal static JsonElement Checkpoint(SaveReloadPlan p, string file, JsonElement facts, CancellationToken token)
     {
@@ -76,10 +80,12 @@ internal static class SaveReloadEvidence
 
     internal static PersistenceResults Evaluate(SaveReloadPlan p, JsonElement f, JsonElement? checkpoint, int gameBuild, int version = 1)
     {
-        if (version is not (1 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown save qualification evaluation version.");
+        if (version is not (1 or 2 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown save qualification evaluation version.");
         p.Validate();
         SmokeVerdict Missing(string step) => new("inconclusive", "Missing " + step + ". " + SmokeEvidence.Text(f, "issue"));
         var first = Missing("producer comparison"); var trip = Missing("native round trip"); var delivery = Missing("ordinary post-reload delivery controls");
+        if (version >= 3 && p.ProducerBuildMismatch(gameBuild) is { } mismatch)
+            return new(new("failed", mismatch), trip, delivery);
         if (!f.TryGetProperty("before", out var before)) return new(first, trip, delivery);
         var b = before.GetProperty("bin"); var t = before.GetProperty("tile");
         var tile = p.Tiles.SingleOrDefault(r => r.Id == t.GetProperty("id").GetInt32());
@@ -207,7 +213,7 @@ internal static class SaveReloadEvidence
         int worker = transfer.GetProperty("worker").GetInt32();
         return worker >= 0 && transfer.GetProperty("binId").GetInt32() == source.GetProperty("id").GetInt32() &&
             SmokeEvidence.Text(transfer, "element") == SmokeEvidence.Text(source, "element") && transfer.GetProperty("time").GetDouble() >= entered &&
-            (worker == boarder || (version == CurrentEvaluationVersion && WorkerReachedTarget(transfer, source.GetProperty("world").GetInt32(), 1)));
+            (worker == boarder || (version >= 2 && WorkerReachedTarget(transfer, source.GetProperty("world").GetInt32(), 1)));
     }
 
     private static bool WorkerReachedTarget(JsonElement transfer, int targetWorld, int version)
