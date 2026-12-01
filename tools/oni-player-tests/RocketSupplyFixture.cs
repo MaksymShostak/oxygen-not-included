@@ -130,7 +130,6 @@ namespace OniPlayerTests
                 var locker = target.GetComponent<StorageLocker>();
                 float free = Math.Min(target.RemainingCapacity(), isTile && tileState != null
                     ? tileState.MaxCapacity - tileState.AmountStored : (locker?.UserMaxCapacity ?? 0) - target.MassStored());
-                choice["freeKg"] = free;
                 var opposite = candidates.Where(p => !InRange(p)).ToLookup(p => p.KPrefabID.PrefabTag);
                 source = allowed.FirstOrDefault(p => p.PrimaryElement.Mass < free && opposite.Contains(p.KPrefabID.PrefabTag));
                 if (source != null) excluded = opposite[source.KPrefabID.PrefabTag].First();
@@ -154,7 +153,6 @@ namespace OniPlayerTests
                 choice["pairKind"] = choice["preparation"] == null ? "natural" : "prepared";
                 if (!CanPrepare()) throw new InvalidOperationException("The private filter pair no longer owns the grounded fixture.");
                 StorageDeliveryTrial.MarkReloadSources(target, source, excluded);
-                choice["offeredAt"] = GameClock.Instance.GetTimeAsDouble();
             }
             else source = allowed.FirstOrDefault();
             if (source == null) { choice["issue"] = "No in-range loose raw material in this world."; return; }
@@ -165,7 +163,23 @@ namespace OniPlayerTests
             {
                 if (tileState == null) throw new InvalidOperationException("The restored tile lacks its normal material control.");
                 if (tileState.UserMaxCapacity < tileState.MaxCapacity) tileState.UserMaxCapacity = tileState.MaxCapacity;
-                if (tileState.TargetTag != tag) tileState.SetTargetItem(tag);
+            }
+            if (fixture.VerifyReloadedFilter)
+            {
+                // The tile's maximum was only a selection bound. Measure the actual player setting before offering either pile.
+                if (!CanPrepare()) throw new InvalidOperationException("The private grounded target changed before checking its capacity.");
+                float? free = fixture.EffectiveFreeKg(target);
+                choice["freeKg"] = free;
+                if (!free.HasValue || free.Value <= source.PrimaryElement.Mass)
+                {
+                    choice["issue"] = "The restored target has insufficient effective capacity for the opposed material controls.";
+                    return;
+                }
+                choice["offeredAt"] = GameClock.Instance.GetTimeAsDouble();
+            }
+            if (isTile)
+            {
+                if (tileState!.TargetTag != tag) tileState.SetTargetItem(tag);
             }
             else if (!filter.ContainsTag(tag)) filter.AddTagToFilter(tag);
             if (excluded != null && CanPrepare()) excluded.GetComponent<Clearable>().MarkForClear(false, false);

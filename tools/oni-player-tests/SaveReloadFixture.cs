@@ -223,9 +223,6 @@ namespace OniPlayerTests
             var (low, high) = Bounds(storage);
             var filter = storage.GetComponent<TreeFilterable>();
             var tileState = tile ? storage.gameObject.GetSMI<StorageTile.Instance>() : null;
-            float free = storage.RemainingCapacity();
-            if (tileState != null) free = Math.Min(free, tileState.UserMaxCapacity - tileState.AmountStored);
-            else if (storage.GetComponent<StorageLocker>() is StorageLocker bin) free = Math.Min(free, bin.UserMaxCapacity - storage.MassStored());
             int piles = 0;
             if (filter != null)
                 foreach (var item in Components.Pickupables.Items)
@@ -234,7 +231,7 @@ namespace OniPlayerTests
                         !StorageBinFixture.InWorld(item.gameObject, w, out _) || item.PrimaryElement.Temperature < low || item.PrimaryElement.Temperature >= high) continue;
                     if (filter.AcceptedTags.Any(tag => item.KPrefabID.HasTag(tag))) piles++;
                 }
-            return new JObject { ["world"] = w, ["id"] = storage.GetComponent<KPrefabID>().InstanceID, ["freeKg"] = free,
+            return new JObject { ["world"] = w, ["id"] = storage.GetComponent<KPrefabID>().InstanceID, ["freeKg"] = EffectiveFreeKg(storage),
                 ["sameWorldDuplicants"] = Components.LiveMinionIdentities.Items.Count(d => d != null && StorageBinFixture.InWorld(d.gameObject, w, out _)),
                 ["inRangeLooseUnreservedPiles"] = piles, ["acceptedTags"] = filter?.AcceptedTags.Count ?? 0,
                 ["tileTargetTag"] = tileState?.TargetTag.Name };
@@ -243,6 +240,18 @@ namespace OniPlayerTests
         {
             var component = s.gameObject.GetComponent(limits);
             return component == null ? (-1, -1) : ((int)limits.GetProperty("LowLimit")!.GetValue(component), (int)limits.GetProperty("HighLimit")!.GetValue(component));
+        }
+
+        internal float? EffectiveFreeKg(Storage target)
+        {
+            float userRemaining;
+            if (target == TileStorage && target.gameObject.GetSMI<StorageTile.Instance>() is StorageTile.Instance tile)
+                userRemaining = tile.UserMaxCapacity - tile.AmountStored;
+            else if (target == BinStorage && target.GetComponent<StorageLocker>() is StorageLocker bin)
+                userRemaining = bin.UserMaxCapacity - target.MassStored();
+            else return null;
+            float effective = Math.Min(target.RemainingCapacity(), userRemaining);
+            return float.IsNaN(effective) || float.IsInfinity(effective) ? (float?)null : effective;
         }
 
         internal JObject ObserveFilter(Storage target, Tag tag)
@@ -259,7 +268,7 @@ namespace OniPlayerTests
                 settled &= tile != null && tile.TargetTag == tag && !tile.IsPendingChange &&
                     grounded && craft!.ModuleInterface.GetInteriorWorld()?.id == world;
             }
-            return new JObject { ["lowK"] = low, ["highK"] = high, ["settled"] = settled,
+            return new JObject { ["lowK"] = low, ["highK"] = high, ["settled"] = settled, ["freeKg"] = EffectiveFreeKg(target),
                 ["grounded"] = grounded, ["craftId"] = craft == null ? -1 : craft.GetComponent<KPrefabID>().InstanceID };
         }
     }

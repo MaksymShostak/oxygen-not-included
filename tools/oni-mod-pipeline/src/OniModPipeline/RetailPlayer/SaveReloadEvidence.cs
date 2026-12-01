@@ -288,12 +288,17 @@ internal static class SaveReloadEvidence
             };
             if (!preparationMatches)
                 return new("failed", $"The private refusal split at the restored {name} does not reconcile to its source, mass and temperature.");
+            if (!HasHeadroom(chosen, chosen.GetProperty("availableKg").GetDouble()))
+            {
+                incomplete ??= new("inconclusive", $"The restored {name} has no measured capacity beyond the included material when the pair was offered.");
+                continue;
+            }
 
             bool Matches(JsonElement row, int root) => row.GetProperty("source").GetInt32() == root &&
                 SmokeEvidence.Text(row, "element") == element && row.GetProperty("world").GetInt32() == world &&
                 row.GetProperty("binId").GetInt32() == id && row.GetProperty("cell").GetInt32() == cell &&
                 row.TryGetProperty("filterState", out var state) && state.ValueKind == JsonValueKind.Object &&
-                True(state, "settled") && True(state, "grounded") && state.GetProperty("craftId").GetInt32() == craft &&
+                True(state, "settled") && True(state, "grounded") && HasHeadroom(state, 0) && state.GetProperty("craftId").GetInt32() == craft &&
                 state.GetProperty("lowK").GetInt32() == low && state.GetProperty("highK").GetInt32() == high;
 
             var qualified = decisions.EnumerateArray().Where(d =>
@@ -325,7 +330,7 @@ internal static class SaveReloadEvidence
             receipt.GetProperty("cell").GetInt32() == role.ColdCell && role.ColdCell == role.HotCell &&
             receipt.GetProperty("world").GetInt32() == role.World &&
             double.IsFinite(time) && time >= earliest && time <= offeredAt &&
-            double.IsFinite(before) && double.IsFinite(remaining) && remaining > 0 && split == 5 &&
+            double.IsFinite(before) && before >= 10 && double.IsFinite(remaining) && remaining > 0 && split == 5 &&
             Math.Abs(before - remaining - split) <= 0.01 && remaining == chosen.GetProperty("availableKg").GetDouble() &&
             split == excluded.GetProperty("availableKg").GetDouble() && receipt.GetProperty("reservedBefore").GetDouble() == 0 &&
             receipt.GetProperty("reservedAfter").GetDouble() == 0 && receipt.GetProperty("splitReserved").GetDouble() == 0 &&
@@ -339,6 +344,10 @@ internal static class SaveReloadEvidence
 
     private static bool Positive(JsonElement row, string property) =>
         row.GetProperty(property).GetDouble() is var value && double.IsFinite(value) && value > 0;
+
+    private static bool HasHeadroom(JsonElement row, double requiredKg) =>
+        row.TryGetProperty("freeKg", out var capacity) && capacity.ValueKind == JsonValueKind.Number &&
+        capacity.TryGetDouble(out double freeKg) && double.IsFinite(freeKg) && freeKg > requiredKg;
 
     private static SmokeVerdict CheckSupply(JsonElement row, JsonElement bin, JsonElement tile, int seconds, double reloadedTick, int workerWorldVersion)
     {

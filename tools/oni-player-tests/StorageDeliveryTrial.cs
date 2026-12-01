@@ -403,7 +403,7 @@ namespace OniPlayerTests
                 if (t.persistence?.VerifyReloadedFilter == true)
                 {
                     var state = t.persistence.ObserveFilter(e.Destination, e.Pickup.KPrefabID.PrefabTag);
-                    if ((bool?)state["settled"] != true || (bool?)state["grounded"] != true ||
+                    if ((bool?)state["settled"] != true || (bool?)state["grounded"] != true || !((float?)state["freeKg"] > 0) ||
                         (int?)state["highK"] <= 0 ||
                         ((int)e.Kelvin >= (int)state["lowK"]! && (int)e.Kelvin < (int)state["highK"]!) ||
                         !__runOriginal || !e.Before) return;
@@ -679,7 +679,8 @@ namespace OniPlayerTests
                 (persistence?.VerifyReloadedFilter != true ||
                     (reloadSources.Count == 2 && reloadRefusals.Count == 2 && reloadSources.All(r =>
                         (r.Key == storage ? transfers : fallbackTransfers).Any(t => (int?)t["source"] == r.Value.Included &&
-                            (bool?)t["nativeTakeStore"] == true && (bool?)t["filterState"]?["settled"] == true)))));
+                            (bool?)t["nativeTakeStore"] == true && (bool?)t["filterState"]?["settled"] == true &&
+                            (float?)t["filterState"]?["freeKg"] > 0)))));
 
         internal JObject Report()
         {

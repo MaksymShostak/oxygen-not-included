@@ -42,6 +42,14 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("unapproved-preparation", "failed")]
     [Arguments("wrong-split-mass", "failed")]
     [Arguments("wrong-split-temperature", "failed")]
+    [Arguments("undersized-split", "failed")]
+    [Arguments("missing-prep-capacity", "inconclusive")]
+    [Arguments("no-prep-headroom", "inconclusive")]
+    [Arguments("full-at-tile-refusal", "inconclusive")]
+    [Arguments("nonfinite-at-tile-refusal", "inconclusive")]
+    [Arguments("missing-bin-decision-capacity", "inconclusive")]
+    [Arguments("missing-tile-deposit-capacity", "inconclusive")]
+    [Arguments("later-capacity", "passed")]
     [Arguments("prepared-missing-receipt", "failed")]
     [Arguments("no-tile-refusal", "inconclusive")]
     [Arguments("no-bin-refusal", "inconclusive")]
@@ -56,42 +64,64 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("unattributed-tile-deposit", "inconclusive")]
     public async Task ReloadedFilter_RequiresSourceBoundRefusalAndDeliveryAtBothRestoredDestinations(string trial, string expected)
     {
-        bool prepared = trial is "prepared" or "unapproved-preparation" or "wrong-split-mass" or "wrong-split-temperature" or "prepared-missing-receipt";
+        bool prepared = trial is "prepared" or "unapproved-preparation" or "wrong-split-mass" or "wrong-split-temperature" or "prepared-missing-receipt" or "undersized-split";
         var plan = new SaveReloadPlan("current", 764961, new string('a',64), new string('b',64), new string('c',64), new string('d',64),
             new SavedRole(10, 5, 6, true, 0, 303), [new SavedRole(20, 7, 8, true, 265, 300)], null, 45,
             HistoryProtocol: 2, BoardForSupply: true, VerifyReloadedFilter: true, PrepareRefusalPiles: prepared && trial != "unapproved-preparation");
         var bin = new { id = 10, world = 0, cell = 111, lowK = 245, highK = 315, craftId = -1 };
         var tile = new { id = 20, world = 9, cell = 505, lowK = 283, highK = 323, craftId = 50 };
         var reloaded = JsonSerializer.SerializeToElement(new { bin, tile });
-        var binSource = new { id = 10, world = 0, cell = 112, source = 3, element = "SandStone", kelvin = 275, availableKg = 200, offeredAt = 11, pairKind = "natural",
+        var binSource = new { id = 10, world = 0, cell = 112, source = 3, element = "SandStone", kelvin = 275, availableKg = 200, freeKg = 1100, offeredAt = 11, pairKind = "natural",
             excluded = new { source = 4, world = 0, cell = 113, element = "SandStone", kelvin = 324, availableKg = 10 } };
-        object tileSource = new { id = 20, world = 9, cell = 500, source = 5, element = "Glass", kelvin = 300, availableKg = 995, offeredAt = 23,
+        int remaining = trial == "undersized-split" ? 1 : 995;
+        object tileSource = new { id = 20, world = 9, cell = 500, source = 5, element = "Glass", kelvin = 300, availableKg = remaining,
+            freeKg = trial == "no-prep-headroom" ? remaining : 1100, offeredAt = 23,
             pairKind = prepared ? "prepared" : "natural",
             excluded = new { source = 6, world = 9, cell = prepared ? 500 : 501, element = "Glass", kelvin = 331, availableKg = 5 } };
         if (prepared && trial != "prepared-missing-receipt")
         {
             var rawTileSource = JsonSerializer.SerializeToNode(tileSource)!.AsObject();
             rawTileSource["preparation"] = JsonSerializer.SerializeToNode(new { status = "applied", source = 5, split = 6, cell = 500, world = 9,
-                time = 22, beforeKg = 1000, afterKg = 995, splitKg = trial == "wrong-split-mass" ? 6 : 5,
+                time = 22, beforeKg = remaining + 5, afterKg = remaining, splitKg = trial == "wrong-split-mass" ? 6 : 5,
                 beforeK = 300, afterK = 300, splitBeforeK = 300, splitAfterK = trial == "wrong-split-temperature" ? 332 : 331,
                 reservedBefore = 0, reservedAfter = 0, splitReserved = 0 });
             tileSource = rawTileSource;
         }
-        var boarding = JsonSerializer.SerializeToElement(new { enteredAt = 22, binSource, tileSource });
-        object State(bool isTile) => new { lowK = isTile ? tile.lowK : bin.lowK, highK = isTile ? tile.highK : bin.highK,
-            grounded = true, settled = !isTile || trial != "tile-switch-pending", craftId = isTile && trial == "foreign-craft" ? 51 : 50 };
+        var boardingFields = JsonSerializer.SerializeToNode(new { enteredAt = 22, binSource, tileSource })!;
+        if (trial == "missing-prep-capacity") boardingFields["tileSource"]!.AsObject().Remove("freeKg");
+        var boarding = JsonSerializer.SerializeToElement(boardingFields);
+        object State(bool isTile, bool decision)
+        {
+            var state = JsonSerializer.SerializeToNode(new { lowK = isTile ? tile.lowK : bin.lowK, highK = isTile ? tile.highK : bin.highK,
+                grounded = true, settled = !isTile || trial != "tile-switch-pending", craftId = isTile && trial == "foreign-craft" ? 51 : 50,
+                freeKg = isTile && decision && trial == "full-at-tile-refusal" ? 0 : 35 })!.AsObject();
+            if ((!isTile && decision && trial == "missing-bin-decision-capacity") ||
+                (isTile && !decision && trial == "missing-tile-deposit-capacity")) state.Remove("freeKg");
+            if (isTile && decision && trial == "nonfinite-at-tile-refusal")
+                state["freeKg"] = System.Text.Json.Nodes.JsonNode.Parse("1e400");
+            return state;
+        }
         object Decision(bool isTile) => new { binId = isTile && trial != "other-destination" ? tile.id : bin.id,
             world = isTile ? tile.world : bin.world, cell = isTile ? tile.cell : bin.cell, source = isTile ? 6 : 4,
             kelvin = isTile ? 331 : 324, element = isTile ? "Glass" : "SandStone", time = isTile && trial == "late-refusal" ? 41 : 26,
             originalRan = true, beforeProduct = !isTile || trial != "source-not-native-eligible", afterProduct = isTile && trial == "not-product-refusal",
-            allowed = isTile && trial == "overridden-product-refusal", filterState = State(isTile) };
+            allowed = isTile && trial == "overridden-product-refusal", filterState = State(isTile, true) };
         object Deposit(bool isTile) => new { binId = isTile ? tile.id : bin.id, world = isTile ? tile.world : bin.world,
             cell = isTile ? tile.cell : bin.cell, source = isTile ? 5 : trial == "wrong-bin-pile" ? 99 : 3,
             kelvin = isTile ? 300 : 275, element = isTile ? "Glass" : "SandStone", time = 29, choreStart = 25,
             phase = "bounded", assignmentPhase = "bounded", assignmentWorld = 0, workerWorldAtDeposit = isTile ? 9 : 0,
             worker = isTile && trial == "unattributed-tile-deposit" ? -1 : 7, item = 11, chore = 8, kg = 20, beforeKg = 0, afterKg = 20,
-            nativeTakeStore = true, filterState = State(isTile) };
+            nativeTakeStore = true, filterState = State(isTile, false) };
         object[] decisions = trial switch { "no-bin-refusal" => [Decision(true)], "no-tile-refusal" => [Decision(false)], _ => [Decision(false), Decision(true)] };
+        if (trial == "later-capacity")
+        {
+            var initiallyFull = JsonSerializer.SerializeToNode(Decision(true))!;
+            initiallyFull["filterState"]!["freeKg"] = 0;
+            initiallyFull["afterProduct"] = true;
+            initiallyFull["allowed"] = true;
+            initiallyFull["time"] = 25;
+            decisions = [initiallyFull, .. decisions];
+        }
         var supply = JsonSerializer.SerializeToElement(new { startTime = 10, endTime = 40, filterDecisions = decisions,
             transfers = new[] { Deposit(false), Deposit(true) } });
 
@@ -202,7 +232,7 @@ public sealed class SaveReloadEvidenceTests
             frame = 50, markedBinPresent = false, firstTime = 13, lastTime = 15, fromMenu = true };
         var reloaded = new { bin = Target(b,false,245,315,true), tile = Target(t,true,283,323,true), colony, loadedHash = outputSha, activeWorld = 0,
             generation = test == "same-generation" ? 2 : 3, frame = 80, nativeGame = 103, firstTime = 19, lastTime = 21, fromMenu = true };
-        object State(bool tile) => new { settled = true, grounded = true, craftId = 75, lowK = tile ? 283 : 245, highK = tile ? 323 : 315 };
+        object State(bool tile) => new { settled = true, grounded = true, craftId = 75, lowK = tile ? 283 : 245, highK = tile ? 323 : 315, freeKg = 1000 };
         object Deposit(bool tile) => new { binId = tile ? 20 : 10, world = tile ? 3 : 0, cell = tile ? 505 : 111, element = "Ceramic",
             source = tile ? 5 : 3, filterState = State(tile),
             persistedLowK = tile ? 283 : 245, effectiveHighK = tile ? 323 : 315, phase = "bounded", assignmentPhase = "bounded",
@@ -210,7 +240,7 @@ public sealed class SaveReloadEvidenceTests
             assignmentWorld = 0, workerWorldAtDeposit = tile && test is not ("wrong-deposit-world" or "removed-world-version") ? 3 : 0,
             choreStart = 25, time = 30 };
         object Source(bool tile) => new { id = tile ? 20 : 10, source = tile ? 5 : 3, world = tile ? 3 : 0,
-            cell = 130, availableKg = 200, kelvin = 300, element = "Ceramic", offeredAt = 24, pairKind = "natural",
+            cell = 130, availableKg = 200, freeKg = 1000, kelvin = 300, element = "Ceramic", offeredAt = 24, pairKind = "natural",
             excluded = new { source = tile ? 6 : 4, world = tile ? 3 : 0, cell = 131, availableKg = 5, kelvin = 335, element = "Ceramic" } };
         object Decision(bool tile) => new { source = tile ? 6 : 4, binId = tile ? 20 : 10, world = tile ? 3 : 0,
             cell = tile ? 505 : 111, kelvin = 335, time = 28, element = "Ceramic", filterState = State(tile),
