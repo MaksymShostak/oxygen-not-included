@@ -1,6 +1,6 @@
 # ONI mod development workflow
 
-ONI Mod Pipeline is the repository's supported workflow for developing an Oxygen Not Included mod, producing exact test and build artifacts, preparing an immutable release candidate, recording human acceptance, and proving that the candidate is ready for a deliberate manual ONI Uploader handoff.
+ONI Mod Pipeline is the repository's supported workflow for developing an Oxygen Not Included mod, producing exact test and build artifacts, preparing an immutable release candidate, recording candidate-bound retail evidence and human acceptance, and proving that the candidate is ready for a deliberate manual ONI Uploader handoff.
 The user-facing command is `oni-mod-pipeline`.
 
 For a ZIP of the committed Git tree, run `python clean.py` from the checkout and choose export at the prompt.
@@ -45,7 +45,7 @@ flowchart TD
     review --> releaseValidate[Validate the clean release scope]
     releaseValidate --> prepare[Prepare one immutable candidate]
     prepare --> candidateInstall[Install the exact candidate once to mods/Local]
-    candidateInstall --> acceptance[Perform and record human acceptance once]
+    candidateInstall --> acceptance[Qualify the declared evidence and record acceptance once]
     acceptance --> verify[Verify the candidate deterministically]
     verify --> ready[ready-for-upload]
     ready --> human[Human reviews the authenticated Uploader and decides whether to Publish]
@@ -65,12 +65,12 @@ If a prepared candidate is wrong, failed, or invalidated, preserve it as evidenc
 | `install --mod … --build-result …` | Installing one known development build                                            | One ownership-guarded Dev or Local installation                       | The printed installation destination                                             |
 | `prepare-release`                  | Every contributing release input is reviewed, committed, and clean                | One new immutable candidate directory                                 | The printed candidate directory, content digest, and `awaiting-acceptance` state |
 | `install --candidate …`            | Beginning acceptance of one exact candidate                                       | One ownership-guarded installation plus one candidate receipt         | The printed installation destination and receipt result                          |
-| `record-acceptance`                | A human tester has completed every immutable acceptance check                     | One create-new acceptance result                                      | The printed `acceptance-test-results.json` path                                  |
+| `record-acceptance`                | Retail rows have verified evidence and the tester completed the human rows        | One create-new acceptance result                                      | The printed `acceptance-test-results.json` path                                  |
 | `verify-release`                   | Acceptance evidence exists and immediately before Uploader handoff                | Only the candidate's derived summary, checklist, and readiness report | Candidate state and exact Uploader paths                                         |
 
 Use `--format json` when an automated caller needs structured output from a command that supports it.
 Human-readable output is the default.
-`record-acceptance` is deliberately interactive and has no JSON input mode.
+`record-acceptance` collects human observations interactively and accepts the replayable retail bundle for explicitly opted-in rows.
 
 ## Carry exact paths between commands
 

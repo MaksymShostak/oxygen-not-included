@@ -1,6 +1,6 @@
 # ONI Mod Pipeline profile reference
 
-Use `oni-mod-pipeline.toml` to declare one mod's metadata sources, build contract, closed runtime package, Workshop listing, managed installation name, automated tests, and human acceptance contract.
+Use `oni-mod-pipeline.toml` to declare one mod's metadata sources, build contract, closed runtime package, Workshop listing, managed installation name, automated tests, and acceptance checks and their evidence sources.
 Schema version 1 is strict and data-only.
 
 [Workflow overview](development-and-release-workflow.md) · [Getting started](setting-up-a-checkout.md) · [Developing ONI mods](building-testing-and-installing-mods.md) · [Preparing releases](preparing-releases.md) · [Troubleshooting](troubleshooting.md)
@@ -33,7 +33,7 @@ It must identify exactly one profile.
 | `[workshop-listing]`    |                                                        Exactly one | Declares listing text, preview, mod types, DLC compatibility, and optional byte ceilings.                   |
 | `[local-install]`       |                                                        Exactly one | Declares one portable managed directory name beneath `mods/Dev` or `mods/Local`.                            |
 | `[[test-projects]]`     |                                                       Zero or more | Declares automated test projects and whether each result blocks readiness.                                  |
-| `[[acceptance-checks]]` | Zero or more syntactically; one or more for a releasable candidate | Declares stable human checks copied into immutable candidate evidence.                                      |
+| `[[acceptance-checks]]` | Zero or more syntactically; one or more for a releasable candidate | Declares checks and their evidence sources copied into immutable candidate evidence.                        |
 | `[catalogs]`            |                                                        Zero or one | [Declare and validate translation catalogs](#optional-catalog-inputs).                                      |
 | `[readme]`              |                                                        Zero or one | [Synchronize the managed README description](#optional-readme-description).                                 |
 
@@ -169,16 +169,17 @@ The configured README, root npm manifests, isolated Markdown manifests and archi
 
 ## Root key reference
 
-| Key                 | Type            | Required        | Semantics                                                                                                                                 |
-| ------------------- | --------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema-version`    | 32-bit integer  | Yes             | Must equal `1`. Any other value fails as unsupported.                                                                                     |
-| `mod`               | Table           | Yes             | Contains only `mod-yaml` and `mod-info-yaml`.                                                                                             |
-| `build`             | Table           | No              | When present, every build key except `merge-inputs` is required.                                                                          |
-| `package-files`     | Array of tables | Effectively yes | Validation requires at least one mapping and root destinations for both metadata files.                                                   |
-| `workshop-listing`  | Table           | Yes             | Every listing key except the two byte limits is required.                                                                                 |
-| `local-install`     | Table           | Yes             | Contains exactly one `directory-name`.                                                                                                    |
-| `test-projects`     | Array of tables | No              | Every item requires `id`, `path`, and `required`.                                                                                         |
-| `acceptance-checks` | Array of tables | No              | Every item requires `id`, `title`, and `required`; setup/action/expected are optional strings but should be concrete for useful evidence. |
+| Key                              | Type            | Required            | Semantics                                                                                                                                 |
+| -------------------------------- | --------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema-version`                 | 32-bit integer  | Yes                 | Must equal `1`. Any other value fails as unsupported.                                                                                     |
+| `retail-fixture-manifest-sha256` | String          | Retail-backed plans | Lowercase SHA-256 of the reviewed fixture manifest bytes.                                                                                 |
+| `mod`                            | Table           | Yes                 | Contains only `mod-yaml` and `mod-info-yaml`.                                                                                             |
+| `build`                          | Table           | No                  | When present, every build key except `merge-inputs` is required.                                                                          |
+| `package-files`                  | Array of tables | Effectively yes     | Validation requires at least one mapping and root destinations for both metadata files.                                                   |
+| `workshop-listing`               | Table           | Yes                 | Every listing key except the two byte limits is required.                                                                                 |
+| `local-install`                  | Table           | Yes                 | Contains exactly one `directory-name`.                                                                                                    |
+| `test-projects`                  | Array of tables | No                  | Every item requires `id`, `path`, and `required`.                                                                                         |
+| `acceptance-checks`              | Array of tables | No                  | Every item requires `id`, `title`, and `required`; setup/action/expected are optional strings but should be concrete for useful evidence. |
 
 Root keys and nested keys are ordinal and exact.
 For example, `schemaVersion`, `package_files`, and `changeNotes` are not aliases.
@@ -352,19 +353,22 @@ Choose IDs for the stable behavior contract, not for a temporary bug number or i
 
 Each `[[acceptance-checks]]` item contains:
 
-| Key        | Type                            | Required         | Meaning                                                                |
-| ---------- | ------------------------------- | ---------------- | ---------------------------------------------------------------------- |
-| `id`       | Lowercase kebab-case identifier | Yes              | Stable evidence identity, unique across tests and acceptance checks.   |
-| `title`    | Nonempty string                 | Yes              | Observable result stated clearly for a human tester.                   |
-| `required` | Boolean                         | Yes              | Whether a failed check blocks `ready-for-upload`.                      |
-| `setup`    | String                          | No syntactically | Preconditions and test data needed to make the observation meaningful. |
-| `action`   | String                          | No syntactically | Exact behavior the tester performs.                                    |
-| `expected` | String                          | No syntactically | Observable result that distinguishes pass from fail.                   |
+| Key               | Type                            | Required         | Meaning                                                                |
+| ----------------- | ------------------------------- | ---------------- | ---------------------------------------------------------------------- |
+| `id`              | Lowercase kebab-case identifier | Yes              | Stable evidence identity, unique across tests and acceptance checks.   |
+| `title`           | Nonempty string                 | Yes              | Observable result stated clearly for a human tester.                   |
+| `required`        | Boolean                         | Yes              | Whether a failed check blocks `ready-for-upload`.                      |
+| `setup`           | String                          | No syntactically | Preconditions and test data needed to make the observation meaningful. |
+| `action`          | String                          | No syntactically | Exact behavior the tester performs.                                    |
+| `expected`        | String                          | No syntactically | Observable result that distinguishes pass from fail.                   |
+| `evidence-source` | String                          | No               | `human` (default) or `retail-player`.                                  |
 
 Although setup, action, and expected are syntactically optional in schema v1, use concrete nonempty text for every releasable check.
 Candidate preparation copies these fields in declared order into immutable `acceptance-test-plan.json`; vague or empty instructions produce weak evidence even when the profile parses.
 
-Use stable semantic IDs such as `storage-bin-temperature-filter`, not implementation names such as `patch-method-2` or release-specific names such as `fix-2026-08-26`.
+Use stable semantic IDs such as `storage-bin-temperature-filter`.
+The Delivery Temperature Limit retail policy requires the seven supported gameplay and log IDs together, a required human Uploader row, and a top-level `retail-fixture-manifest-sha256` matching the committed fixture manifest bytes.
+The preparer binds that policy to the immutable candidate plan.
 
 Required checks should cover every human-observable behavior that must block publication, including representative control cases, save/load behavior, relevant log review, and the Uploader text-representation seam when applicable.
 

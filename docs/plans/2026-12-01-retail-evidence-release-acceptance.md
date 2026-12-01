@@ -32,6 +32,7 @@ Existing profiles default to human checks and retain their prior serialization w
 For this mod opt the seven supported row IDs into retail evidence.
 Match the log setup to the per-process review.
 Keep the existing titles, outcome expectations, required flags and Uploader procedure.
+Bind the reviewed fixture manifest SHA-256 in the immutable acceptance plan.
 Reject an unknown source, unsupported row or incomplete opt-in set.
 Preserve historical human-only plans and receipts.
 Check profile parsing, preparation, indexed plan hashes and readback.
@@ -65,6 +66,7 @@ For an opted-in plan, validate the complete retail evidence before collecting th
 Prompt only for human rows.
 Keep attribution of measured and human results distinct.
 Verify the typed proof, exact immutable plan, all seven row identities, current installed content and write-once result during release verification.
+Reopen the original private bundle at recording and final verification, reconstruct its proof and compare it with the embedded receipt.
 A cancelled human prompt or invalid evidence leaves the candidate awaiting acceptance.
 Retain compatibility with the earlier all-human contract.
 Cover successful mixed-source recording using a simulated console, cancellation, swapped or incomplete evidence, and a tampered receipt.

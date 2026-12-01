@@ -7,7 +7,7 @@ Use the same candidate directory for installation, acceptance and the manual ONI
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Starting from source         | [Review inputs](#review-every-release-input), check the release scope and run current tests before preparing the candidate.                                             |
 | Candidate prepared           | [Inspect the candidate](#inspect-the-candidate-before-installation) before installing it.                                                                               |
-| Candidate installed          | [Perform the human checks](#perform-every-human-acceptance-check), verify the Uploader text and record acceptance once.                                                 |
+| Candidate installed          | Collect the evidence declared in the plan, complete the [human checks](#perform-every-human-acceptance-check) and record acceptance once.                               |
 | Acceptance recorded          | [Verify upload readiness](#verify-upload-readiness-deterministically). Only `ready-for-upload` proceeds to the [manual handoff](#complete-the-manual-uploader-handoff). |
 
 [Workflow overview](development-and-release-workflow.md) · [Getting started](setting-up-a-checkout.md) · [Developing ONI mods](building-testing-and-installing-mods.md) · [Profile reference](profile-reference.md) · [Troubleshooting](troubleshooting.md)
@@ -139,7 +139,7 @@ Before installing, open these generated files:
 
 - `release-evidence/release-summary.md` for the version, commit, digest, build, tests, tags, DLC compatibility, and absolute handoff paths;
 - `release-evidence/release-content-manifest.json` for every content path, byte length, SHA-256, role, and canonical digest;
-- `release-evidence/acceptance-test-plan.json` for the immutable human checks; and
+- `release-evidence/acceptance-test-plan.json` for the immutable checks and their evidence sources; and
 - `release-evidence/uploader-checklist.md` for the current lifecycle state and exact final form mappings.
 
 Confirm that the candidate identifies the intended commit and version, contains only the intended runtime and listing files, reports every required automated test as passed, and remains in `awaiting-acceptance` before installation.
@@ -204,6 +204,24 @@ The receipt records the candidate identity, content digest, target, absolute des
 A candidate may receive only one installation receipt.
 If a receipt already exists, installation fails before changing the destination.
 
+## Collect retail gameplay evidence
+
+For the mixed-source Delivery Temperature Limit plan, seven rows use the licensed player.
+Use the four [committed fixtures](../../../tests/fixtures/retail-player/manifest.json) and the [retail qualification procedure](testing-in-the-retail-player.md).
+Collect the ordinary bin, the combined editing and keyboard case, the two matched construction starts, and both the current and legacy save/reload runs.
+Each save run must witness an in-range delivery and a product-attributed out-of-range refusal at the restored bin and rocket-interior tile.
+Review each contributing process's ordered, shutdown-bound log.
+
+Create the external qualification bundle from the exact selected results and corresponding private logs.
+
+```powershell
+oni-mod-pipeline test-in-game qualify-release --candidate $candidate --candidate-digest $digest --fixture-manifest tests/fixtures/retail-player/manifest.json --result @results --log @logs --private-output $privateBundle
+```
+
+Keep the successful bundle available for acceptance recording and final verification.
+A stale candidate run, changed file, failed control or incomplete process prevents qualification.
+The generated manifest pins the actual result and log bytes used for each role.
+
 ## Perform every human acceptance check
 
 Use the immutable plan at:
@@ -212,24 +230,10 @@ Use the immutable plan at:
 <candidate>/release-evidence/acceptance-test-plan.json
 ```
 
-For every check:
-
-1. follow the recorded setup;
-2. perform the recorded action;
-3. compare the observed behavior with the recorded expected result;
-4. exercise an unchanged control where the check calls for one; and
-5. retain a concise factual note useful to future reviewers.
-
-Complete save/load scenarios when declared.
-For Delivery Temperature Limit, use a copy of a legacy colony and a new disposable colony with distinguishable bin and rocket Storage Tile ranges.
-Record each building's values before and after switching colonies and reloading.
-Observe both an in-range delivery completing and an out-of-range delivery being refused after the reload.
-If enforcement stops, record the `DTL-GAMEPLAY-DISABLED` diagnostic, whether the warning appeared once and whether the saved settings survived a restart.
-An isolated failure of the options UI has a separate diagnostic and warning.
-After gameplay checks, inspect the current `Player.log` for expected initialization plus relevant Harmony, Unity lifecycle, and unhandled-exception messages.
-
-Automated tests do not substitute for human acceptance.
-A human may explicitly attest a result based on their own completed observation, but the record must identify that evidence source truthfully rather than implying that the pipeline or another operator performed the check.
+For each check whose evidence source is human, perform the recorded action, compare with the stated expectation and retain a factual note.
+The mixed-source Delivery Temperature Limit plan requires the authenticated Windows Uploader rehearsal below.
+Earlier candidates retain the all-human plan prepared with them.
+For those candidates, follow each original setup and control, including the gameplay, save/load and log observations.
 
 ## Verify the Windows Uploader text representation
 
@@ -254,10 +258,13 @@ Use the same direct-copy rule for generated change notes during the final handof
 In an interactive terminal, run:
 
 ```text
-oni-mod-pipeline record-acceptance --candidate <exact-candidate-directory> --tester <display-name>
+oni-mod-pipeline record-acceptance --candidate <exact-candidate-directory> --tester <display-name> --retail-evidence <private-bundle>
 ```
 
-For each immutable check, enter `passed` or `failed` plus an optional factual note.
+Omit `--retail-evidence` for a historical human-only candidate.
+For a mixed plan the recorder replays the bundle and imports the verified retail rows, then prompts for the human observations.
+Enter the observed outcome and the Notepad and Uploader versions for the paste-and-cancel check.
+Cancellation or a rejected bundle leaves the write-once result available for a later valid recording.
 The recorder verifies before and after prompting that:
 
 - candidate content still matches the manifest and canonical digest;
@@ -291,7 +298,7 @@ Never edit or delete acceptance evidence to make an old candidate pass.
 Run:
 
 ```text
-oni-mod-pipeline verify-release --candidate <exact-candidate-directory>
+oni-mod-pipeline verify-release --candidate <exact-candidate-directory> --retail-evidence <private-bundle>
 ```
 
 Verification rechecks the candidate layout, content manifest and digest, build provenance, source-cleanliness evidence, required TRX results, generated listing bytes, preview, installation receipt, ownership marker, live installed inventory and hashes, acceptance-plan hash, and recorded results.

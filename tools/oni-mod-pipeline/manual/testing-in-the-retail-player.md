@@ -179,7 +179,7 @@ It waits for the ordinary filter to accept Ceramic and the pending switch to fin
 The same tile must receive the cold source, refuse the otherwise eligible hot source and then receive that hot source with the upper limit cleared.
 The result records the tile's identity, cell, world and effective material in both phases.
 Use `--scenario storage-tile-temperature-filter` and the trial's profile scope for readback.
-The release profile separately calls for a human check aboard a rocket.
+For retail-backed release acceptance, the rocket check uses the post-reload filter trial in a verified capsule interior.
 
 ### Compare construction with the option on and off
 
@@ -328,4 +328,24 @@ Shared-profile recovery leaves shutdown under the operator's control.
 ONI keeps the QA working copy as the active save while its world can still save or autosave.
 Use the Load menu to return to a regular colony after a shared smoke.
 Review the external result before sharing it.
-The candidate's formal installation receipt and human acceptance record belong to the release pipeline.
+The release pipeline owns the candidate installation receipt and write-once acceptance result.
+A plan that declares `retail-player` checks imports the verified external qualification bundle at recording time.
+
+### Prove post-reload refusal and supply
+
+Add `--verify-reloaded-filter` to `save-reload --prepare-rocket-supply --tile-id <id>`.
+The private colony must offer each restored target an ordinary eligible source and an out-of-range source of the same selected material.
+The host needs the actual native eligibility outcome before and after the product decision, and a real in-range deposit at each target.
+If explicitly authorized, `--prepare-refusal-piles` can prepare a small excluded split in the private working colony and records its starting, remaining and final mass and temperature.
+Use both `proto-current` and `proto-legacy` with `blueprints-intervening` as the different colony.
+Earlier positive-only save records remain readable under their original contract.
+
+### Run the release qualification suite
+
+Use the [Windows suite driver](../../../tools/oni-player-tests/Invoke-ReleaseQualification.ps1) with the signed candidate and verified companion.
+Supply the licensed game directory, game and companion hashes, a fresh external results directory, and the authorized profile.
+The driver runs the two distinct save fixtures, inventories the Blueprints colony, exercises its normal bin and combined UI case, and compares construction across two separate process starts.
+The enabled construction arm requires an explicit temporary options-file opt-in.
+The driver collects the contributing records and their own process logs into a private bundle.
+Keep the bundle with the operator's release evidence.
+Use the [release procedure](preparing-releases.md#collect-retail-gameplay-evidence) to attach it and record the Uploader observation.
