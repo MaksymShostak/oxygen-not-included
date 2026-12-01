@@ -346,6 +346,27 @@ Use the [Windows suite driver](../../../tools/oni-player-tests/Invoke-ReleaseQua
 Supply the licensed game directory, game and companion hashes, a fresh external results directory, and the authorized profile.
 The driver runs the two distinct save fixtures, inventories the Blueprints colony, exercises its normal bin and combined UI case, and compares construction across two separate process starts.
 The enabled construction arm requires an explicit temporary options-file opt-in.
+
+From the repository root, use the candidate digest from preparation, the verified runtime assembly hash and the separately built QA companion hash.
+For an approved shared-profile run, set the paths and hashes for that candidate and invoke the driver once.
+
+```powershell
+$suite = @{
+    PipelinePath = $pipelineExe
+    Candidate = $candidate
+    CandidateDigest = $digest
+    GameDirectory = $gameDirectory
+    RuntimeAssemblySha256 = $assemblyCSharpSha256
+    CompanionDirectory = $companionDirectory
+    CompanionSha256 = $companionSha256
+    ResultsDirectory = $resultsDirectory
+    PrivateOutput = $privateBundle
+    SharedProfile = $true
+    AllowTemporaryConstructionOptions = $true
+}
+& ./tools/oni-player-tests/Invoke-ReleaseQualification.ps1 @suite
+```
+
 The driver collects the contributing records and their own process logs into a private bundle.
 Keep the bundle with the operator's release evidence.
 Use the [release procedure](preparing-releases.md#collect-retail-gameplay-evidence) to attach it and record the Uploader observation.

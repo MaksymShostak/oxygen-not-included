@@ -222,6 +222,14 @@ Keep the successful bundle available for acceptance recording and final verifica
 A stale candidate run, changed file, failed control or incomplete process prevents qualification.
 The generated manifest pins the actual result and log bytes used for each role.
 
+Before opening the Uploader, replay the completed bundle against the installed candidate.
+
+```powershell
+oni-mod-pipeline verify-release --candidate $candidate --retail-evidence $privateBundle --format json
+```
+
+With all seven retail checks verified, the candidate remains `awaiting-acceptance` (exit 6) until the account holder records the Uploader observation.
+
 ## Perform every human acceptance check
 
 Use the immutable plan at:
