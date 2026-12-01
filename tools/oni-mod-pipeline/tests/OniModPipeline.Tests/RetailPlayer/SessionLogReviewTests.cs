@@ -54,6 +54,7 @@ public sealed class SessionLogReviewTests
     [Arguments("missing-quit", "inconclusive")]
     [Arguments("stale", "inconclusive")]
     [Arguments("runtime-disabled", "failed")]
+    [Arguments("input-screen-disabled-during-quit", "failed")]
     [Arguments("third-party-exception", "inconclusive")]
     [Arguments("different-bytes", "failed")]
     [Arguments("historical", "inconclusive")]
@@ -70,6 +71,8 @@ public sealed class SessionLogReviewTests
         if (example == "missing-quit") selected.RemoveAt(6);
         if (example == "stale") selected[3] = "[ONI Player Tests] loading " + new string('a', 32);
         if (example == "runtime-disabled") selected.Insert(5, "Delivery Temperature Limit [DTL-UI-DISABLED]");
+        if (example == "input-screen-disabled-during-quit")
+            selected.Add("[ERROR] Delivery Temperature Limit [DTL-UI-DISABLED]: OnDisable: System.NullReferenceException");
         if (example == "third-party-exception") selected.Insert(5, "InvalidOperationException: sensitive diagnostic text");
         if (example == "foreign-quit") selected.Add("[ONI Player Tests] quitting verified fixture " + new string('b', 32));
         if (example == "companion-exception") selected.Insert(3, "[ONI Player Tests] fixture load controls unavailable: InvalidOperationException");
