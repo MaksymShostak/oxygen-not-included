@@ -99,6 +99,11 @@ public sealed class RetailAcceptanceEvidenceTests
 
     [Test]
     [Arguments("complete")]
+    [Arguments("v2-direct-construction")]
+    [Arguments("v3-mixed-construction")]
+    [Arguments("v3-subset-inconclusive")]
+    [Arguments("v4-subset-construction")]
+    [Arguments("v2-with-mixed-construction")]
     [Arguments("different-run")]
     [Arguments("wrong-provenance")]
     [Arguments("stale-fixture")]
@@ -117,9 +122,10 @@ public sealed class RetailAcceptanceEvidenceTests
         await using var release = await CandidateFixture.CreateMixedAsync();
         using var root = new TemporaryDirectory();
         var (candidate, output, outcome) = await InvokeSyntheticBuilderAsync(release, root.Path, trial);
-        if (trial != "complete")
+        if (trial is not ("complete" or "v2-direct-construction" or "v3-mixed-construction" or "v4-subset-construction"))
         {
             await Assert.That(outcome.ExitCode).IsNotEqualTo(0);
+            if (trial == "v3-subset-inconclusive") await Assert.That(outcome.StandardError).Contains("recorded a passing verdict");
             await Assert.That(Directory.Exists(output)).IsFalse();
             return;
         }
@@ -204,9 +210,26 @@ public sealed class RetailAcceptanceEvidenceTests
         {
             scenario = ConstructionDelivery.Scenario; progress = "observing construction "; completion = "observed construction ";
             var sample = ConstructionDeliveryTests.CreateConstructionCase(role == "construction-enabled", "native");
-            verdict = ConstructionDelivery.Evaluate(sample.Plan, sample.Settings, sample.Observations, 0, 2);
-            fields["constructionPlan"] = sample.Plan; fields["constructionStartup"] = sample.Settings; fields["construction"] = sample.Observations;
-            fields["constructionEvaluationVersion"] = ConstructionDelivery.CurrentEvaluationVersion;
+            var observed = sample.Observations;
+            bool subsetMass = trial is "v3-subset-inconclusive" or "v4-subset-construction";
+            if (trial is "v3-mixed-construction" or "v2-with-mixed-construction" || subsetMass)
+            {
+                var row = JsonNode.Parse(observed.GetRawText())!.AsObject();
+                var transfer = row["transfers"]![0]!.AsObject();
+                transfer["source"] = -1;
+                transfer["possibleSources"] = sample.Plan.Enabled ? new JsonArray(sample.Plan.ColdId, sample.Plan.MiddleId) :
+                    subsetMass ? new JsonArray(sample.Plan.MiddleId, sample.Plan.HotId) : new JsonArray(sample.Plan.ColdId, sample.Plan.MiddleId, sample.Plan.HotId);
+                int delivered = sample.Plan.Enabled ? 180 : subsetMass ? 200 : 400;
+                transfer["kg"] = delivered;
+                transfer["afterKg"] = delivered;
+                observed = JsonSerializer.SerializeToElement(row);
+            }
+            int evaluation = trial is "v3-mixed-construction" or "v3-subset-inconclusive"
+                ? ConstructionDelivery.MixedSourceEvaluationVersion : ConstructionDelivery.CurrentEvaluationVersion;
+            verdict = ConstructionDelivery.Evaluate(sample.Plan, sample.Settings, observed, 0, 2, evaluation);
+            fields["constructionPlan"] = sample.Plan; fields["constructionStartup"] = sample.Settings; fields["construction"] = observed;
+            fields["constructionEvaluationVersion"] = trial is "v2-direct-construction" or "v2-with-mixed-construction"
+                ? ConstructionDelivery.DirectSourceEvaluationVersion : evaluation;
             fields["deliveryStatus"] = verdict.Status; fields["deliveryReason"] = verdict.Reason;
         }
         else if (role == "side-screen")

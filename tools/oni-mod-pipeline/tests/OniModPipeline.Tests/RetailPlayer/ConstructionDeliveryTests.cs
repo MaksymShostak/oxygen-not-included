@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
@@ -47,7 +48,7 @@ public sealed class ConstructionDeliveryTests
         bool hot = (enabled && trial == "hot-deposit") || (!enabled && trial != "cold-only");
         string phase = enabled ? "bounded" : "relaxed";
         var move = new { phase, assignmentPhase = phase, binId = 50, cell = 40, world = 0, source = hot ? 13 : 11, item = 88,
-            nativeTakeStore = true, worker = trial == "unrelated-worker" ? -1 : 25, chore = 45, kg = 100, beforeKg = 0, afterKg = 100,
+            nativeTakeStore = true, element = "Ceramic", worker = trial == "unrelated-worker" ? -1 : 25, chore = 45, kg = 100, beforeKg = 0, afterKg = 100,
             kelvin = hot ? 336 : 253, choreStart = 100, time = 110, constructionSite = trial == "other-blueprint" ? site with { siteId = 51 } : site };
         var decision = new { time = 102, source = 13, kelvin = 336, binId = 50, world = 0, cell = 40, originalRan = true,
             beforeProduct = true, afterProduct = false, allowed = false, constructionSite = site };
@@ -58,6 +59,140 @@ public sealed class ConstructionDeliveryTests
             setup = new { nativeTryPlace = true, selectedBlueprint = "InsulationTile", initialSiteKg = 0, settings, site, workers = new[] { 25 }, piles, fetchListCompleteTime = 109 },
             decisions = trial == "no-refusal" || !enabled ? [] : new[] { decision }, transfers = moves });
         return (p, JsonSerializer.SerializeToElement(settings), row);
+    }
+
+    [Test]
+    [Arguments(false, "single", "passed")]
+    [Arguments(false, "cumulative", "passed")]
+    [Arguments(false, "exact-bound", "inconclusive")]
+    [Arguments(false, "within-tolerance", "inconclusive")]
+    [Arguments(false, "cold-mixed-mass", "inconclusive")]
+    [Arguments(false, "tiny-hot-cold-origin", "inconclusive")]
+    [Arguments(false, "cool-deposit", "inconclusive")]
+    [Arguments(false, "without-hot-root", "inconclusive")]
+    [Arguments(false, "unattributed", "inconclusive")]
+    [Arguments(false, "foreign-root", "inconclusive")]
+    [Arguments(false, "duplicate-root", "inconclusive")]
+    [Arguments(false, "single-root-list", "inconclusive")]
+    [Arguments(false, "conflicting-source", "inconclusive")]
+    [Arguments(false, "wrong-item-element", "inconclusive")]
+    [Arguments(false, "missing-native-store", "inconclusive")]
+    [Arguments(false, "overlap", "inconclusive")]
+    [Arguments(false, "gap", "inconclusive")]
+    [Arguments(false, "repeated-item", "inconclusive")]
+    [Arguments(false, "reversed-time", "inconclusive")]
+    [Arguments(false, "wrong-site", "inconclusive")]
+    [Arguments(true, "single", "passed")]
+    [Arguments(true, "exact-bound", "passed")]
+    [Arguments(true, "over-bound", "inconclusive")]
+    [Arguments(true, "hot-possible", "inconclusive")]
+    [Arguments(true, "no-refusal", "inconclusive")]
+    [Arguments(true, "hot-temperature", "failed")]
+    public async Task MixedDeposits_RequireBoundedKnownRootsAndDistinctPhysicalTransfers(bool enabled, string trial, string expected)
+    {
+        var (plan, settings, original) = CreateConstructionCase(enabled, trial == "no-refusal" ? "no-refusal" : "native");
+        var row = JsonNode.Parse(original.GetRawText())!.AsObject();
+        var template = row["transfers"]![0]!.AsObject();
+        int[] roots = enabled && trial != "hot-possible" || trial == "without-hot-root"
+            ? [plan.ColdId, plan.MiddleId] : [plan.ColdId, plan.MiddleId, plan.HotId];
+        double mass = trial switch { "exact-bound" => 200, "within-tolerance" => 200.01, "over-bound" => 200.01,
+            "cumulative" or "overlap" or "gap" or "repeated-item" or "reversed-time" => 120,
+            "tiny-hot-cold-origin" or "cold-mixed-mass" => 1, _ => enabled ? 135 : 400 };
+        int k = enabled && trial != "hot-temperature" || trial == "cool-deposit" ? 280 : 327;
+        JsonObject Deposit(double before, double kg, int item, int time, int temperature)
+        {
+            var move = template.DeepClone().AsObject();
+            move["beforeKg"] = before; move["afterKg"] = before + kg; move["kg"] = kg;
+            move["time"] = time; move["kelvin"] = temperature; move["item"] = item; move["source"] = -1;
+            move["possibleSources"] = JsonSerializer.SerializeToNode(roots);
+            return move;
+        }
+        var first = Deposit(0, mass, 88, 110, k);
+        var moves = new JsonArray(first);
+        switch (trial)
+        {
+            case "cumulative": case "overlap": case "gap": case "repeated-item": case "reversed-time":
+                moves.Add(Deposit(trial == "overlap" ? 0 : trial == "gap" ? mass + 5 : mass, 110,
+                    trial == "repeated-item" ? 88 : 89, trial == "reversed-time" ? 109 : 111, k));
+                break;
+            case "tiny-hot-cold-origin": case "cold-mixed-mass":
+                if (trial == "tiny-hot-cold-origin") { first["source"] = plan.ColdId; first.Remove("possibleSources"); }
+                moves.Add(Deposit(mass, 250, 89, 111, 280));
+                break;
+            case "foreign-root": first["possibleSources"] = new JsonArray(plan.HotId, 999); break;
+            case "duplicate-root": first["possibleSources"] = new JsonArray(plan.HotId, plan.HotId); break;
+            case "single-root-list": first["possibleSources"] = new JsonArray(plan.HotId); break;
+            case "conflicting-source": first["source"] = plan.HotId; break;
+            case "unattributed": first.Remove("possibleSources"); break;
+            case "wrong-item-element": first["element"] = "Dirt"; break;
+            case "wrong-site": first["constructionSite"]!["cell"] = 999; break;
+            case "missing-native-store": first["nativeTakeStore"] = false; break;
+        }
+        row["transfers"] = moves;
+        var observations = JsonSerializer.SerializeToElement(row);
+        await Assert.That(ConstructionDelivery.Evaluate(plan, settings, observations, 0, 97).Status).IsEqualTo(expected);
+        if (trial == "single")
+            await Assert.That(ConstructionDelivery.Evaluate(plan, settings, observations, 0, 97,
+                ConstructionDelivery.DirectSourceEvaluationVersion).Status).IsEqualTo("inconclusive");
+    }
+
+    [Test]
+    [Arguments("cold-hot", 100.01, "inconclusive")]
+    [Arguments("cold-hot", 100.02, "passed")]
+    [Arguments("middle-hot", 100.01, "inconclusive")]
+    [Arguments("middle-hot", 100.02, "passed")]
+    [Arguments("same-subset", 60, "passed")]
+    [Arguments("other-subset", 60, "inconclusive")]
+    [Arguments("broader-roots", 60, "inconclusive")]
+    [Arguments("cool-second", 60, "inconclusive")]
+    [Arguments("unknown-then-middle-hot", 200, "passed")]
+    [Arguments("union", 90, "passed")]
+    public async Task DisabledConstruction_BoundsEachCompleteHotTemperatureRootSet(string trial, double firstMass, string expected)
+    {
+        var (plan, settings, original) = CreateConstructionCase(false, "native");
+        var row = JsonNode.Parse(original.GetRawText())!.AsObject();
+        var template = row["transfers"]![0]!.AsObject();
+        double siteMass = 0;
+        var moves = new JsonArray();
+        void Add(double kg, int temperature, params int[] roots)
+        {
+            var move = template.DeepClone().AsObject();
+            move["beforeKg"] = siteMass;
+            siteMass += kg;
+            move["afterKg"] = siteMass;
+            move["kg"] = kg;
+            move["item"] = 88 + moves.Count;
+            move["time"] = 110 + moves.Count;
+            move["source"] = -1;
+            move["kelvin"] = temperature;
+            if (roots.Length != 0) move["possibleSources"] = JsonSerializer.SerializeToNode(roots);
+            moves.Add(move);
+        }
+        if (trial == "unknown-then-middle-hot")
+        {
+            Add(firstMass, 337);
+            Add(200, 319, plan.MiddleId, plan.HotId);
+        }
+        else
+        {
+            Add(firstMass, 329, trial == "middle-hot" ? plan.MiddleId : plan.ColdId, plan.HotId);
+            switch (trial)
+            {
+                case "same-subset": Add(50, 329, plan.ColdId, plan.HotId); break;
+                case "other-subset": Add(50, 329, plan.MiddleId, plan.HotId); break;
+                case "broader-roots": Add(50, 329, plan.ColdId, plan.MiddleId, plan.HotId); break;
+                case "cool-second": Add(50, 280, plan.ColdId, plan.HotId); break;
+                case "union":
+                    Add(90, 329, plan.MiddleId, plan.HotId);
+                    Add(30, 329, plan.ColdId, plan.MiddleId, plan.HotId);
+                    break;
+            }
+        }
+        row["transfers"] = moves;
+        var observed = JsonSerializer.SerializeToElement(row);
+        await Assert.That(ConstructionDelivery.Evaluate(plan, settings, observed, 0, 97).Status).IsEqualTo(expected);
+        await Assert.That(ConstructionDelivery.Evaluate(plan, settings, observed, 0, 97, ConstructionDelivery.MixedSourceEvaluationVersion).Status)
+            .IsEqualTo(trial == "union" ? "passed" : "inconclusive");
     }
 
     [Test]

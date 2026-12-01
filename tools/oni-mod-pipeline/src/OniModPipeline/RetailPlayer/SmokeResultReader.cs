@@ -104,13 +104,14 @@ internal static class SmokeResultReader
                     throw new InvalidDataException("The recorded scenario verdict differs from its observations.");
                 return closure.EvaluateRecorded(measured, terminalVersion);
             }
-            int EvaluationVersion(string field, int required)
+            int EvaluationVersion(string field, int required, int? oldestRetainedVersion = null)
             {
                 if (!record.TryGetProperty(field, out var value) &&
                     (terminalVersion == 1 || closure.OriginalV2Result != null && field == "supportEvaluationVersion")) return 1;
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int observed))
                     throw new InvalidDataException($"Missing or invalid {scenario} evidence version.");
-                RequireCurrentScenarioVersion(observed, required);
+                if (oldestRetainedVersion is not int oldest || observed < oldest || observed > required)
+                    RequireCurrentScenarioVersion(observed, required);
                 return observed;
             }
             void RequireCurrentScenarioVersion(int observed, int required)
@@ -179,9 +180,14 @@ internal static class SmokeResultReader
             {
                 if (!completeConstruction || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("The construction result lacks its independent fixture or observations.");
-                int version = EvaluationVersion("constructionEvaluationVersion", ConstructionDelivery.CurrentEvaluationVersion);
+                int version = EvaluationVersion("constructionEvaluationVersion", ConstructionDelivery.CurrentEvaluationVersion,
+                    ConstructionDelivery.DirectSourceEvaluationVersion);
+                var observations = record.GetProperty("construction");
+                if (version < ConstructionDelivery.MixedSourceEvaluationVersion && observations.TryGetProperty("transfers", out var transfers) &&
+                    transfers.EnumerateArray().Any(transfer => transfer.TryGetProperty("possibleSources", out _)))
+                    throw new InvalidDataException("Mixed construction lineage requires its current evidence version.");
                 var plan = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
-                var arm = ConstructionDelivery.Evaluate(plan, record.GetProperty("constructionStartup"), record.GetProperty("construction"),
+                var arm = ConstructionDelivery.Evaluate(plan, record.GetProperty("constructionStartup"), observations,
                     record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble(), version);
                 var terminal = Replay(arm);
                 if (arm.Status != SmokeEvidence.Text(record, "deliveryStatus") || arm.Reason != SmokeEvidence.Text(record, "deliveryReason") ||

@@ -180,6 +180,8 @@ public sealed class RetailPlayerResultTests
     [Arguments(StorageTileDelivery.Scenario, true, 3, 4)]
     [Arguments(ConstructionDelivery.Scenario, true, 1, 2)]
     [Arguments(ConstructionDelivery.Scenario, true, 2, 4)]
+    [Arguments(ConstructionDelivery.Scenario, true, 3, 4)]
+    [Arguments(ConstructionDelivery.Scenario, true, 4, 4)]
     public async Task InspectResult_KeepsHistoricalScenarioEvidenceOutOfCurrentClaims(string scenario, bool current, int? version, int exitCode)
     {
         using var temp = new TemporaryDirectory();

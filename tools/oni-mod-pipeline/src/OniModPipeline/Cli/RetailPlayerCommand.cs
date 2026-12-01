@@ -194,7 +194,7 @@ internal static class RetailPlayerCommand
                         outcome = RetailTerminalEvidence.Read(record).Evaluate(uiControls.Combined);
                         version = SideScreenEvidence.CurrentEvaluationVersion;
                     }
-                    else if (result.GetValue(scenario) == ConstructionDelivery.Scenario) { controls = null; outcome = ConstructionDelivery.Reassess(record); version = ConstructionDelivery.CurrentEvaluationVersion; }
+                    else if (result.GetValue(scenario) == ConstructionDelivery.Scenario) { controls = null; outcome = ConstructionDelivery.Reassess(record); version = ConstructionDelivery.ReassessmentVersion(record); }
                     else if (result.GetValue(scenario) == SaveReloadEvidence.Scenario)
                     {
                         saveControls = SaveReloadEvidence.Reassess(record); controls = saveControls;
@@ -407,7 +407,7 @@ internal static class RetailPlayerCommand
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1,
                     comparisonId = enabled.GetProperty("constructionPlan").GetProperty("comparisonId"), candidateDigest = result.GetValue(candidate),
                     fixtureSha256 = result.GetValue(fixture), enabledAttempt = enabled.GetProperty("attemptId"), disabledAttempt = disabled.GetProperty("attemptId"),
-                    evaluationVersion = ConstructionDelivery.CurrentEvaluationVersion, enabledRecorded = enabled.GetProperty("status"),
+                    evaluationVersion = Math.Max(ConstructionDelivery.ReassessmentVersion(enabled), ConstructionDelivery.ReassessmentVersion(disabled)), enabledRecorded = enabled.GetProperty("status"),
                     disabledRecorded = disabled.GetProperty("status"), enabledReassessed = onResult.Status, disabledReassessed = offResult.Status,
                     status = verdict.Status, reason = verdict.Reason }));
                 return verdict.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;

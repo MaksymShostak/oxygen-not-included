@@ -106,6 +106,8 @@ internal sealed class RetailAcceptanceEvidence
                 RequirePassed(StorageBinDelivery.Evaluate(bin, record.GetProperty("bounded"), record.GetProperty("relaxed"), world, last), "ordinary bin");
                 return "bin";
             case ConstructionDelivery.Scenario:
+                if (Text(record, "status") != "passed")
+                    throw new InvalidDataException("A release construction arm must have recorded a passing verdict under its own evaluation version.");
                 var arm = Plan<ConstructionPlan>(record, "constructionPlan");
                 string role = arm.Enabled ? "construction-enabled" : "construction-disabled";
                 if (!construction.TryAdd(role, record)) throw new InvalidDataException("Duplicate construction arm.");

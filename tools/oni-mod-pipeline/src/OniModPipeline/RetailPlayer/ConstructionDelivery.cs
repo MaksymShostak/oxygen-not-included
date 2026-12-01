@@ -41,7 +41,10 @@ internal sealed record ConstructionSelection(string ComparisonId, bool Enabled, 
 internal static class ConstructionDelivery
 {
     internal const string Scenario = "construction-temperature-filter";
-    internal const int CurrentEvaluationVersion = 2;
+    internal const int DirectSourceEvaluationVersion = 2;
+    internal const int MixedSourceEvaluationVersion = 3;
+    internal const int SubsetMassEvaluationVersion = 4;
+    internal const int CurrentEvaluationVersion = SubsetMassEvaluationVersion;
     internal static bool Allowed(double k) => double.IsFinite(k) && Math.Truncate(k) >= ConstructionPlan.Minimum && Math.Truncate(k) < ConstructionPlan.Maximum;
 
     internal static bool SettingsMatch(ConstructionPlan p, JsonElement settings)
@@ -61,7 +64,7 @@ internal static class ConstructionDelivery
     internal static SmokeVerdict Evaluate(ConstructionPlan p, JsonElement startup, JsonElement row, int world, double lastTick, int version = CurrentEvaluationVersion)
     {
         p.Validate();
-        if (version is not (1 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown construction evaluation version.");
+        if (version is < 1 or > CurrentEvaluationVersion) throw new InvalidDataException("Unknown construction evaluation version.");
         if (row.TryGetProperty("cleanupFailed", out var cleanup) && cleanup.ValueKind == JsonValueKind.True)
             return new("failed", "The construction observers did not detach.");
         if (!SettingsMatch(p, startup)) return new("inconclusive", "The process did not load the expected construction settings, or a restart is pending.");
@@ -90,14 +93,50 @@ internal static class ConstructionDelivery
             !d.GetProperty("allowed").GetBoolean() && SameSite(d.GetProperty("constructionSite")));
         bool lost = row.GetProperty("lost").GetBoolean();
         double cold = 0, middle = 0, hot = 0, total = 0;
+        double mixedCold = 0, mixedHotTemperatureKg = 0, previousMass = 0, previousTime = start;
+        double hotWithOnlyColdKg = 0, hotWithOnlyMiddleKg = 0;
+        var depositedItems = new HashSet<int>();
         foreach (var t in row.GetProperty("transfers").EnumerateArray())
         {
             if (!StorageBinDelivery.IsPhysicalDeposit(target, t, phase, start, end, start) || SmokeEvidence.Text(t, "assignmentPhase") != phase ||
                 !workers.Contains(t.GetProperty("worker").GetInt32()) || !SameSite(t.GetProperty("constructionSite"))) { lost = true; continue; }
+            if (version >= MixedSourceEvaluationVersion && SmokeEvidence.Text(t, "element") != "Ceramic") { lost = true; continue; }
             int source = t.GetProperty("source").GetInt32();
             double k = t.GetProperty("kelvin").GetDouble(), kg = t.GetProperty("kg").GetDouble();
             total += kg;
             if (p.Enabled && !Allowed(k)) return new("failed", "A Duplicant delivered out-of-range ceramic to the temperature-limited construction site.");
+            if (version >= MixedSourceEvaluationVersion)
+            {
+                double before = t.GetProperty("beforeKg").GetDouble(), after = t.GetProperty("afterKg").GetDouble();
+                double time = t.GetProperty("time").GetDouble();
+                // Only disjoint physical additions to this initially empty 400 kg site can support a mass bound.
+                if (before != previousMass || time < previousTime || after > 400.04 ||
+                    !depositedItems.Add(t.GetProperty("item").GetInt32())) lost = true;
+                previousMass = after;
+                previousTime = time;
+                if (t.TryGetProperty("possibleSources", out var roots))
+                {
+                    var known = KnownMixedRoots(p, roots);
+                    if (source != -1 || known == null || p.Enabled && known.Contains(p.HotId))
+                        lost = true;
+                    else if (!known.Contains(p.HotId))
+                    {
+                        if (!Allowed(k)) lost = true;
+                        else mixedCold += kg;
+                    }
+                    else if (k >= ConstructionPlan.Maximum)
+                    {
+                        double observedKg = Math.Min(kg, after - before);
+                        mixedHotTemperatureKg += observedKg;
+                        if (version >= SubsetMassEvaluationVersion && known.Count == 2)
+                        {
+                            if (known.Contains(p.ColdId)) hotWithOnlyColdKg += observedKg;
+                            else hotWithOnlyMiddleKg += observedKg;
+                        }
+                    }
+                    continue;
+                }
+            }
             if (source == p.ColdId && Allowed(k)) cold += kg;
             else if (source == p.MiddleId && Allowed(k)) middle += kg;
             else if (source == p.HotId && k >= ConstructionPlan.Maximum) hot += kg;
@@ -105,12 +144,18 @@ internal static class ConstructionDelivery
             // It earns neither positive control. A forbidden temperature fails regardless of its source.
             else if (source != -1 || version == 1) lost = true;
         }
-        if (lost || cold > 100.01 || middle > 100.01 || hot > 1000.01 || total > 400.04 || (version >= 2 && p.Enabled && total > 200.02))
+        if (lost || cold > 100.01 || middle > 100.01 || hot > 1000.01 || total > 400.04 || (version >= 2 && p.Enabled && total > 200.02) ||
+            mixedCold > 0 && (cold + middle + mixedCold > 200 || p.Enabled && (total > 200 || previousMass > 200)))
             return new("inconclusive", "The construction supplies could not be reconciled to their marked piles and site demand.");
-        if (p.Enabled && end >= start + p.PhaseSeconds && cold + middle > 0 && refused)
+        if (p.Enabled && end >= start + p.PhaseSeconds && cold + middle + mixedCold > 0 && refused)
             return new("passed", "A Duplicant supplied allowed ceramic and the product rejected the otherwise eligible hot source at the blueprint.");
         if (!p.Enabled && hot > 0)
             return new("passed", "A Duplicant delivered ceramic from the designated hot source to the ordinary construction site.");
+        // Even allowing the existing 0.01 kg tolerance for each prepared in-range pile, this subset had to contain hot-root material.
+        if (!p.Enabled && mixedHotTemperatureKg > 200.02)
+            return new("passed", "Hot-temperature deliveries from the marked roots exceeded the combined mass of both in-range piles.");
+        if (!p.Enabled && (hotWithOnlyColdKg > 100.01 || hotWithOnlyMiddleKg > 100.01))
+            return new("passed", "Hot-temperature deliveries from the same two marked roots exceeded the mass of their one possible in-range pile.");
         return new("inconclusive", "The required construction transfer or native hot-source refusal was not observed.");
     }
 
@@ -134,13 +179,31 @@ internal static class ConstructionDelivery
         return true;
     }
 
+    private static HashSet<int>? KnownMixedRoots(ConstructionPlan plan, JsonElement roots)
+    {
+        if (roots.ValueKind != JsonValueKind.Array || roots.GetArrayLength() is < 2 or > 3) return null;
+        var unique = new HashSet<int>();
+        foreach (var value in roots.EnumerateArray())
+        {
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int id) || !unique.Add(id) ||
+                id != plan.ColdId && id != plan.MiddleId && id != plan.HotId) return null;
+        }
+        return unique;
+    }
+
+    internal static int ReassessmentVersion(JsonElement record) =>
+        record.TryGetProperty("constructionEvaluationVersion", out var recordedVersion) &&
+            recordedVersion.GetInt32() is >= MixedSourceEvaluationVersion and <= CurrentEvaluationVersion
+            ? CurrentEvaluationVersion : DirectSourceEvaluationVersion;
+
     internal static SmokeVerdict Reassess(JsonElement record)
     {
         var recorded = new SmokeVerdict(record.GetProperty("status").GetString()!, record.GetProperty("reason").GetString()!);
         if (recorded.Status == "failed" || SmokeEvidence.Text(record, "phase") != "complete" ||
             !record.TryGetProperty("construction", out var row) || row.ValueKind != JsonValueKind.Object) return recorded;
         var p = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
-        var measured = Evaluate(p, record.GetProperty("constructionStartup"), row, record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble());
+        var measured = Evaluate(p, record.GetProperty("constructionStartup"), row, record.GetProperty("lastWorld").GetInt32(),
+            record.GetProperty("lastTime").GetDouble(), ReassessmentVersion(record));
         return RetailTerminalEvidence.Read(record).Evaluate(measured);
     }
 
