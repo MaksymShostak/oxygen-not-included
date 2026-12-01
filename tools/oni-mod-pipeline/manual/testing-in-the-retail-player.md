@@ -79,6 +79,8 @@ Startup requires a live authorization in the account's private QA directory and 
 The maintainer separately approved a shared-profile smoke for the current account.
 This run can change ONI's normal preferences, mod status and player log.
 It reads the managed Local product, loads a run-owned copy of the named QA save and records `shared-profile-smoke` in its result.
+Every shared-profile trial requires a companion that protects ONI's retirement summary and timelapse outputs before loading the private colony.
+The result verifies that protection through shutdown, including when ordinary autosaves are enabled.
 Run it with explicit consent for the account being used.
 
 ```powershell
@@ -153,6 +155,8 @@ A fallback pass requires the same native sweep to reject the first destination, 
 The selected search generation, concrete pickup, worker and chore must agree with the stored item and its tracked splits.
 The native selection must be unique in the candidate list, and the driver's preparation of the selected fetch must be observed.
 Read back the result with `--scenario storage-bin-fallback-copy`.
+Current fallback evidence records deposits at both the original and copied bin for either sweep orientation.
+An explicit empty original-bin stream means the observer was active and saw no deposit.
 
 ### Test an ordinary Storage Tile
 
@@ -225,18 +229,23 @@ The companion uses the real widget, TMP editing, the Clear button and matched Kl
 One player start produces separate editing, keyboard and delivery verdicts.
 Use `inspect-result --scenario temperature-side-screen --profile-scope shared-profile-ui` with the exact result, hashes and launch mode to read the original record.
 Add `--reassess` to apply current evaluator rules to that record without another game start.
+Side-screen evaluation version 3 also checks the camera and edit sequence across the same timeline, including adjacent samples sharing a frame.
 
 ### Test the support-report dialog
 
 Run `test-in-game support-report` with the smoke inputs and the approved profile scope.
 Use `--isolated-profile` for a disposable account or `--shared-profile-support` for a separately authorized shared account.
 The companion opens the real Options dialog and uses its report controls.
-Standard creation, explicitly included synthetic content, a missing stream, a shortened stream and a failed write share one game start.
+Standard creation, opt-in content, missing and shortened log streams, a capped issue summary and a failed write share one game start.
+The capped case uses synthetic metadata and the verified local browser capture.
 Each report and its private handoff receipt belongs to one case under the attempt's `support-qa` directory.
 The host checks the report bytes, observed consent, redaction, visible status and the captured issue URL after the player exits.
 The published result contains file digests and comparison facts.
 If the final browser call cannot be captured, the companion exercises local creation and records the handoff as unavailable.
-Use `inspect-result --scenario live-support-report` to read back the separate local, extended and handoff verdicts.
+Use `inspect-result --scenario live-support-report` to read back local, extended, handoff and runtime-build evidence.
+To reassess an earlier support result, add `--reassess`.
+Add `--private-support-files` on the account that ran the test to check its retained JSON and summaries against the authenticated ONI build.
+The command prints the assessment and keeps report contents private.
 
 ### Inspect a private save before a round trip
 
@@ -263,7 +272,8 @@ Choose an existing grounded capsule and a tile with loose in-range material in i
 After the actual reload, the companion assigns a single reachable Duplicant, requests ordinary boarding and enables an existing material on each target.
 The result records the connected worlds, crew member, entry time and selected materials alongside the native delivery evidence.
 ONI chooses the worker for each delivery.
-Save evaluation version 2 checks the scheduled worker at the destination and reports whether the crew member who boarded also supplied the tile.
+Save evaluation version 3 requires the producer of a current-build input to match the actual player build.
+It also reports which worker supplied the tile, preserving the worker-at-destination proof introduced in version 2.
 Use `inspect-result --scenario save-load-temperature-limits --reassess` to reproduce the original verdict and apply this assessment to a retained result.
 The optional `--acknowledge-saved-mod-notice` applies only to original non-actionable saved-mod differences captured from the verified private load.
 
@@ -276,7 +286,8 @@ An authenticated Uploader paste-and-cancel remains an operator check.
 Use `test-in-game review-log-set --candidate-digest $releaseDigest --result @resultFiles --log @logFiles` for the maintained multi-process review.
 Supply the private logs in the same order as their result files.
 Include the bin, tile, both construction starts, side screen and save/reload.
-The output identifies distinct processes and reports marker lines, digest, diagnostics, missing roles and whether the log was captured at exit.
+The schema 2 output identifies distinct processes and reports marker lines, digest, diagnostic count, missing roles and whether the log was captured at exit.
+Each process includes up to 24 redacted line numbers and diagnostic categories.
 A historical process without its terminal log evidence can still contribute its measured file facts.
 The result describes each process independently.
 
@@ -310,7 +321,9 @@ If the runner reports a surviving game process, end that QA session before retry
 An unconfirmed Steam or operator launch retains its attempt ID in the private profile lease.
 After verifying that ONI has finished across the account's Windows sessions, add `--reconcile-attempt <prior-attempt-id>` to the retry.
 An interrupted mod copy remains outside the loader in `<Klei root>/OniPlayerTestStaging/<attempt-id>-<mod-directory>` for diagnosis.
-In a shared profile, loss of contact leaves the player under operator control because another colony may have been selected.
+Disconnects before the authenticated teardown of the exact fixture and world leave recovery to the operator.
+An isolated player can be stopped automatically after that acknowledgement.
+Shared-profile recovery leaves shutdown under the operator's control.
 ONI keeps the QA working copy as the active save while its world can still save or autosave.
 Use the Load menu to return to a regular colony after a shared smoke.
 Review the external result before sharing it.
