@@ -12,7 +12,8 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
     SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0, bool BoardForSupply = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool VerifyReloadedFilter = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PrepareRefusalPiles = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StageRefusalPiles = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StageRefusalPiles = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int StageRefusalProtocol = 0)
 {
     internal string? ProducerBuildMismatch(int gameBuild) => Kind == "current" && SourceBuild != gameBuild
         ? $"The current fixture was produced by ONI build {SourceBuild}, but the running player is build {gameBuild}."
@@ -21,7 +22,8 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
     internal void Validate()
     {
         bool Hash(string s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
-        if ((StageRefusalPiles && !PrepareRefusalPiles) || (PrepareRefusalPiles && !VerifyReloadedFilter) || (VerifyReloadedFilter && !BoardForSupply) ||
+        if (StageRefusalProtocol != 0 && (!StageRefusalPiles || StageRefusalProtocol != SaveReloadEvidence.CurrentStageProtocol) ||
+            (StageRefusalPiles && !PrepareRefusalPiles) || (PrepareRefusalPiles && !VerifyReloadedFilter) || (VerifyReloadedFilter && !BoardForSupply) ||
             (BoardForSupply && (HistoryProtocol != 2 || Tiles?.Length != 1)) || HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
             !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
             Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
@@ -53,7 +55,7 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
         var disabled = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != BinId && r.LowK != null && r.HighK == 0);
         var plan = new SaveReloadPlan(Kind, source.Build, source.Sha256, source.ColonyIdentitySha256, sentinel.ColonyIdentitySha256, sentinel.Sha256,
             SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2, BoardForSupply,
-            VerifyReloadedFilter, PrepareRefusalPiles, StageRefusalPiles);
+            VerifyReloadedFilter, PrepareRefusalPiles, StageRefusalPiles, StageRefusalPiles ? SaveReloadEvidence.CurrentStageProtocol : 0);
         plan.Validate();
         return plan;
     }
@@ -76,8 +78,19 @@ internal static class SaveReloadEvidence
     internal const int CurrentEvaluationVersion = 3;
     internal const int FilterEvaluationVersion = 4;
     internal const int StagedFilterEvaluationVersion = 5;
-    internal static int EvaluationVersion(SaveReloadPlan plan) => plan.StageRefusalPiles ? StagedFilterEvaluationVersion :
-        plan.VerifyReloadedFilter ? FilterEvaluationVersion : CurrentEvaluationVersion;
+    internal const int CurrentStageProtocol = 2;
+    internal const int GuardedFilterEvaluationVersion = 6;
+    internal static int EvaluationVersion(SaveReloadPlan plan) => plan.StageRefusalProtocol == CurrentStageProtocol ? GuardedFilterEvaluationVersion :
+        plan.StageRefusalPiles ? StagedFilterEvaluationVersion : plan.VerifyReloadedFilter ? FilterEvaluationVersion : CurrentEvaluationVersion;
+
+    internal static SaveReloadPlan ReadPlan(JsonElement record)
+    {
+        var raw = record.GetProperty("savePlan");
+        if (raw.TryGetProperty("stageRefusalProtocol", out var protocol) && (protocol.ValueKind != JsonValueKind.Number ||
+            !protocol.TryGetInt32(out int value) || value != CurrentStageProtocol))
+            throw new InvalidDataException("Unknown or invalid post-reload staging protocol.");
+        return raw.Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing producer save roles.");
+    }
 
     internal static JsonElement Checkpoint(SaveReloadPlan p, string file, JsonElement facts, CancellationToken token)
     {
@@ -97,8 +110,9 @@ internal static class SaveReloadEvidence
 
     internal static PersistenceResults Evaluate(SaveReloadPlan p, JsonElement f, JsonElement? checkpoint, int gameBuild, int version = 1)
     {
-        if (version is < 1 or > StagedFilterEvaluationVersion || p.VerifyReloadedFilter != (version >= FilterEvaluationVersion) ||
-            p.StageRefusalPiles != (version == StagedFilterEvaluationVersion))
+        if (version is < 1 or > GuardedFilterEvaluationVersion || p.VerifyReloadedFilter != (version >= FilterEvaluationVersion) ||
+            p.StageRefusalPiles != (version >= StagedFilterEvaluationVersion) ||
+            (p.StageRefusalProtocol == CurrentStageProtocol) != (version == GuardedFilterEvaluationVersion))
             throw new InvalidDataException("The save qualification evidence version differs from the requested controls.");
         p.Validate();
         SmokeVerdict Missing(string step) => new("inconclusive", "Missing " + step + ". " + SmokeEvidence.Text(f, "issue"));
@@ -185,7 +199,7 @@ internal static class SaveReloadEvidence
 
     internal static Reassessment Reassess(JsonElement record)
     {
-        var plan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing save roles.");
+        var plan = ReadPlan(record);
         var facts = record.GetProperty("saveReload");
         var gameplay = Evaluate(plan, facts, record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(), EvaluationVersion(plan));
         if (!plan.BoardForSupply || !facts.TryGetProperty("boarding", out var board) || !board.TryGetProperty("enteredAt", out var entered))
@@ -277,7 +291,8 @@ internal static class SaveReloadEvidence
             guardedParcels = StagedRefusalEvidence.Integer(cleanup, "applied");
             int released = StagedRefusalEvidence.Integer(cleanup, "released"), gone = StagedRefusalEvidence.Integer(cleanup, "gone");
             if (guardedParcels is < 0 or > 4 || released is < 0 or > 4 || gone is < 0 or > 4 ||
-                guardedParcels != released + gone || StagedRefusalEvidence.Integer(cleanup, "remaining") != 0)
+                guardedParcels != released + gone || StagedRefusalEvidence.Integer(cleanup, "remaining") != 0 ||
+                plan.StageRefusalProtocol == CurrentStageProtocol && !StagedRefusalEvidence.ValidGuardCleanup(cleanup, boarding, guardedParcels, released, gone))
                 return new("failed", "The temporary absorb guards for the private parcels did not reconcile at cleanup.");
         }
         foreach (var (name, target, earliest) in new[] { ("bin", reloaded.GetProperty("bin"), start), ("tile", tile, entered) })
@@ -309,7 +324,8 @@ internal static class SaveReloadEvidence
                 "prepared" => !plan.StageRefusalPiles && hasPreparation && prepared.ValueKind == JsonValueKind.Object &&
                     ValidRefusalPreparation(plan, role, chosen, excluded, prepared, earliest, offeredAt),
                 "staged" => plan.StageRefusalPiles && plan.PrepareRefusalPiles && hasPreparation && prepared.ValueKind == JsonValueKind.Object &&
-                    StagedRefusalEvidence.ValidPreparation(role, name == "tile", chosen, excluded, prepared, earliest, offeredAt, claimedStagedSources),
+                    StagedRefusalEvidence.ValidPreparation(role, name == "tile", chosen, excluded, prepared, earliest, offeredAt, claimedStagedSources,
+                        plan.StageRefusalProtocol),
                 _ => false
             };
             if (!preparationMatches)
@@ -335,6 +351,7 @@ internal static class SaveReloadEvidence
                 return new("failed", $"An out-of-range eligible pickup was allowed for the restored {name}.");
             var refusals = qualified.Where(d => d.GetProperty("afterProduct").ValueKind == JsonValueKind.False &&
                 d.GetProperty("allowed").ValueKind == JsonValueKind.False &&
+                (plan.StageRefusalProtocol != CurrentStageProtocol || StagedRefusalEvidence.Is(d, "parcelGuarded", true)) &&
                 (sequences == null || sequences.Contains(StagedRefusalEvidence.Integer(d, "filterEventSequence")))).ToArray();
             bool refused = refusals.Length != 0;
             bool PhysicalPositive(JsonElement d) => StorageBinDelivery.IsPhysicalDeposit(role, d, "bounded", offeredAt, end, offeredAt) &&

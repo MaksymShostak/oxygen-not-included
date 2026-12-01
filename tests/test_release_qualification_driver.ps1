@@ -241,9 +241,9 @@ exit $ChildExit
     $fixtures['blueprints-intervening'] = @{ Path = (Join-Path $root 'sentinel.sav'); sha256 = 'f' * 64 }
     $row.savePlan = @{
         kind = 'current'; bin = @{ id = 8641761 }; tiles = @(@{ id = 8214294 }); sentinelHash = $fixtures['blueprints-intervening'].sha256;
-        observationSeconds = $SavePhaseSeconds; boardForSupply = $true; verifyReloadedFilter = $true; prepareRefusalPiles = $true; stageRefusalPiles = $true
+        observationSeconds = $SavePhaseSeconds; boardForSupply = $true; verifyReloadedFilter = $true; prepareRefusalPiles = $true; stageRefusalPiles = $true; stageRefusalProtocol = 2
     }
-    $row.saveEvaluationVersion = 5
+    $row.saveEvaluationVersion = 6
     $logDirectory = [IO.Directory]::CreateDirectory((Join-Path $qaRoot "attempts/$($row.attemptId)")).FullName
     $logPath = Join-Path $logDirectory 'Player.log'
     [IO.File]::WriteAllText($logPath, 'captured probe log')
@@ -255,6 +255,10 @@ exit $ChildExit
     if ($actual.Qualified -or $actual.Path -ne $resultPath -or $actual.Log -ne $logPath) {
         throw 'A completed inconclusive role was discarded or accepted as release proof.'
     }
+    $row.savePlan.Remove('stageRefusalProtocol')
+    $row.saveEvaluationVersion = 5
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult 'save-current' $resultPath 4 } 'Unexpected save/reload controls'
     $row.saveEvaluationVersion = 4
     $row.savePlan.Remove('stageRefusalPiles')
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
@@ -267,8 +271,9 @@ exit $ChildExit
     $prefix[-1] = '4'
     $row.status = 'inconclusive'
     $row.observedLogMarkers = $false
-    $row.saveEvaluationVersion = 5
+    $row.saveEvaluationVersion = 6
     $row.savePlan.stageRefusalPiles = $true
+    $row.savePlan.stageRefusalProtocol = 2
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     & {
         $processRunner = ${function:Invoke-Pipeline}

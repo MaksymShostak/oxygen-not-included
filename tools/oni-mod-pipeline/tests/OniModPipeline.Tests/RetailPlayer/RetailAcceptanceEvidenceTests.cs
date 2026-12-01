@@ -112,6 +112,8 @@ public sealed class RetailAcceptanceEvidenceTests
     [Arguments("no-tile-refusal")]
     [Arguments("old-save-evaluation")]
     [Arguments("staged-saves")]
+    [Arguments("guarded-saves")]
+    [Arguments("guarded-save-missing-refusal")]
     [Arguments("staged-donor-before-refusal")]
     [Arguments("overlapping-ui")]
     [Arguments("changed-log")]
@@ -124,7 +126,7 @@ public sealed class RetailAcceptanceEvidenceTests
         await using var release = await CandidateFixture.CreateMixedAsync();
         using var root = new TemporaryDirectory();
         var (candidate, output, outcome) = await InvokeSyntheticBuilderAsync(release, root.Path, trial);
-        if (trial is not ("complete" or "v2-direct-construction" or "v3-mixed-construction" or "v4-subset-construction" or "staged-saves"))
+        if (trial is not ("complete" or "v2-direct-construction" or "v3-mixed-construction" or "v4-subset-construction" or "staged-saves" or "guarded-saves"))
         {
             await Assert.That(outcome.ExitCode).IsNotEqualTo(0);
             if (trial == "v3-subset-inconclusive") await Assert.That(outcome.StandardError).Contains("recorded a passing verdict");
@@ -247,10 +249,20 @@ public sealed class RetailAcceptanceEvidenceTests
             scenario = SaveReloadEvidence.Scenario; progress = "wrote native checkpoint "; completion = "observed save round trip ";
             string kind = role == "save-current" ? "current" : "legacy";
             fixtureSha = Hash(kind + " source");
-            var sample = trial is "staged-saves" or "staged-donor-before-refusal"
-                ? SaveReloadEvidenceTests.CreateStagedPersistenceCase(kind, fixtureSha, Hash("intervening source"))
-                : SaveReloadEvidenceTests.CreatePersistenceCase("filter-controls-" + kind, fixtureSha, Hash("intervening source"));
+            string sentinel = Hash("intervening source");
+            var sample = trial switch
+            {
+                "guarded-saves" or "guarded-save-missing-refusal" => SaveReloadEvidenceTests.CreateGuardedPersistenceCase(kind, fixtureSha, sentinel),
+                "staged-saves" or "staged-donor-before-refusal" => SaveReloadEvidenceTests.CreateStagedPersistenceCase(kind, fixtureSha, sentinel),
+                _ => SaveReloadEvidenceTests.CreatePersistenceCase("filter-controls-" + kind, fixtureSha, sentinel)
+            };
             var facts = sample.Facts;
+            if (trial == "guarded-save-missing-refusal" && kind == "legacy")
+            {
+                var invalid = JsonNode.Parse(facts.GetRawText())!.AsObject();
+                invalid["supply"]!["filterDecisions"]![1]!["parcelGuarded"] = false;
+                facts = JsonSerializer.SerializeToElement(invalid);
+            }
             if (trial == "staged-donor-before-refusal" && kind == "legacy")
             {
                 var invalid = JsonNode.Parse(facts.GetRawText())!.AsObject();

@@ -205,6 +205,142 @@ public sealed class SaveReloadEvidenceTests
         }
     }
 
+    [Test]
+    [Arguments("complete", "passed")]
+    [Arguments("transition-limited-margin", "passed")]
+    [Arguments("minimum-stable-margin", "passed")]
+    [Arguments("donor-after-guarded-refusal", "passed")]
+    [Arguments("donor-after-unguarded-refusal", "inconclusive")]
+    [Arguments("gone-at-cleanup", "passed")]
+    [Arguments("missing-margin", "failed")]
+    [Arguments("narrow-margin", "failed")]
+    [Arguments("crosses-transition", "failed")]
+    [Arguments("adjacent", "failed")]
+    [Arguments("outside-directed-scan", "failed")]
+    [Arguments("outside-bin-window", "failed")]
+    [Arguments("outside-tile-window", "failed")]
+    [Arguments("arm-in-range", "failed")]
+    [Arguments("occupied", "failed")]
+    [Arguments("guard-missing-at-settle", "failed")]
+    [Arguments("guard-not-held-at-offer", "failed")]
+    [Arguments("unguarded-refusal", "inconclusive")]
+    [Arguments("missing-refusal-flag", "inconclusive")]
+    [Arguments("lost-transfer", "inconclusive")]
+    [Arguments("missing-guard-items", "failed")]
+    [Arguments("guarded-donor", "failed")]
+    [Arguments("guard-wrong-target", "failed")]
+    [Arguments("duplicate-guard-source", "failed")]
+    [Arguments("unknown-guard-release", "failed")]
+    [Arguments("unreleased-guard", "failed")]
+    [Arguments("wrong-gone-count", "failed")]
+    [Arguments("downgraded-plan", "failed")]
+    [Arguments("wrong-version", "invalid")]
+    public async Task GuardedControls_VerifyEachParcelAndItsNativeOpportunity(string trial, string expected)
+    {
+        var (plan, observed, disk) = CreateGuardedPersistenceCase("current");
+        var facts = JsonNode.Parse(observed.GetRawText())!.AsObject();
+        bool tile = trial != "outside-bin-window";
+        var choice = facts["boarding"]![tile ? "tileSource" : "binSource"]!.AsObject();
+        var prep = choice["preparation"]!.AsObject();
+        var decision = facts["supply"]!["filterDecisions"]![tile ? 1 : 0]!.AsObject();
+        var items = facts["boarding"]!["stagingGuardCleanup"]!["items"]!.AsArray();
+        int cell = facts["reloaded"]![tile ? "tile" : "bin"]!["cell"]!.GetValue<int>();
+        void SetCells(int included, int excluded)
+        {
+            choice["cell"] = included; prep["includedCell"] = included; prep["includedNativeCell"] = included;
+            choice["excluded"]!["cell"] = excluded; prep["excludedCell"] = excluded; prep["excludedNativeCell"] = excluded;
+        }
+        switch (trial)
+        {
+            case "transition-limited-margin": case "minimum-stable-margin":
+                int high = choice["highK"]!.GetValue<int>();
+                int margin = trial == "minimum-stable-margin" ? 24 : 30;
+                prep["elementHighTransitionK"] = high + margin + 6.5; prep["exclusionMarginK"] = margin; prep["excludedAppliedK"] = high + margin;
+                prep["excludedAfterK"] = high + margin - 0.1; choice["excluded"]!["kelvin"] = high + margin - 0.1; decision["kelvin"] = high + margin - 0.2;
+                break;
+            case "donor-after-guarded-refusal": case "donor-after-unguarded-refusal":
+                facts["supply"]!["transfers"]![1]!["source"] = prep["source"]!.DeepClone();
+                decision["parcelGuarded"] = trial == "donor-after-guarded-refusal"; break;
+            case "gone-at-cleanup":
+                items[3]!["status"] = "gone"; facts["boarding"]!["stagingGuardCleanup"]!["released"] = 3;
+                facts["boarding"]!["stagingGuardCleanup"]!["gone"] = 1; break;
+            case "missing-margin": prep.Remove("exclusionMarginK"); break;
+            case "narrow-margin": prep["exclusionMarginK"] = 23; break;
+            case "crosses-transition": prep["elementHighTransitionK"] = choice["highK"]!.GetValue<int>() + 15; break;
+            case "adjacent": SetCells(cell + 1, cell + 2); break;
+            case "outside-directed-scan": SetCells(cell + 7, cell + 3); break;
+            case "outside-bin-window": SetCells(cell + 17, cell + 19); break;
+            case "outside-tile-window": SetCells(cell + 11, cell + 13); break;
+            case "arm-in-range": prep["includedArmFree"] = false; break;
+            case "occupied": prep["excludedOccupancyFree"] = false; break;
+            case "guard-missing-at-settle": prep.Remove("includedGuarded"); break;
+            case "guard-not-held-at-offer": prep["guardsHeldAtOffer"] = false; break;
+            case "unguarded-refusal": decision["parcelGuarded"] = false; break;
+            case "missing-refusal-flag": decision.Remove("parcelGuarded"); break;
+            case "lost-transfer": facts["supply"]!["transfers"]![1]!["source"] = -1; break;
+            case "missing-guard-items": items.RemoveAt(0); break;
+            case "guarded-donor": items[2]!["source"] = prep["source"]!.DeepClone(); break;
+            case "guard-wrong-target": items[2]!["targetId"] = 10; break;
+            case "duplicate-guard-source": items[0]!["source"] = items[1]!["source"]!.DeepClone(); break;
+            case "unknown-guard-release": items[0]!["reason"] = "reset"; break;
+            case "unreleased-guard": items[0]!["status"] = "guarded"; break;
+            case "wrong-gone-count": items[0]!["status"] = "gone"; break;
+            case "downgraded-plan": plan = plan with { StageRefusalProtocol = 0 }; break;
+        }
+        PersistenceResults Evaluate() => SaveReloadEvidence.Evaluate(plan, JsonSerializer.SerializeToElement(facts), disk, 764961,
+            trial == "wrong-version" ? SaveReloadEvidence.StagedFilterEvaluationVersion : SaveReloadEvidence.EvaluationVersion(plan));
+        if (expected == "invalid") { await Assert.That(() => Evaluate()).Throws<InvalidDataException>(); return; }
+        var result = Evaluate();
+        await Assert.That(result.ReloadedFilter!.Status).IsEqualTo(expected).Because(result.ReloadedFilter.Reason);
+        if (trial == "donor-after-guarded-refusal") await Assert.That(result.ReloadedFilter.Reason).Contains("tile from the donor after native refusal");
+    }
+
+    [Test]
+    [Arguments("\"2\"")]
+    [Arguments("0")]
+    [Arguments("1")]
+    [Arguments("3")]
+    [Arguments("null")]
+    public async Task GuardedControls_RejectUnknownOrNonNumericProtocolInRetainedPlan(string token)
+    {
+        var (plan, _, _) = CreateGuardedPersistenceCase("current");
+        var raw = JsonSerializer.SerializeToNode(new { savePlan = plan }, StorageBinDelivery.Wire)!.AsObject();
+        raw["savePlan"]!["stageRefusalProtocol"] = JsonNode.Parse(token);
+        await Assert.That(() => SaveReloadEvidence.ReadPlan(JsonSerializer.SerializeToElement(raw))).Throws<InvalidDataException>();
+    }
+
+    internal static (SaveReloadPlan Plan, JsonElement Facts, JsonElement Checkpoint) CreateGuardedPersistenceCase(string kind,
+        string? sourceHash = null, string? sentinelHash = null)
+    {
+        var (plan, observed, disk) = CreateStagedPersistenceCase(kind, sourceHash, sentinelHash);
+        var facts = JsonNode.Parse(observed.GetRawText())!.AsObject();
+        var items = new JsonArray();
+        for (int i = 0; i < 2; i++)
+        {
+            var choice = facts["boarding"]![i == 0 ? "binSource" : "tileSource"]!.AsObject();
+            var prep = choice["preparation"]!.AsObject();
+            var target = facts["reloaded"]![i == 0 ? "bin" : "tile"]!.AsObject();
+            int cell = target["cell"]!.GetValue<int>(), high = target["highK"]!.GetValue<int>();
+            prep["elementLowTransitionK"] = 1; prep["elementHighTransitionK"] = high + 200;
+            prep["exclusionMarginK"] = 48; prep["excludedAppliedK"] = high + 48; prep["excludedAfterK"] = high + 47.9;
+            prep["guardsHeldAtOffer"] = true;
+            choice["excluded"]!["kelvin"] = high + 47.9;
+            foreach (string role in new[] { "included", "excluded" })
+            {
+                int placed = role == "included" ? cell + 7 : cell + 9;
+                (role == "included" ? choice : choice["excluded"]!)["cell"] = placed;
+                prep[role + "Cell"] = placed; prep[role + "NativeCell"] = placed;
+                prep[role + "OccupancyFree"] = true; prep[role + "ArmFree"] = true; prep[role + "Guarded"] = true;
+                items.Add(JsonSerializer.SerializeToNode(new { source = prep[role]!.GetValue<int>(), world = choice["world"]!.GetValue<int>(),
+                    targetId = choice["id"]!.GetValue<int>(), role, status = "released", reason = role == "included" ? "native-take" : "cleanup" }));
+            }
+            facts["supply"]!["filterDecisions"]![i]!["kelvin"] = high + 47.8;
+            facts["supply"]!["filterDecisions"]![i]!["parcelGuarded"] = true;
+        }
+        facts["boarding"]!["stagingGuardCleanup"]!["items"] = items;
+        return (plan with { StageRefusalProtocol = SaveReloadEvidence.CurrentStageProtocol }, JsonSerializer.SerializeToElement(facts), disk);
+    }
+
     internal static (SaveReloadPlan Plan, JsonElement Facts, JsonElement Checkpoint) CreateStagedPersistenceCase(string kind,
         string? sourceHash = null, string? sentinelHash = null)
     {

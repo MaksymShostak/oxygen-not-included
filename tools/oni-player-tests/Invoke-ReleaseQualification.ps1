@@ -441,8 +441,11 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
             $plan = $row.savePlan
             if ($plan.ContainsKey('stageRefusalPiles') -and $plan.stageRefusalPiles -isnot [bool]) { throw "Unexpected save/reload controls for $Role." }
             $staged = $plan.ContainsKey('stageRefusalPiles') -and $plan.stageRefusalPiles -is [bool] -and $plan.stageRefusalPiles
-            $supported = ($row.saveEvaluationVersion -eq 5 -and $staged) -or
-                ($null -eq $LaunchExitCode -and $row.saveEvaluationVersion -eq 4 -and !$staged)
+            $hasProtocol = $plan.ContainsKey('stageRefusalProtocol')
+            $supported = ($row.saveEvaluationVersion -eq 6 -and $staged -and $hasProtocol -and
+                ($plan.stageRefusalProtocol -is [int] -or $plan.stageRefusalProtocol -is [long]) -and $plan.stageRefusalProtocol -eq 2) -or
+                ($null -eq $LaunchExitCode -and !$hasProtocol -and (($row.saveEvaluationVersion -eq 5 -and $staged) -or
+                    ($row.saveEvaluationVersion -eq 4 -and !$staged)))
             if (!$supported -or $plan.kind -cne $Role.Substring(5) -or $plan.bin.id -ne 8641761 -or
                 @($plan.tiles).Count -ne 1 -or $plan.tiles[0].id -ne 8214294 -or $plan.sentinelHash -ne $fixtures['blueprints-intervening'].sha256 -or
                 $plan.observationSeconds -ne $SavePhaseSeconds -or $plan.boardForSupply -ne $true -or
