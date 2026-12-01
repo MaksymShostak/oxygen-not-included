@@ -10,13 +10,33 @@ namespace OniPlayerTests
     /// <summary>Prepare only existing material and one crew member after the restored private targets have been observed.</summary>
     internal sealed class RocketSupplyFixture
     {
+        private const float SettleSeconds = 5;
         private readonly SaveReloadFixture fixture;
         private readonly Func<bool> owns;
         private readonly Storage bin, tile;
         private Clustercraft? craft;
         private MinionIdentity? worker;
+        private readonly List<StagedPair> staged = new List<StagedPair>(2);
         private int inside;
         internal readonly JObject Facts = new JObject();
+
+        private sealed class StagedPair
+        {
+            internal readonly Storage Target;
+            internal readonly Pickupable Included, Excluded, Donor;
+            internal readonly MinionIdentity Witness;
+            internal readonly bool IsTile;
+            internal readonly JObject Choice, Receipt;
+            internal readonly float WallDeadline;
+
+            internal StagedPair(Storage target, Pickupable included, Pickupable excluded, Pickupable donor,
+                MinionIdentity witness, bool isTile, JObject choice, JObject receipt)
+            {
+                Target = target; Included = included; Excluded = excluded; Donor = donor;
+                Witness = witness; IsTile = isTile; Choice = choice; Receipt = receipt;
+                WallDeadline = Time.realtimeSinceStartup + SettleSeconds;
+            }
+        }
 
         internal RocketSupplyFixture(SaveReloadFixture fixture, Func<bool> owns)
         {
@@ -125,6 +145,11 @@ namespace OniPlayerTests
                 .ThenBy(p => (p.transform.position - target.transform.position).sqrMagnitude).ThenBy(p => p.KPrefabID.InstanceID);
             bool InRange(Pickupable p) => (int)p.PrimaryElement.Temperature >= low && (int)p.PrimaryElement.Temperature < high;
             var allowed = candidates.Where(InRange);
+            if (fixture.StageRefusalPiles)
+            {
+                StageMaterial(target, isTile, choice, candidates, low, high);
+                return;
+            }
             Pickupable? source, excluded = null;
             if (fixture.VerifyReloadedFilter)
             {
@@ -166,11 +191,16 @@ namespace OniPlayerTests
                 choice["pairKind"] = choice["preparation"] == null ? "natural" : "prepared";
                 choice["otherLooseStacks"] = stock[source.KPrefabID.PrefabTag].Count(p => p != source && p != excluded);
                 choice["otherLooseKg"] = stock[source.KPrefabID.PrefabTag].Where(p => p != source && p != excluded).Sum(p => p.PrimaryElement.Mass);
-                if (!CanPrepare()) throw new InvalidOperationException("The private filter pair no longer owns the grounded fixture.");
-                StorageDeliveryTrial.MarkReloadSources(target, source, excluded);
             }
             else source = allowed.FirstOrDefault();
             if (source == null) { choice["issue"] = "No in-range loose raw material in this world."; return; }
+            OfferMaterial(target, isTile, choice, source, excluded);
+        }
+
+        private void OfferMaterial(Storage target, bool isTile, JObject choice, Pickupable source, Pickupable? excluded, Pickupable? donor = null)
+        {
+            var filter = target.GetComponent<TreeFilterable>();
+            var tileState = isTile ? target.gameObject.GetSMI<StorageTile.Instance>() : null;
             Tag tag = source.KPrefabID.PrefabTag;
             choice.Merge(Source(source));
             if (!CanPrepare()) throw new InvalidOperationException("The material selection no longer owns a grounded private rocket.");
@@ -201,6 +231,8 @@ namespace OniPlayerTests
                 source.GetComponent<Clearable>().CancelClearing();
                 if (!CanPrepare()) throw new InvalidOperationException("The private filter pair no longer owns the grounded fixture.");
                 excluded!.GetComponent<Clearable>().CancelClearing();
+                StorageDeliveryTrial.MarkReloadSources(target, source, excluded, donor);
+                if (fixture.StageRefusalPiles) choice["preparation"]!["donorRegistered"] = donor != null;
                 choice["offeredAt"] = GameClock.Instance.GetTimeAsDouble();
             }
             if (isTile)
@@ -210,9 +242,236 @@ namespace OniPlayerTests
             else if (!filter.ContainsTag(tag)) filter.AddTagToFilter(tag);
             if (!fixture.VerifyReloadedFilter && CanPrepare()) source.GetComponent<Clearable>().MarkForClear(false, false);
 
-            JObject Source(Pickupable item) => new JObject { ["source"] = item.KPrefabID.InstanceID, ["cell"] = Grid.PosToCell(item.gameObject),
-                ["world"] = world, ["element"] = item.PrimaryElement.ElementID.ToString(), ["kelvin"] = item.PrimaryElement.Temperature,
+        }
+
+        private static JObject Source(Pickupable item)
+        {
+            int cell = Grid.PosToCell(item.gameObject);
+            return new JObject { ["source"] = item.KPrefabID.InstanceID, ["cell"] = cell, ["world"] = (int)Grid.WorldIdx[cell],
+                ["element"] = item.PrimaryElement.ElementID.ToString(), ["kelvin"] = item.PrimaryElement.Temperature,
                 ["availableKg"] = item.UnreservedFetchAmount };
+        }
+
+        private void StageMaterial(Storage target, bool isTile, JObject choice, IEnumerable<Pickupable> candidates, int low, int high)
+        {
+            if (!CanPrepare() || low < 0 || high <= low) throw new InvalidOperationException("The owned restored target has no usable range.");
+            int world = (int)choice["world"]!, exterior = (int)Facts["outsideWorld"]!, targetCell = Grid.PosToCell(target.gameObject);
+            var tileState = isTile ? target.gameObject.GetSMI<StorageTile.Instance>() : null;
+            float free = Math.Min(target.RemainingCapacity(), tileState != null
+                ? tileState.MaxCapacity - tileState.AmountStored : fixture.EffectiveFreeKg(target) ?? 0);
+            float includedK = low + (high - low) / 2, excludedK = high + 8;
+            bool InRange(Pickupable p) => (int)p.PrimaryElement.Temperature >= low && (int)p.PrimaryElement.Temperature < high;
+            var local = Components.LiveMinionIdentities.Items.Where(m => m != null && (!isTile || m == worker) &&
+                StorageBinFixture.InWorld(m.gameObject, world, out _) && m.GetComponent<Navigator>() != null)
+                .OrderBy(m => m.GetComponent<KPrefabID>().InstanceID).ToArray();
+            var pickupables = Components.Pickupables.Items.Where(p => p != null && p.KPrefabID != null &&
+                p.PrimaryElement != null && p.PrimaryElement.Mass > 0).ToArray();
+            var eligibleMass = pickupables.Where(p => InRange(p) &&
+                (StorageBinFixture.InWorld(p.storage == null ? p.gameObject : p.storage.gameObject, world, out _) ||
+                    (isTile && StorageBinFixture.InWorld(p.storage == null ? p.gameObject : p.storage.gameObject, exterior, out _))))
+                .GroupBy(p => p.KPrefabID.PrefabTag).ToDictionary(g => g.Key, g => g.Sum(p => p.PrimaryElement.Mass));
+            float Competition(Pickupable p) => Math.Max(0, eligibleMass.TryGetValue(p.KPrefabID.PrefabTag, out float amount)
+                ? amount - (InRange(p) ? 10 : 0) : 0);
+            var filter = target.GetComponent<TreeFilterable>();
+            var donor = candidates.Where(p => (!isTile || p.PrimaryElement.ElementID == SimHashes.Glass) && p.ReservedAmount == 0 &&
+                p.UnreservedFetchAmount == p.PrimaryElement.Mass && p.PrimaryElement.Mass > 10 &&
+                includedK > p.PrimaryElement.Element.lowTemp + 1 && excludedK < p.PrimaryElement.Element.highTemp - 1 &&
+                filter != null && !filter.ContainsTag(p.KPrefabID.PrefabTag) && (isTile ? free > 5 : Competition(p) + 5 < free))
+                .OrderBy(Competition).ThenBy(p => InRange(p)).ThenBy(p => p.KPrefabID.InstanceID).FirstOrDefault();
+            if (donor == null)
+            {
+                choice["issue"] = isTile ? "No local unreserved Glass donor leaves headroom after competing stock." :
+                    "No local unreserved donor leaves headroom after competing stock.";
+                return;
+            }
+            int donorCell = Grid.PosToCell(donor.gameObject);
+            var occupied = new HashSet<int>(pickupables.Where(p => p.storage == null).Select(p => Grid.PosToCell(p.gameObject)));
+            foreach (var minion in Components.LiveMinionIdentities.Items)
+                if (minion != null) occupied.Add(Grid.PosToCell(minion.gameObject));
+            Grid.CellToXY(targetCell, out int x, out int y);
+            var cells = new List<int>();
+            for (int dy = -3; dy <= 3; dy++)
+            for (int dx = -4; dx <= 4; dx++)
+            {
+                int nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= Grid.WidthInCells || ny >= Grid.HeightInCells) continue;
+                int pos = Grid.XYToCell(nx, ny);
+                if (pos != targetCell && pos != donorCell && !occupied.Contains(pos) && Supported(pos, world) &&
+                    Grid.Objects[pos, (int)ObjectLayer.Building] == null) cells.Add(pos);
+            }
+            var pair = (from person in local
+                        let nav = person.GetComponent<Navigator>()
+                        from first in cells
+                        where nav.CanReach(first)
+                        from second in cells
+                        where first != second && InFetchArea(first, second) && nav.CanReach(second)
+                        orderby Distance(Grid.PosToCell(person.gameObject), first), Distance(targetCell, first) + Distance(targetCell, second),
+                            first, second, person.GetComponent<KPrefabID>().InstanceID
+                        select (person, first, second)).FirstOrDefault();
+            if (pair.person == null)
+            {
+                choice["issue"] = "No local Duplicant can reach both separate empty staging cells near the restored target.";
+                return;
+            }
+            var receipt = new JObject { ["status"] = "attempted", ["source"] = donor.KPrefabID.InstanceID, ["cell"] = donorCell,
+                ["world"] = world, ["gridWidth"] = Grid.WidthInCells, ["time"] = GameClock.Instance.GetTimeAsDouble(),
+                ["beforeKg"] = donor.PrimaryElement.Mass, ["beforeK"] = donor.PrimaryElement.Temperature,
+                ["reservedBefore"] = donor.ReservedAmount, ["includedCell"] = pair.first, ["excludedCell"] = pair.second,
+                ["localWorker"] = pair.person.GetComponent<KPrefabID>().InstanceID, ["competingEligibleKg"] = Competition(donor),
+                ["donorElement"] = donor.PrimaryElement.ElementID.ToString() };
+            choice["preparation"] = receipt;
+            choice["pairKind"] = "staged";
+            Pickupable? included = null, excluded = null;
+            try
+            {
+                included = PlaceParcel(donor, pair.first, world, includedK, receipt, "included");
+                excluded = PlaceParcel(donor, pair.second, world, excludedK, receipt, "excluded");
+                if (included == excluded || included.KPrefabID.InstanceID == excluded.KPrefabID.InstanceID)
+                    throw new InvalidOperationException("The two staged parcels do not have distinct native identities.");
+                receipt["donorAfterSplitK"] = donor.PrimaryElement.Temperature;
+                if ((float)receipt["donorAfterSplitK"]! != (float)receipt["beforeK"]!)
+                    throw new InvalidOperationException("The donor temperature changed during the immediate native split operations.");
+                staged.Add(new StagedPair(target, included, excluded, donor, pair.person, isTile, choice, receipt));
+            }
+            catch
+            {
+                ReleaseParcel(included);
+                ReleaseParcel(excluded);
+                throw;
+            }
+        }
+
+        private Pickupable PlaceParcel(Pickupable donor, int cell, int world, float kelvin, JObject receipt, string role)
+        {
+            if (!CanPrepare() || !Supported(cell, world) || donor.storage != null || donor.ReservedAmount != 0 ||
+                donor.UnreservedFetchAmount != donor.PrimaryElement.Mass || donor.PrimaryElement.Mass <= 5)
+                throw new InvalidOperationException("The authorized donor stock or staging cell changed.");
+            float pileK = donor.PrimaryElement.Temperature;
+            var parcel = donor.Take(5);
+            if (!CanPrepare() || parcel == null || parcel == donor || parcel.storage != null || parcel.KPrefabID == null ||
+                parcel.KPrefabID.InstanceID < 0 || parcel.PrimaryElement.ElementID != donor.PrimaryElement.ElementID ||
+                parcel.PrimaryElement.Mass != 5 || parcel.PrimaryElement.Temperature != pileK || parcel.ReservedAmount != 0)
+                throw new InvalidOperationException("Native splitting did not return a distinct unreserved 5 kg parcel.");
+            receipt[role] = parcel.KPrefabID.InstanceID;
+            receipt[role + "BeforeK"] = parcel.PrimaryElement.Temperature;
+            // Protect only the newly created parcel during native cell-change, then remove the guard before normal fetching.
+            try
+            {
+                parcel.prevent_absorb_until_stored = true;
+                parcel.PrimaryElement.Temperature = kelvin;
+                receipt[role + "AppliedK"] = parcel.PrimaryElement.Temperature;
+                if ((float)receipt[role + "AppliedK"]! != kelvin)
+                    throw new InvalidOperationException("The staged parcel did not take its prescribed temperature.");
+                parcel.transform.SetPosition(Grid.CellToPosCBC(cell, Grid.SceneLayer.Ore));
+            }
+            catch { ReleaseParcel(parcel); throw; }
+            return parcel;
+        }
+
+        private void ReleaseParcel(Pickupable? parcel)
+        {
+            if (parcel != null && CanPrepare()) parcel.prevent_absorb_until_stored = false;
+        }
+
+        private void ObserveStaged()
+        {
+            foreach (var pair in staged.ToArray())
+            {
+                var receipt = pair.Receipt;
+                double now = GameClock.Instance.GetTimeAsDouble();
+                if (!CanPrepare()) return;
+                double started = (double)receipt["time"]!;
+                bool expired = now - started >= SettleSeconds || Time.realtimeSinceStartup >= pair.WallDeadline;
+                int world = (int)receipt["world"]!, includedCell = (int)receipt["includedCell"]!, excludedCell = (int)receipt["excludedCell"]!;
+                if (pair.Included == null || pair.Excluded == null || pair.Donor == null || pair.Witness == null)
+                {
+                    ReleaseParcel(pair.Included);
+                    ReleaseParcel(pair.Excluded);
+                    pair.Choice["issue"] = "A staged parcel, donor or local witness disappeared before native cell registration.";
+                    staged.Remove(pair);
+                    continue;
+                }
+                if (expired || now <= started || pair.Included.GetCell() != includedCell || pair.Excluded.GetCell() != excludedCell)
+                {
+                    if (!expired) continue;
+                    receipt["includedNativeCell"] = pair.Included.GetCell();
+                    receipt["excludedNativeCell"] = pair.Excluded.GetCell();
+                    pair.Choice["issue"] = now <= started ? "No native simulation tick advanced before the staging deadline." :
+                        "The staged pickups did not both register in their assigned native cells before the staging deadline.";
+                    ReleaseParcel(pair.Included);
+                    ReleaseParcel(pair.Excluded);
+                    staged.Remove(pair);
+                    continue;
+                }
+                receipt["includedNativeCell"] = pair.Included.GetCell(); receipt["excludedNativeCell"] = pair.Excluded.GetCell();
+                receipt["donorAfterCell"] = Grid.PosToCell(pair.Donor.gameObject);
+                receipt["afterKg"] = pair.Donor.PrimaryElement.Mass; receipt["afterK"] = pair.Donor.PrimaryElement.Temperature;
+                receipt["reservedAfter"] = pair.Donor.ReservedAmount; receipt["settledAt"] = now;
+                var nav = pair.Witness.GetComponent<Navigator>();
+                bool local = StorageBinFixture.InWorld(pair.Witness.gameObject, world, out _);
+                bool Measure(Pickupable parcel, int cell, string role)
+                {
+                    var element = parcel.PrimaryElement;
+                    receipt[role + "Kg"] = element.Mass; receipt[role + "AfterK"] = element.Temperature;
+                    receipt[role + "Reserved"] = parcel.ReservedAmount;
+                    receipt[role + "Marked"] = parcel.KPrefabID.HasTag(GameTags.Garbage) || parcel.KPrefabID.HasTag(GameTags.MarkedForMove);
+                    receipt[role + "Supported"] = Supported(cell, world);
+                    receipt[role + "Reachable"] = local && nav != null && nav.CanReach(cell);
+                    float measuredK = element.Temperature;
+                    int low = (int)pair.Choice["lowK"]!, high = (int)pair.Choice["highK"]!;
+                    bool rightTemperature = Finite(measuredK) && (role == "included" ? (int)measuredK >= low && (int)measuredK < high : (int)measuredK >= high);
+                    return parcel.KPrefabID.InstanceID == (int)receipt[role]! && parcel.storage == null && Grid.PosToCell(parcel.gameObject) == cell &&
+                        element.Mass == 5 && rightTemperature &&
+                        element.ElementID == pair.Donor.PrimaryElement.ElementID && parcel.ReservedAmount == 0 && parcel.UnreservedFetchAmount == 5 &&
+                        (bool?)receipt[role + "Marked"] == false && (bool?)receipt[role + "Supported"] == true && (bool?)receipt[role + "Reachable"] == true;
+                }
+                // Native Split inherits any clearing status. Cancel marks on the two new objects, never on the donor.
+                pair.Included.GetComponent<Clearable>().CancelClearing();
+                if (!CanPrepare()) return;
+                pair.Excluded.GetComponent<Clearable>().CancelClearing();
+                bool included = Measure(pair.Included, includedCell, "included"), excluded = Measure(pair.Excluded, excludedCell, "excluded");
+                if (!CanPrepare()) return;
+                ReleaseParcel(pair.Included);
+                ReleaseParcel(pair.Excluded);
+                staged.Remove(pair);
+                if (!included || !excluded || pair.Donor.KPrefabID.InstanceID != (int)receipt["source"]! ||
+                    (int)receipt["donorAfterCell"]! != (int)receipt["cell"]! ||
+                    Math.Abs((float)receipt["beforeKg"]! - (float)receipt["afterKg"]! - 10) > 0.01f ||
+                    !Finite((float)receipt["afterK"]!) || pair.Donor.ReservedAmount != 0)
+                {
+                    pair.Choice["issue"] = "Native settlement did not preserve the staged parcel identities, positions, temperatures and donor balance.";
+                    continue;
+                }
+                receipt["status"] = "applied";
+                pair.Choice["excluded"] = Source(pair.Excluded);
+                int donorK = (int)pair.Donor.PrimaryElement.Temperature, originalK = (int)(float)receipt["beforeK"]!;
+                int minimum = (int)pair.Choice["lowK"]!, maximum = (int)pair.Choice["highK"]!;
+                Pickupable? alternate = donorK >= minimum && donorK < maximum && originalK >= minimum && originalK < maximum ? pair.Donor : null;
+                OfferMaterial(pair.Target, pair.IsTile, pair.Choice, pair.Included, pair.Excluded, alternate);
+            }
+        }
+
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private static bool Supported(int cell, int world)
+        {
+            int floor = Grid.CellBelow(cell);
+            return Grid.IsValidCell(cell) && Grid.WorldIdx[cell] == world && !Grid.Solid[cell] &&
+                Grid.IsValidCell(floor) && Grid.WorldIdx[floor] == world && Grid.Solid[floor];
+        }
+
+        private static bool InFetchArea(int root, int cell)
+        {
+            Grid.CellToXY(root, out int x, out int y);
+            Grid.CellToXY(cell, out int cx, out int cy);
+            return cx - x >= -3 && cx - x <= 5 && cy - y >= -3 && cy - y <= 5;
+        }
+
+        private static int Distance(int first, int second)
+        {
+            Grid.CellToXY(first, out int x, out int y);
+            Grid.CellToXY(second, out int sx, out int sy);
+            return Math.Abs(x - sx) + Math.Abs(y - sy);
         }
 
         private Pickupable PrepareExcludedSplit(Pickupable source, int world, float wantedK, JObject receipt)
@@ -265,6 +524,8 @@ namespace OniPlayerTests
             if (craft == null || worker == null || Facts["order"] == null) return;
             if (craft.Status != Clustercraft.CraftStatus.Grounded || craft.ModuleInterface.IsLaunchRequested()) Facts["groundedThroughout"] = false;
             if (!CanPrepare()) return;
+            try { ObserveStaged(); }
+            catch (InvalidOperationException ex) { Facts["issue"] = ex.Message; }
             if (Facts["enteredAt"] == null && StorageBinFixture.InWorld(worker.gameObject, inside, out int cell))
             {
                 Facts["enteredAt"] = GameClock.Instance.GetTimeAsDouble();

@@ -30,8 +30,9 @@ namespace OniPlayerTests
         private readonly int world, binId, cell, low, high, coldId, hotId, seconds;
         private readonly Dictionary<int, int> lineage = new Dictionary<int, int>();
         private readonly Dictionary<int, ConstructionStack> constructionStacks = new Dictionary<int, ConstructionStack>();
-        private readonly Dictionary<Storage, (int Included, int Excluded)> reloadSources = new Dictionary<Storage, (int, int)>();
+        private readonly Dictionary<Storage, (int Included, int Excluded, int Donor)> reloadSources = new Dictionary<Storage, (int, int, int)>();
         private readonly HashSet<int> reloadRefusals = new HashSet<int>();
+        private int filterEventSequence;
         private MethodInfo? reloadGate, reloadReach, reloadCandidate, reloadSweep;
         private readonly Dictionary<int, int> parentStack = new Dictionary<int, int>();
         private readonly HashSet<int> mixedStacks = new HashSet<int>();
@@ -105,18 +106,21 @@ namespace OniPlayerTests
         private bool Tracks(Storage destination) => destination != null &&
             (destination == storage || (phase == "bounded" && destination == alternateStorage));
 
-        internal static void MarkReloadSources(Storage target, Pickupable included, Pickupable excluded)
+        internal static void MarkReloadSources(Storage target, Pickupable included, Pickupable excluded, Pickupable? donor = null)
         {
             var trial = active;
             if (trial?.persistence?.VerifyReloadedFilter != true || !Live || !trial.Tracks(target) ||
                 trial.reloadSources.ContainsKey(target))
                 throw new InvalidOperationException("The private restored target is no longer available for source attribution.");
-            int allowed = Id(included), refused = Id(excluded);
-            if (allowed < 0 || refused < 0 || allowed == refused || trial.lineage.ContainsKey(allowed) || trial.lineage.ContainsKey(refused))
+            int allowed = Id(included), refused = Id(excluded), donorId = donor == null ? -1 : Id(donor);
+            if (allowed < 0 || refused < 0 || allowed == refused || trial.lineage.ContainsKey(allowed) || trial.lineage.ContainsKey(refused) ||
+                (donor != null && (!trial.persistence.StageRefusalPiles || donorId < 0 || donorId == allowed || donorId == refused ||
+                    trial.lineage.ContainsKey(donorId))))
                 throw new InvalidOperationException("The restored filter controls require distinct, unambiguous pile identities.");
             trial.lineage.Add(allowed, allowed);
             trial.lineage.Add(refused, refused);
-            trial.reloadSources.Add(target, (allowed, refused));
+            if (donorId >= 0) trial.lineage.Add(donorId, donorId);
+            trial.reloadSources.Add(target, (allowed, refused, donorId));
         }
 
         internal static void StartConstruction(string attempt, JObject plan, Assembly product, ConstructionFixture fixture, Func<bool> owns, out StorageDeliveryTrial? installed)
@@ -502,6 +506,7 @@ namespace OniPlayerTests
                 ["allowed"] = result, ["originalRan"] = originalRan, ["filterState"] = state, ["time"] = Now, ["eligibilityRoute"] = route };
             if (loosePickup.HasValue) decision["loosePickup"] = loosePickup.Value;
             if (markedForMove.HasValue) decision["markedForMove"] = markedForMove.Value;
+            if (persistence.StageRefusalPiles) decision["filterEventSequence"] = ++filterEventSequence;
             decisions.Add(decision);
         }
 
@@ -836,6 +841,7 @@ namespace OniPlayerTests
                     recorded["assignmentWorld"] = job?.AssignmentWorld ?? -1;
                     recorded["workerWorldAtDeposit"] = job == null ? -1 : (int)Grid.WorldIdx[Grid.PosToCell(job.Actor)];
                     if (t.persistence.VerifyReloadedFilter) recorded["filterState"] = __state.FilterState;
+                    if (t.persistence.StageRefusalPiles) recorded["filterEventSequence"] = ++t.filterEventSequence;
                     if (job != null && job.Phase == t.phase && __state.NativeTakeStore)
                     {
                         if (__instance == t.storage) t.coldDelivered = true; else t.hotDelivered = true;
@@ -875,7 +881,10 @@ namespace OniPlayerTests
             (coldDelivered && hotDelivered && boarding.HasSelectedDeposits(transfers.Concat(fallbackTransfers)) &&
                 (persistence?.VerifyReloadedFilter != true ||
                     (reloadSources.Count == 2 && reloadRefusals.Count == 2 && reloadSources.All(r =>
-                        (r.Key == storage ? transfers : fallbackTransfers).Any(t => (int?)t["source"] == r.Value.Included &&
+                        (r.Key == storage ? transfers : fallbackTransfers).Any(t => ((int?)t["source"] == r.Value.Included ||
+                            (r.Value.Donor >= 0 && (int?)t["source"] == r.Value.Donor && decisions.Any(d =>
+                                (int?)d["binId"] == (int?)t["binId"] && (bool?)d["allowed"] == false && (bool?)d["afterProduct"] == false &&
+                                (int?)d["filterEventSequence"] < (int?)t["filterEventSequence"]))) &&
                             (bool?)t["nativeTakeStore"] == true && (bool?)t["filterState"]?["settled"] == true &&
                             (float?)t["filterState"]?["freeKg"] > 0)))));
 

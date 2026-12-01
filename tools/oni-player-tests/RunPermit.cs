@@ -59,9 +59,10 @@ namespace OniPlayerTests
             if ((scenario == save) != (savePlan != null)) return null;
             if (savePlan != null)
             {
-                foreach (string flag in new[] { "verifyReloadedFilter", "prepareRefusalPiles" })
+                foreach (string flag in new[] { "verifyReloadedFilter", "prepareRefusalPiles", "stageRefusalPiles", "boardForSupply" })
                     if (savePlan[flag] != null && savePlan[flag]!.Type != JTokenType.Boolean) return null;
-                if (((bool?)savePlan["prepareRefusalPiles"] == true && (bool?)savePlan["verifyReloadedFilter"] != true) ||
+                if (((bool?)savePlan["stageRefusalPiles"] == true && (bool?)savePlan["prepareRefusalPiles"] != true) ||
+                    ((bool?)savePlan["prepareRefusalPiles"] == true && (bool?)savePlan["verifyReloadedFilter"] != true) ||
                     ((bool?)savePlan["verifyReloadedFilter"] == true && (bool?)savePlan["boardForSupply"] != true)) return null;
                 if (savePlan["boardForSupply"] != null && (savePlan["boardForSupply"]!.Type != JTokenType.Boolean ||
                     ((bool)savePlan["boardForSupply"]! && (savePlan["tiles"] as JArray)?.Count != 1))) return null;

@@ -26,6 +26,7 @@ namespace OniPlayerTests
         internal Storage? TileStorage { get; private set; }
         internal bool VerifyReloadedFilter => (bool?)plan["verifyReloadedFilter"] == true;
         internal bool PrepareRefusalPiles => (bool?)plan["prepareRefusalPiles"] == true;
+        internal bool StageRefusalPiles => (bool?)plan["stageRefusalPiles"] == true;
         internal Clustercraft? SupplyCraft { private get; set; }
         internal readonly JObject Facts = new JObject();
         private int menuCount;
