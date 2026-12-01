@@ -152,7 +152,35 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("filter-controls-missing", "passed", "passed", "passed")]
     public async Task Evaluate_SeparatesProducerDataSerializedBytesAndSupplies(string test, string first, string roundTrip, string supplies)
     {
-        string sha = new('a',64), colony = new('b',64), other = new('c',64), otherSha = new('d',64), outputSha = new('e',64);
+        var (p, facts, disk) = CreatePersistenceCase(test);
+        bool filterControls = test.StartsWith("filter-controls-", StringComparison.Ordinal);
+        var observed = SaveReloadEvidence.Evaluate(p, facts, disk, 764961, SaveReloadEvidence.EvaluationVersion(p));
+        await Assert.That((observed.FirstLoad.Status, observed.RoundTrip.Status, observed.Deliveries.Status)).IsEqualTo((first, roundTrip, supplies));
+        if (test == "current-different-build")
+        {
+            string? mismatch = p.ProducerBuildMismatch(764961);
+            await Assert.That(mismatch).Contains("764025");
+            await Assert.That(mismatch).Contains("764961");
+            await Assert.That(observed.FirstLoad.Reason).IsEqualTo(mismatch);
+            foreach (int historicalVersion in new[] { 1, 2 })
+                await Assert.That(SaveReloadEvidence.Evaluate(p, facts, disk, 764961, historicalVersion).Combined.Status).IsEqualTo("passed");
+        }
+        else
+            await Assert.That(p.ProducerBuildMismatch(764961)).IsNull();
+        if (filterControls)
+        {
+            string expected = test == "filter-controls-missing" ? "inconclusive" : "passed";
+            await Assert.That(observed.ReloadedFilter!.Status).IsEqualTo(expected);
+            await Assert.That(observed.Combined.Status).IsEqualTo(expected);
+            await Assert.That(() => SaveReloadEvidence.Evaluate(p, facts, disk, 764961, 3)).Throws<InvalidDataException>();
+        }
+    }
+
+    internal static (SaveReloadPlan Plan, JsonElement Facts, JsonElement Checkpoint) CreatePersistenceCase(
+        string test, string? sourceHash = null, string? sentinelHash = null)
+    {
+        string sha = sourceHash ?? new string('a',64), colony = new('b',64), other = new('c',64),
+            otherSha = sentinelHash ?? new string('d',64), outputSha = new('e',64);
         var b = new SavedRole(10, 5, 6, true, 0, 303);
         var t = test is "legacy-absent-tile" or "filter-controls-legacy" ? new SavedRole(20, 7, 8, false, null, null) : new SavedRole(20, 7, 8, true, 265, 300);
         var p = new SaveReloadPlan("legacy", 679336, sha, colony, other, otherSha, b, [t], null, 30);
@@ -200,25 +228,6 @@ public sealed class SaveReloadEvidenceTests
             targets = new[] { new { savedId = 10, x = 5, y = 6, prefab = "StorageLocker", hasStoredLimit = true, lowK = 245, highK = 315 },
                 new { savedId = 20, x = 7, y = 8, prefab = "StorageTile", hasStoredLimit = true, lowK = 283, highK = 323 } } });
         if (test == "sentinel-stopped-on-mismatch") facts = JsonSerializer.SerializeToElement(new { before, written, sentinel, checkpointSha256 = outputSha });
-        var observed = SaveReloadEvidence.Evaluate(p, facts, disk, 764961, SaveReloadEvidence.EvaluationVersion(p));
-        await Assert.That((observed.FirstLoad.Status, observed.RoundTrip.Status, observed.Deliveries.Status)).IsEqualTo((first, roundTrip, supplies));
-        if (test == "current-different-build")
-        {
-            string? mismatch = p.ProducerBuildMismatch(764961);
-            await Assert.That(mismatch).Contains("764025");
-            await Assert.That(mismatch).Contains("764961");
-            await Assert.That(observed.FirstLoad.Reason).IsEqualTo(mismatch);
-            foreach (int historicalVersion in new[] { 1, 2 })
-                await Assert.That(SaveReloadEvidence.Evaluate(p, facts, disk, 764961, historicalVersion).Combined.Status).IsEqualTo("passed");
-        }
-        else
-            await Assert.That(p.ProducerBuildMismatch(764961)).IsNull();
-        if (filterControls)
-        {
-            string expected = test == "filter-controls-missing" ? "inconclusive" : "passed";
-            await Assert.That(observed.ReloadedFilter!.Status).IsEqualTo(expected);
-            await Assert.That(observed.Combined.Status).IsEqualTo(expected);
-            await Assert.That(() => SaveReloadEvidence.Evaluate(p, facts, disk, 764961, 3)).Throws<InvalidDataException>();
-        }
+        return (p, facts, disk);
     }
 }

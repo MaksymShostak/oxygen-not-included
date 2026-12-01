@@ -27,6 +27,15 @@ public sealed class ConstructionDeliveryTests
     [Arguments(false, "cleanup-failure", "failed")]
     public async Task Evaluate_RequiresEffectiveStartupAndAttributedConstructionSupply(bool enabled, string trial, string expected)
     {
+        var (p, settings, row) = CreateConstructionCase(enabled, trial);
+        var result = ConstructionDelivery.Evaluate(p, settings, row, 0, 97);
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (trial == "hot-and-unattributed")
+            await Assert.That(ConstructionDelivery.Evaluate(p, settings, row, 0, 97, 1).Status).IsEqualTo("inconclusive");
+    }
+
+    internal static (ConstructionPlan Plan, JsonElement Settings, JsonElement Observations) CreateConstructionCase(bool enabled, string trial)
+    {
         var p = Plan(enabled);
         var runtime = new { enabled, lowK = 223, highK = 318 };
         var settings = new { runtime, saved = runtime with { enabled = trial == "pending-restart" ? !enabled : enabled }, currentSchema = true };
@@ -48,10 +57,7 @@ public sealed class ConstructionDeliveryTests
         var row = JsonSerializer.SerializeToElement(new { ready = true, lost = false, cleanupFailed = trial == "cleanup-failure", startTime = 99, endTime = enabled && trial != "short-window" ? 144 : 120,
             setup = new { nativeTryPlace = true, selectedBlueprint = "InsulationTile", initialSiteKg = 0, settings, site, workers = new[] { 25 }, piles, fetchListCompleteTime = 109 },
             decisions = trial == "no-refusal" || !enabled ? [] : new[] { decision }, transfers = moves });
-        var result = ConstructionDelivery.Evaluate(p, JsonSerializer.SerializeToElement(settings), row, 0, 97);
-        await Assert.That(result.Status).IsEqualTo(expected);
-        if (trial == "hot-and-unattributed")
-            await Assert.That(ConstructionDelivery.Evaluate(p, JsonSerializer.SerializeToElement(settings), row, 0, 97, 1).Status).IsEqualTo("inconclusive");
+        return (p, JsonSerializer.SerializeToElement(settings), row);
     }
 
     [Test]

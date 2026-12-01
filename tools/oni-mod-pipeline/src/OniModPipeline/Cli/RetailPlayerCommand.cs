@@ -54,6 +54,36 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreateInspectResultCommand());
         command.Subcommands.Add(CreateLogReview());
         command.Subcommands.Add(CreateLogSetReview());
+        command.Subcommands.Add(CreateReleaseQualification());
+        return command;
+    }
+
+    private static Command CreateReleaseQualification()
+    {
+        var command = new Command("qualify-release", "Replay the six contributing players and save a private external qualification bundle.");
+        var candidate = new Option<string>("--candidate") { Required = true };
+        var digest = new Option<string>("--candidate-digest") { Required = true };
+        var fixtures = new Option<string>("--fixture-manifest") { Required = true, Description = "Candidate-approved retail fixture manifest." };
+        var results = new Option<string[]>("--result") { Required = true, AllowMultipleArgumentsPerToken = true, Arity = ArgumentArity.OneOrMore };
+        var logs = new Option<string[]>("--log") { Required = true, AllowMultipleArgumentsPerToken = true, Arity = ArgumentArity.OneOrMore };
+        var output = new Option<string>("--private-output") { Required = true, Description = "New private directory outside the candidate, including the original six logs." };
+        foreach (Option option in new Option[] { candidate, digest, fixtures, results, logs, output }) command.Options.Add(option);
+        command.SetAction(async (args, token) =>
+        {
+            try
+            {
+                var proof = await RetailAcceptanceEvidence.CaptureAsync(args.GetValue(candidate)!, args.GetValue(digest)!,
+                    args.GetValue(fixtures)!, args.GetValue(results)!, args.GetValue(logs)!, args.GetValue(output)!, token).ConfigureAwait(false);
+                args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { proof.Candidate, proof.EvidenceSha256,
+                    proof.CheckIds, manifest = Path.Combine(Path.GetFullPath(args.GetValue(output)!), RetailAcceptanceEvidence.ManifestName) }, StorageBinDelivery.Wire));
+                return (int)PipelineExitCode.Success;
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
+            {
+                args.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
         return command;
     }
 
@@ -160,7 +190,8 @@ internal static class RetailPlayerCommand
                     {
                         saveControls = SaveReloadEvidence.Reassess(record); controls = saveControls;
                         outcome = RetailTerminalEvidence.Read(record).Evaluate(saveControls.Gameplay.Combined);
-                        version = SaveReloadEvidence.CurrentEvaluationVersion;
+                        var savedPlan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing save roles.");
+                        version = SaveReloadEvidence.EvaluationVersion(savedPlan);
                     }
                     else if (result.GetValue(scenario) == SupportDialogEvidence.Scenario)
                     {
@@ -305,7 +336,9 @@ internal static class RetailPlayerCommand
         var sentinelHash = new Option<string>("--intervening-sha256") { Required = true };
         var savedNotice = new Option<bool>("--acknowledge-saved-mod-notice") { Description = "Allow only the verified original informational OK for saved mod differences during this round trip." };
         var board = new Option<bool>("--prepare-rocket-supply") { Description = "Prepare the specified restored tile and bin in this private copy using existing materials and one ordinary Duplicant boarding order. Requires --tile-id." };
-        if (save) foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board }) smoke.Options.Add(option);
+        var verifyFilter = new Option<bool>("--verify-reloaded-filter") { Description = "Require product-attributed out-of-range refusal and in-range Duplicant supply at both restored storage targets. Requires --prepare-rocket-supply and --tile-id." };
+        var preparePiles = new Option<bool>("--prepare-refusal-piles") { Description = "Allow a small unreserved same-material split to be warmed in the private trial copy when a natural refusal control is missing. Enables --verify-reloaded-filter." };
+        if (save) foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board, verifyFilter, preparePiles }) smoke.Options.Add(option);
         smoke.SetAction(async (result, token) =>
         {
             if (!OperatingSystem.IsWindows())
@@ -323,7 +356,8 @@ internal static class RetailPlayerCommand
                     "enabled" => true, "disabled" => false, _ => throw new InvalidDataException("Choose the enabled or disabled startup arm.") },
                     result.GetValue(basis)!, result.GetValue(cell), result.GetValue(seconds)) : null;
                 var persistence = save ? new SaveReloadSelection(result.GetValue(fixtureKind)!, result.GetValue(binId), result.GetValue(tileId),
-                    result.GetValue(sentinel)!, result.GetValue(sentinelHash)!, result.GetValue(seconds), result.GetValue(savedNotice), result.GetValue(board)) : null;
+                    result.GetValue(sentinel)!, result.GetValue(sentinelHash)!, result.GetValue(seconds), result.GetValue(savedNotice), result.GetValue(board),
+                    result.GetValue(verifyFilter) || result.GetValue(preparePiles), result.GetValue(preparePiles)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

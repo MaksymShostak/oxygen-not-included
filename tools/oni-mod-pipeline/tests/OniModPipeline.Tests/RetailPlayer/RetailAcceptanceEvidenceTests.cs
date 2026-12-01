@@ -1,0 +1,264 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MaksymShostak.OniModPipeline.Cli;
+using MaksymShostak.OniModPipeline.ContentIntegrity;
+using MaksymShostak.OniModPipeline.ModInstallation;
+using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.Cli;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
+using MaksymShostak.OniModPipeline.Tests.ReleaseCandidates;
+
+namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
+
+public sealed class RetailAcceptanceEvidenceTests
+{
+    private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    internal static readonly string TestFixtureManifest = JsonSerializer.Serialize(new
+    {
+        fixtures = new[]
+        {
+            new { id = "blueprints-delivery", sha256 = Hash("delivery source"), producerBuild = 764961, bytes = 1000 },
+            new { id = "blueprints-intervening", sha256 = Hash("intervening source"), producerBuild = 744825, bytes = 1200 },
+            new { id = "proto-current", sha256 = Hash("current source"), producerBuild = 764961, bytes = 1300 },
+            new { id = "proto-legacy", sha256 = Hash("legacy source"), producerBuild = 679336, bytes = 1400 }
+        }
+    });
+    internal static string TestFixtureManifestSha256 => Hash(TestFixtureManifest);
+
+    // Test-only compact observations for recorder serialization and verifier tests; no retail process is claimed.
+    internal static RetailAcceptanceProof ValidProof(RetailAcceptanceCandidate candidate)
+    {
+        var player = new RetailRunIdentity(764961, Hash("runtime"), Hash("qa"), Hash("dlc"), Hash("mods"));
+        var runs = RetailAcceptanceProof.Roles.Select((role, i) =>
+        {
+            bool save = role.StartsWith("save-", StringComparison.Ordinal);
+            string kind = role == "save-current" ? "current" : "legacy";
+            var restored = save ? new RetailRestoredColony(kind == "current" ? 764961 : 679336,
+                Hash("Proto"), Hash("intervening source"), Hash("Blueprints"), Hash("checkpoint " + role), 2,
+                new(32, 0, 40, 245, 315), new(44, 9, 88, 283, 323)) : null;
+            var log = new RetailLogProof(Hash("log " + role), 1024, 25, new(2, 4, 6, 8, role == "side-screen" ? 8 : 10, 14, 17));
+            return new RetailAcceptanceRun(role, Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"), 101 + i,
+                DateTimeOffset.UnixEpoch.AddDays(1), Hash(save ? kind + " source" : "delivery source"), Hash("result " + role), player, log,
+                role.StartsWith("construction-", StringComparison.Ordinal) ? new string('a',32) : null, restored);
+        });
+        return RetailAcceptanceProof.Create(candidate, TestFixtureManifest, runs, Hash("synthetic private bundle"));
+    }
+
+    private static RetailAcceptanceCandidate Candidate() => new("20261201T120000.0000000Z-0123456789abcdef",
+        Hash("candidate"), Hash("product"), Hash("compile reference"), Hash("provenance"), TestFixtureManifestSha256);
+
+    [Test]
+    [Arguments("round-trip")]
+    [Arguments("different-run")]
+    [Arguments("different-log")]
+    [Arguments("reused-process")]
+    [Arguments("ordinary-tile")]
+    [Arguments("different-fixture")]
+    [Arguments("different-loadout")]
+    [Arguments("missing-quit")]
+    public async Task EmbeddedProof_RechecksTheFrozenInputsAndSixProcessRoles(string trial)
+    {
+        var candidate = Candidate();
+        var original = ValidProof(candidate);
+        var proof = JsonSerializer.Deserialize<RetailAcceptanceProof>(JsonSerializer.Serialize(original, StorageBinDelivery.Wire), StorageBinDelivery.Wire)!;
+        if (trial == "round-trip")
+        {
+            proof.Validate(candidate);
+            await Assert.That(proof.CheckIds.Count).IsEqualTo(7);
+            return;
+        }
+        if (trial == "different-run") candidate = candidate with { RunId = "20261201T130000.0000000Z-0123456789abcdef" };
+        var run = proof.Runs[0];
+        proof.Runs[0] = trial switch
+        {
+            "different-log" => run with { Log = run.Log with { Sha256 = Hash("replacement") } },
+            "reused-process" => run with { ProcessId = proof.Runs[1].ProcessId, StartedUtc = proof.Runs[1].StartedUtc },
+            "ordinary-tile" => run with { Role = "tile" },
+            "different-fixture" => run with { FixtureSha256 = Hash("another save") },
+            "different-loadout" => run with { Player = run.Player with { OrderedModsSha256 = Hash("other loadout") } },
+            "missing-quit" => run with { Log = run.Log with { Markers = run.Log.Markers with { Quit = 0 } } },
+            _ => run
+        };
+        await Assert.That(() => proof.Validate(candidate)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task OpenedManifest_RejectsReplacedOrIncompleteInput()
+    {
+        using var root = new TemporaryDirectory();
+        string path = root.GetPath(RetailAcceptanceEvidence.ManifestName);
+        await File.WriteAllTextAsync(path, "{}");
+        var selected = RetailAcceptanceEvidence.Read(path);
+        await Assert.That(async () => await selected.VerifyAsync(Candidate(), CancellationToken.None)).Throws<InvalidDataException>();
+        await File.WriteAllTextAsync(path, "{ }");
+        var changed = await Assert.That(async () => await selected.VerifyAsync(Candidate(), CancellationToken.None)).Throws<InvalidDataException>();
+        await Assert.That(changed!.Message).Contains("changed");
+    }
+
+    [Test]
+    [Arguments("complete")]
+    [Arguments("different-run")]
+    [Arguments("wrong-provenance")]
+    [Arguments("stale-fixture")]
+    [Arguments("different-loadout")]
+    [Arguments("reused-process")]
+    [Arguments("no-tile-refusal")]
+    [Arguments("old-save-evaluation")]
+    [Arguments("overlapping-ui")]
+    [Arguments("changed-log")]
+    [Arguments("bound-log-failure")]
+    [Arguments("changed-fixture-policy")]
+    [Arguments("missing-role")]
+    [Arguments("output-in-candidate")]
+    public async Task QualifyRelease_ReplaysTheSixOriginalProcessesAndLogs(string trial)
+    {
+        await using var release = await CandidateFixture.CreateMixedAsync();
+        using var root = new TemporaryDirectory();
+        var (candidate, output, outcome) = await InvokeSyntheticBuilderAsync(release, root.Path, trial);
+        if (trial != "complete")
+        {
+            await Assert.That(outcome.ExitCode).IsNotEqualTo(0);
+            await Assert.That(Directory.Exists(output)).IsFalse();
+            return;
+        }
+        await Assert.That(outcome.ExitCode).IsEqualTo(0).Because(outcome.StandardError);
+        await Assert.That(outcome.StandardOutput).DoesNotContain("private diagnostic detail");
+        var evidence = RetailAcceptanceEvidence.Read(output);
+        var proof = await evidence.VerifyAsync(candidate, CancellationToken.None);
+        await Assert.That(proof.CheckIds.Count).IsEqualTo(7);
+        await Assert.That(proof.Runs.Select(r => r.Role).Distinct().Count()).IsEqualTo(6);
+        await Assert.That(File.Exists(release.Layout.AcceptanceTestResultsPath)).IsFalse();
+        // A private member can move with the complete bundle; editing any captured file invalidates its replay.
+        string relocated = root.GetPath("relocated");
+        Directory.Move(output, relocated);
+        string manifest = Path.Combine(relocated, RetailAcceptanceEvidence.ManifestName);
+        evidence = RetailAcceptanceEvidence.Read(manifest);
+        await Assert.That((await evidence.VerifyAsync(candidate, CancellationToken.None)).EvidenceSha256).IsEqualTo(proof.EvidenceSha256);
+        await File.AppendAllTextAsync(manifest, "\n");
+        await Assert.That(async () => await evidence.VerifyAsync(candidate, CancellationToken.None)).Throws<InvalidDataException>();
+        evidence = RetailAcceptanceEvidence.Read(manifest);
+        await Assert.That((await evidence.VerifyAsync(candidate, CancellationToken.None)).EvidenceSha256).IsNotEqualTo(proof.EvidenceSha256);
+        await File.AppendAllTextAsync(Path.Combine(relocated, candidate.ContentDigest, proof.Runs[0].AttemptId, "result.json"), " ");
+        await Assert.That(async () => await evidence.VerifyAsync(candidate, CancellationToken.None)).Throws<InvalidDataException>();
+    }
+
+    internal static async Task<string> CaptureSyntheticBundleAsync(CandidateFixture candidate, string externalRoot)
+    {
+        var (_, output, outcome) = await InvokeSyntheticBuilderAsync(candidate, externalRoot, "complete");
+        await Assert.That(outcome.ExitCode).IsEqualTo(0).Because(outcome.StandardError);
+        return output;
+    }
+
+    private static async Task<(RetailAcceptanceCandidate Candidate, string Output, CommandInvocation Outcome)> InvokeSyntheticBuilderAsync(
+        CandidateFixture release, string externalRoot, string trial)
+    {
+        Directory.CreateDirectory(externalRoot);
+        var source = await ModInstaller.ReadCandidateSourceAsync(release.Root, new ContentHasher(), CancellationToken.None, requireIndexedProvenance: true);
+        var candidate = RetailAcceptanceCandidate.From(source);
+        string policy = Path.Combine(externalRoot, "fixtures.json");
+        await File.WriteAllTextAsync(policy, TestFixtureManifest);
+        var results = new List<string>();
+        var logs = new List<string>();
+        int i = 0;
+        foreach (string role in RetailAcceptanceProof.Roles)
+        {
+            string attempt = Guid.NewGuid().ToString("N");
+            string folder = Directory.CreateDirectory(Path.Combine(externalRoot, "source", candidate.ContentDigest, attempt)).FullName;
+            string resultPath = Path.Combine(folder, "result.json"), logPath = Path.Combine(folder, "Player.log");
+            await WriteSyntheticRun(candidate, role, attempt, ++i, resultPath, logPath, trial);
+            results.Add(resultPath);
+            logs.Add(logPath);
+        }
+        if (trial == "changed-log") await File.AppendAllTextAsync(logs[0], "later diagnostic\n");
+        if (trial == "changed-fixture-policy") await File.AppendAllTextAsync(policy, "\n");
+        if (trial == "missing-role") { results.RemoveAt(5); logs.RemoveAt(5); }
+        string output = trial == "output-in-candidate" ? Path.Combine(release.Root, "private") : Path.Combine(externalRoot, "private");
+        var args = new List<string> { "test-in-game", "qualify-release", "--candidate", release.Root, "--candidate-digest", candidate.ContentDigest,
+            "--fixture-manifest", policy, "--private-output", output, "--result" };
+        args.AddRange(results); args.Add("--log"); args.AddRange(logs);
+        var outcome = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(), args.ToArray());
+        return (candidate, output, outcome);
+    }
+
+    private static async Task WriteSyntheticRun(RetailAcceptanceCandidate candidate, string role, string attempt, int i,
+        string resultPath, string logPath, string trial)
+    {
+        const int gameBuild = 764961;
+        string fixtureSha = Hash(trial == "stale-fixture" && i == 1 ? "another source" : "delivery source");
+        string scenario;
+        string progress;
+        string completion;
+        var fields = new Dictionary<string, object?>();
+        SmokeVerdict verdict;
+        if (role == "bin")
+        {
+            scenario = StorageBinDelivery.Scenario; progress = "bounded storage-bin trial "; completion = "observed BinRelaxed ";
+            var sample = StorageBinDeliveryTests.CreateDeliveryCase("complete");
+            verdict = StorageBinDelivery.Evaluate(sample.Plan, sample.Bounded, sample.Relaxed, 0, 2);
+            fields["binPlan"] = sample.Plan; fields["bounded"] = sample.Bounded; fields["relaxed"] = sample.Relaxed;
+            fields["deliveryStatus"] = verdict.Status; fields["deliveryReason"] = verdict.Reason;
+        }
+        else if (role.StartsWith("construction-", StringComparison.Ordinal))
+        {
+            scenario = ConstructionDelivery.Scenario; progress = "observing construction "; completion = "observed construction ";
+            var sample = ConstructionDeliveryTests.CreateConstructionCase(role == "construction-enabled", "native");
+            verdict = ConstructionDelivery.Evaluate(sample.Plan, sample.Settings, sample.Observations, 0, 2);
+            fields["constructionPlan"] = sample.Plan; fields["constructionStartup"] = sample.Settings; fields["construction"] = sample.Observations;
+            fields["constructionEvaluationVersion"] = ConstructionDelivery.CurrentEvaluationVersion;
+            fields["deliveryStatus"] = verdict.Status; fields["deliveryReason"] = verdict.Reason;
+        }
+        else if (role == "side-screen")
+        {
+            scenario = SideScreenEvidence.Scenario; progress = ""; completion = "observed side screen ";
+            var sample = SideScreenEvidenceTests.CreateSideScreenCase(trial == "overlapping-ui" ? "historical-overlap" : "complete");
+            var ui = SideScreenEvidence.Evaluate(sample.Plan, sample.Observations, 0, 2);
+            verdict = ui.Combined; fields["binPlan"] = sample.Plan; fields["sideScreen"] = sample.Observations;
+            fields["sideScreenResults"] = ui; fields["sideScreenEvaluationVersion"] = SideScreenEvidence.CurrentEvaluationVersion;
+        }
+        else
+        {
+            scenario = SaveReloadEvidence.Scenario; progress = "wrote native checkpoint "; completion = "observed save round trip ";
+            string kind = role == "save-current" ? "current" : "legacy";
+            fixtureSha = Hash(kind + " source");
+            var sample = SaveReloadEvidenceTests.CreatePersistenceCase("filter-controls-" + kind, fixtureSha, Hash("intervening source"));
+            var facts = sample.Facts;
+            if (trial == "no-tile-refusal" && kind == "legacy")
+            {
+                var altered = JsonNode.Parse(facts.GetRawText())!.AsObject();
+                altered["supply"]!["filterDecisions"]!.AsArray().RemoveAt(1);
+                facts = JsonSerializer.SerializeToElement(altered);
+            }
+            var plan = trial == "old-save-evaluation" && kind == "legacy" ? sample.Plan with { VerifyReloadedFilter = false } : sample.Plan;
+            int version = SaveReloadEvidence.EvaluationVersion(plan);
+            var save = SaveReloadEvidence.Evaluate(plan, facts, sample.Checkpoint, gameBuild, version);
+            verdict = save.Combined; fields["savePlan"] = plan; fields["saveReload"] = facts;
+            fields["checkpoint"] = sample.Checkpoint; fields["saveEvaluationVersion"] = version; fields["saveResults"] = save;
+        }
+        var lines = new List<string> { "Initialize engine version: synthetic", "private diagnostic detail", "Delivery Temperature Limit [DTL-SUPPORT-REPORTER-INITIALIZED]",
+            "Delivery Temperature Limit [DTL-PREFAB-CONFIGURATION-COMPLETE]", "[ONI Player Tests] loading " + attempt, "[ONI Player Tests] observed ticks " + attempt };
+        if (progress.Length > 0) lines.Add("[ONI Player Tests] " + progress + attempt);
+        if (trial == "bound-log-failure" && role == "side-screen") lines.Add("Delivery Temperature Limit [DTL-UI-DISABLED]");
+        lines.Add("[ONI Player Tests] " + completion + attempt); lines.Add("[ONI Player Tests] quitting verified fixture " + attempt);
+        await File.WriteAllLinesAsync(logPath, lines);
+        var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, CancellationToken.None);
+        var record = JsonSerializer.SerializeToNode(new { schemaVersion = 1, attemptId = attempt, runId = Guid.NewGuid().ToString("N"),
+            scenario, candidateRunId = trial == "different-run" && i == 2 ? "20261201T130000.0000000Z-0123456789abcdef" : candidate.RunId,
+            candidateDigest = candidate.ContentDigest, buildProvenanceSha256 = trial == "wrong-provenance" && i == 2 ? Hash("other provenance") : candidate.ProvenanceSha256,
+            expectedProductSha256 = candidate.ProductSha256, candidateBuildReferenceSha256 = candidate.BuildReferenceSha256, fixtureSha256 = fixtureSha,
+            expectedCompanionSha256 = Hash("qa"), observedGameSha256 = Hash("runtime"), expectedGameSha256 = Hash("runtime"), gameBuild,
+            activeMods = new[] { SmokeWorkspace.ProductId, SmokeWorkspace.CompanionId },
+            activeDlc = new[] { trial == "different-loadout" && i == 2 ? "different" : "DLC" }, steamCloudEnabled = false,
+            runtimeSelection = "explicit-compatibility", launchMode = "unattended", launchProvider = "steam", playerMode = "windowed", profileScope = "isolated",
+            observedBatch = false, batchSwitch = false, noGraphicsSwitch = false, observedDisplayMode = "Windowed", watchdogSeconds = 120, elapsedSeconds = 30,
+            processId = trial == "reused-process" && i == 2 ? 101 : 100 + i, armedUtc = DateTimeOffset.UnixEpoch, processStartedUtc = DateTimeOffset.UnixEpoch.AddDays(1),
+            terminalEvidenceVersion = RetailTerminalEvidence.CurrentVersion, fixtureIdentityMatched = true, firstFrame = 1, lastFrame = 2,
+            firstTime = 1.0, lastTime = 2.0, firstWorld = 0, lastWorld = 0, phase = "complete", terminalAcknowledged = true, operatorRecoveryRequired = false,
+            gameExitCode = 0, workingCopyVerified = true, observersDetached = true, privateHistoryProtocol = 1, privateHistoryThroughQuit = true,
+            observedLogMarkers = true, inventoryAttemptId = new string('b',32), sessionLog = log, scenarioVerdict = verdict, verdict.Status, verdict.Reason
+        }, StorageBinDelivery.Wire)!.AsObject();
+        foreach (var (key, value) in fields) record[key] = JsonSerializer.SerializeToNode(value, StorageBinDelivery.Wire);
+        await File.WriteAllTextAsync(resultPath, record.ToJsonString());
+    }
+}

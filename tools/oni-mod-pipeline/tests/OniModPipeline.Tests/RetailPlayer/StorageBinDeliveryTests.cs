@@ -22,6 +22,13 @@ public sealed class StorageBinDeliveryTests
     [Arguments("hot-carryover", "inconclusive")]
     public async Task Evaluate_RequiresActualWorkerMassTransferRefusalAndReversal(string trial, string expected)
     {
+        var (plan, bounded, relaxed) = CreateDeliveryCase(trial);
+        await Assert.That(StorageBinDelivery.Evaluate(plan, bounded, relaxed,
+            trial == "different-simulation" ? 1 : 0, trial == "before-ticks" ? 105 : 99).Status).IsEqualTo(expected);
+    }
+
+    internal static (StorageBinPlan Plan, JsonElement Bounded, JsonElement Relaxed) CreateDeliveryCase(string trial)
+    {
         var plan = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 250, 295, 90, true);
         object Move(int root, double k, double mass, bool relaxed = false) => new { source = root, item = root + 100, kelvin = k, kg = 10,
             worker = trial == "worker-missing" ? -1 : 77, chore = 810, choreStart = relaxed ? 111 : 101,
@@ -41,8 +48,7 @@ public sealed class StorageBinDeliveryTests
             transfers = relaxed ? (trial is "allowed-carryover" or "hot-carryover" ? new[] { Carry(), Move(12, 335, 10, true) }
                 : [Move(trial == "unrelated-reversal" ? 99 : 12, 335, 10, true)]) :
                 (trial == "hot-delivered" ? new[] { Move(11, 277, 10), Move(12, 335, 10) } : [Move(11, 277, trial == "no-mass" ? 0 : 10)]) });
-        await Assert.That(StorageBinDelivery.Evaluate(plan, Row(false), Row(true),
-            trial == "different-simulation" ? 1 : 0, trial == "before-ticks" ? 105 : 99).Status).IsEqualTo(expected);
+        return (plan, Row(false), Row(true));
     }
 
     [Test]

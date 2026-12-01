@@ -32,6 +32,26 @@ public sealed class SideScreenEvidenceTests
     [Arguments("delivery-before-clear", "passed", "passed", "inconclusive")]
     public async Task Evaluate_KeepsFieldCameraAndPhysicalSupplyEvidenceIndependent(string trial, string e, string k, string d)
     {
+        var (p, f) = CreateSideScreenCase(trial);
+        var result = SideScreenEvidence.Evaluate(p, f, 0, 19.0);
+        await Assert.That((result.Editing.Status, result.Keyboard.Status, result.Delivery.Status)).IsEqualTo((e, k, d));
+        if (trial is "historical-overlap" or "closed-overlap" or "open-overlaps-key" or "focus-before-bounded" or "release-overlaps-key" or
+            "ended-before-clear" or "delivery-outside-trial" or "nonmonotonic-edit-time")
+        {
+            await Assert.That(result.Combined.Status).IsEqualTo("failed");
+            foreach (int historicalVersion in new[] { 1, 2 })
+            {
+                var historical = SideScreenEvidence.Evaluate(p, f, 0, 19.0, historicalVersion);
+                await Assert.That(historical.Combined.Status).IsEqualTo("passed");
+                await Assert.That(JsonSerializer.SerializeToElement(historical, StorageBinDelivery.Wire).TryGetProperty("sequence", out _)).IsFalse();
+            }
+        }
+        else if ((e, k, d) == ("passed", "passed", "passed"))
+            await Assert.That(result.Combined.Status).IsEqualTo("passed");
+    }
+
+    internal static (StorageBinPlan Plan, JsonElement Observations) CreateSideScreenCase(string trial)
+    {
         var p = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 0, 303, 45, true);
         object Focus(bool panel, string field = "") => new { panel, detailsOpen = panel, selected = field, lowFocused = field == "low",
             highFocused = field == "high", lowCapture = field == "low", highCapture = field == "high" };
@@ -70,20 +90,6 @@ public sealed class SideScreenEvidenceTests
             endFrame = trial == "ended-before-clear" ? 49 : 80, endTime = trial == "delivery-outside-trial" ? 39 : 40,
             editingComplete = true, edits, keys, camera, delivery = new { startTime = trial == "delivery-before-clear" ? 27 : 28, endTime = 40, binId = 40, cell = 301, world = 0,
                 highK = 0, acceptsCeramic = true, lost = false, transfers = new[] { transfer } } });
-        var result = SideScreenEvidence.Evaluate(p, f, 0, 19.0);
-        await Assert.That((result.Editing.Status, result.Keyboard.Status, result.Delivery.Status)).IsEqualTo((e, k, d));
-        if (trial is "historical-overlap" or "closed-overlap" or "open-overlaps-key" or "focus-before-bounded" or "release-overlaps-key" or
-            "ended-before-clear" or "delivery-outside-trial" or "nonmonotonic-edit-time")
-        {
-            await Assert.That(result.Combined.Status).IsEqualTo("failed");
-            foreach (int historicalVersion in new[] { 1, 2 })
-            {
-                var historical = SideScreenEvidence.Evaluate(p, f, 0, 19.0, historicalVersion);
-                await Assert.That(historical.Combined.Status).IsEqualTo("passed");
-                await Assert.That(JsonSerializer.SerializeToElement(historical, StorageBinDelivery.Wire).TryGetProperty("sequence", out _)).IsFalse();
-            }
-        }
-        else if ((e, k, d) == ("passed", "passed", "passed"))
-            await Assert.That(result.Combined.Status).IsEqualTo("passed");
+        return (p, f);
     }
 }
