@@ -373,6 +373,10 @@ Include the matching `inventory` whenever reusing a bin, side-screen or construc
 The driver checks the candidate, companion, fixture, original process log and role controls again before reusing a result.
 Uncertain player shutdown or profile state stops the run for recovery.
 
+Use `-OnlyRoles 'construction-disabled','construction-enabled'` to investigate construction with one shared comparison ID.
+The driver includes the inventory prerequisite and returns result and log paths.
+Omit `-OnlyRoles` to build the complete release bundle.
+
 The driver collects the contributing records and their own process logs into a private bundle.
 Keep the bundle with the operator's release evidence.
 Use the [release procedure](preparing-releases.md#collect-retail-gameplay-evidence) to attach it and record the Uploader observation.
