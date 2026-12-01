@@ -24,11 +24,12 @@ This update adds translations, rebuilds Options and the temperature controls, an
 
 [*] [b]Fast Track Compatibility:[/b] Support is best-effort. Fast Track Beta 0.18.6.0 relies on older game APIs for its default pickup and reachability options. Leave Fast Track disabled with the November Quality of Life update. A working settings combination still needs in-game verification. Delivery Temperature Limit runs on its own. An unsupported active replacement can prevent temperature enforcement from starting.
 
-[*] [b]Local Support Reports:[/b] [b]Report a bug...[/b] in Options opens a separate reporting screen while preserving your settings edits. Standard reports stay on your computer and do not read [i]Player.log[/i]. [b]Include game log (optional)[/b] adds a limited excerpt with known private paths removed where possible; review it before sharing. The report screen tells you whether the saved excerpt was included, shortened, or unavailable. [b]Continue to GitHub[/b] creates a fresh report and opens the issue form with a summary that preserves your log-sharing choice even when space is limited. The file stays local until you attach it yourself.
+[*] [b]Local Support Reports:[/b] [b]Report a bug...[/b] keeps your Options edits and opens a separate reporting screen. Reports identify the running ONI build and redact known private paths from mod metadata. Standard reports skip [i]Player.log[/i]. [b]Include game log (optional)[/b] adds a bounded, redacted excerpt and shows whether it was included, shortened or unavailable. Review it before sharing. [b]Continue to GitHub[/b] opens a fresh issue summary with your log-sharing choice. The report records summary shortening and stays local until you attach it.
 [/list]
 
 [b]Fixes[/b]
 [list]
+
 [*] [b]Sweep errands[/b] now check the pickup against each bin's limits. If the first bin rejects a hot rock, the sweep can continue to the next eligible bin.
 
 [*] [b]Storage availability[/b] now combines the temperature ranges of reachable bins requesting the same material, even when ONI groups different filters together. Each parent world tracks its own ranges.
