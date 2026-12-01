@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -6,7 +7,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId, int ColdCell, int HotId, int HotCell,
     int LowK, int HighK, int PhaseSeconds, bool EnableCeramic, bool AddFallback = false, int FallbackSourceId = -1, int FallbackSourceCell = -1,
     bool IsStorageTile = false, bool PlaceTile = false, int TileEvidenceVersion = 0, ColdControlMass? ColdControl = null,
-    int FallbackEvidenceVersion = 0)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int FallbackEvidenceVersion = 0)
 {
     internal bool UsesIntermediate => FallbackSourceId >= 0;
 

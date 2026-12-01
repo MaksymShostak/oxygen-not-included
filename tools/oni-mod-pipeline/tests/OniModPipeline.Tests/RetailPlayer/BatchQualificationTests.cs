@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.Cli;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.Tests.Cli;
@@ -49,6 +50,23 @@ public sealed class BatchQualificationTests
         await Assert.That(() => baseline.MatchInputs("runtime", "product", "qa", JsonSerializer.SerializeToElement(new { cell = 19 }))).Throws<InvalidDataException>();
         await Assert.That(() => baseline.MatchPlayer(JsonSerializer.SerializeToElement(new { gameBuild = 764962, activeMods = new[] { "test", "product" }, activeDlc = new[] { "dlc", "base" } }))).Throws<InvalidDataException>();
         await Assert.That(() => baseline.MatchPlayer(JsonSerializer.SerializeToElement(new { gameBuild = 764961, activeMods = new[] { "product", "test" }, activeDlc = new[] { "dlc", "base" } }))).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task OrdinaryBinPlan_MatchesTheWireShapeOfAnEarlierWindowedBaseline()
+    {
+        var plan = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 250, 295, 90, true);
+        var wire = JsonSerializer.SerializeToElement(plan, StorageBinDelivery.Wire);
+        var earlierPlan = JsonNode.Parse(wire.GetRawText())!.AsObject();
+        earlierPlan.Remove("fallbackEvidenceVersion");
+        var baseline = new BatchQualification("control", "bytes", "log", 764961, "runtime", "product", "qa", [], [],
+            JsonSerializer.SerializeToElement(earlierPlan), 14, DateTimeOffset.UnixEpoch);
+
+        baseline.MatchInputs("runtime", "product", "qa", wire);
+
+        var fallback = plan with { AddFallback = true, FallbackEvidenceVersion = StorageBinFallback.CurrentEvidenceVersion };
+        var versioned = JsonSerializer.SerializeToElement(fallback, StorageBinDelivery.Wire);
+        await Assert.That(versioned.GetProperty("fallbackEvidenceVersion").GetInt32()).IsEqualTo(StorageBinFallback.CurrentEvidenceVersion);
     }
 
     [Test]
