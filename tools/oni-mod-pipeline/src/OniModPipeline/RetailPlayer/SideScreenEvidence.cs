@@ -1,25 +1,28 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
 /// <summary>Separate verdicts for native field editing, camera routing and a subsequent ordinary delivery in the same colony.</summary>
-internal sealed record SideScreenResults(SmokeVerdict Editing, SmokeVerdict Keyboard, SmokeVerdict Delivery)
+internal sealed record SideScreenResults(SmokeVerdict Editing, SmokeVerdict Keyboard, SmokeVerdict Delivery,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SmokeVerdict? Sequence = null)
 {
     internal SmokeVerdict Combined => new[] { Editing, Keyboard, Delivery }.FirstOrDefault(v => v.Status == "failed") ??
         new[] { Editing, Keyboard, Delivery }.FirstOrDefault(v => v.Status != "passed") ??
+        (Sequence is { Status: not "passed" } ? Sequence : null) ??
         new("passed", "The live temperature fields committed and cleared, the camera followed the focused and unfocused controls, and a Duplicant supplied the cleared bin.");
 }
 
 internal static class SideScreenEvidence
 {
     internal const string Scenario = "temperature-side-screen";
-    internal const int CurrentEvaluationVersion = 2;
+    internal const int CurrentEvaluationVersion = 3;
 
     internal static SideScreenResults Evaluate(StorageBinPlan p, JsonElement facts, int world, double lastTick,
         int version = CurrentEvaluationVersion, bool replayFirstObservation = false)
     {
         p.Validate();
-        if (version is not (1 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown side-screen evaluation version.");
+        if (version is not (1 or 2 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown side-screen evaluation version.");
         if (p.IsStorageTile || p.AddFallback || p.ColdControl != null || p.UsesIntermediate || p.LowK != 0 || p.HighK != 303)
             throw new InvalidDataException("A side-screen trial requires an existing ordinary bin and the declared UI control.");
         if (!facts.TryGetProperty("binId", out var id))
@@ -34,7 +37,49 @@ internal static class SideScreenEvidence
         if (currentObservations && (!facts.TryGetProperty("observationVersion", out var observed) || observed.GetInt32() != 2 ||
             string.IsNullOrWhiteSpace(SmokeEvidence.Text(facts, "nativeUnitSuffix"))))
             throw new InvalidDataException("The current side-screen record requires its native observation version and unit suffix.");
-        return new(Editing(facts, version, currentObservations), Keyboard(facts, version, currentObservations), Delivery(p, facts, lastTick));
+        var editing = Editing(facts, version, currentObservations);
+        var keyboard = Keyboard(facts, version, currentObservations);
+        var delivery = Delivery(p, facts, lastTick);
+        // A combined sequence only exists when all three independent controls supplied their complete observations.
+        return new(editing, keyboard, delivery, version >= 3 && editing.Status == "passed" && keyboard.Status == "passed" &&
+            delivery.Status == "passed" ? Sequence(facts) : null);
+    }
+
+    private static SmokeVerdict Sequence(JsonElement facts)
+    {
+        var edits = facts.GetProperty("edits");
+        var keys = facts.GetProperty("keys");
+        var camera = facts.GetProperty("camera");
+        int startFrame = Frame(facts, "startFrame"), clearFrame = Frame(edits[edits.GetArrayLength() - 1], "frame");
+        // Each stream has already passed its own ordering checks. The native iterator can finish one
+        // step and start the next in the same frame.
+        if (startFrame < 0 || Frame(camera[0], "startFrame") < startFrame ||
+            Frame(camera[0], "endFrame") > Frame(edits[0], "frame") ||
+            Frame(edits[0], "frame") > Frame(camera[1], "startFrame") ||
+            Frame(camera[1], "endFrame") > Frame(keys[0], "frame") ||
+            Frame(edits[2], "frame") > Frame(camera[2], "startFrame") ||
+            Frame(camera[3], "endFrame") > Frame(keys[2], "frame") ||
+            (facts.TryGetProperty("endFrame", out var lastFrame) && (!lastFrame.TryGetInt32(out int endFrame) || clearFrame > endFrame)))
+            return new("failed", "The camera and temperature edits do not occur in the native trial's frame order.");
+
+        double previous = facts.GetProperty("startTime").GetDouble();
+        foreach (var edit in edits.EnumerateArray())
+        {
+            double time = edit.GetProperty("time").GetDouble();
+            if (!double.IsFinite(time) || !double.IsFinite(previous) || time < previous)
+                return new("failed", "A temperature edit falls outside the observed trial time order.");
+            previous = time;
+        }
+        var supply = facts.GetProperty("delivery");
+        double supplyStart = supply.GetProperty("startTime").GetDouble(), supplyEnd = supply.GetProperty("endTime").GetDouble();
+        if (!double.IsFinite(supplyStart) || !double.IsFinite(supplyEnd) || supplyStart < previous ||
+            (facts.TryGetProperty("endTime", out var last) && (!last.TryGetDouble(out double endTime) ||
+                !double.IsFinite(endTime) || supplyEnd > endTime)))
+            return new("failed", "The post-clear delivery falls outside the observed trial time order.");
+
+        return new("passed", "The camera, edits and post-clear delivery follow the native trial's order.");
+
+        static int Frame(JsonElement row, string key) => row.GetProperty(key).GetInt32();
     }
 
     private static bool Flag(JsonElement e, string key) => e.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
