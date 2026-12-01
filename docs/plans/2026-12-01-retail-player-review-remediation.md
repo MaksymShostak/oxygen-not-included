@@ -183,7 +183,8 @@ Use separate PowerShell processes, fresh scratch where required, and propagate e
 Keep private reference and product binaries in runner-local storage.
 
 Verify the job is required on a relevant trusted selection, excludes an untrusted fork, fails on an unsuccessful probe, and adds no private-package privilege to the ordinary worker.
-Exercise the local Windows invocation against the pinned references; the hosted result depends on an authorized future GitHub run.
+Exercise the local Windows invocation against the pinned references.
+Hosted verification requires a GitHub run.
 Reuse existing action pins.
 [C# workflow](../../.github/workflows/codeql-csharp.yml) · [Check selection](../../tools/ci/checks.py)
 
@@ -209,3 +210,42 @@ Preserve the attempt, inspect the last acknowledgement, and leave an ambiguous p
 Revert a defective source slice through a reviewed change and make a fresh build.
 A Git revert cannot restore player data or change an existing release receipt.
 Only the account holder can perform human acceptance and publication.
+
+## Implementation and verification record
+
+The plan-only commit is `1d56725`.
+Candidate `2026.12.1` was prepared from signed revision `ed5649d` in the existing checkout and installed to the managed Local target.
+Its run is `20261201T004651.8883330Z-4698f8f68d206ee2` and its content digest is `22e7a069f182472029f21664b2d0b8800df8e0a3ad0a6e5fbdb8d9e270e35109`.
+The Local product DLL matched the candidate SHA-256 `4ff646437a91289d3a78d2f059f18b8b5ea6f369d69344f2a3002c76ddf93552`.
+The previous candidate retained its original product digest.
+
+| Slice   | Measured result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 001–002 | The Windows probes verified the two native history writers, the compiled guard and foreign-scene decisions. Compiled retail metadata connects the periodic scheduler to the summary writer before the native autosave branch. The runtime-admission and recovery tests rejected an incompatible shared companion and an isolated disconnect without authentic teardown. Both authorized live trials confirmed private history through quit. The maintainer selected compiled autosave verification because a disposable licensed profile was unavailable. |
+| 003–004 | Public CLI cases exercise incomplete historic smoke evidence, failed shutdown facts, attributed faults and mixed logs. Current Proto `b145d94852ef4fe1a3f16c5c84c10ec6` passed during execution and on offline readback. Its producer and player were both build 764961. The original, sentinel and exact reloaded checkpoint had product session generations 1, 2 and 3.                                                                                                                                                                                 |
+| 005–006 | Two-pile negative controls catch an out-of-range original-bin deposit and an unobserved alternate stream. The retained intermediate-pile fallback pass reproduced. One early inconclusive two-pile record predates capture of the ordinary filter snapshots. Its raw record supplies no positive qualification. UI replay of `789f07cb4cb84886b1f61b9380d2244a` passed the ordered v3 sequence and retained the original v1 failure. These were focused and offline checks.                                                                               |
+| 007–008 | The new Local product and companion ran all six Options cases in `be38321eec2a4b3ebfa128bd806a06b3`. All five published reports and summaries identified build 764961. The uncapped handoff measured 1,159 characters and the deliberately capped handoff measured 1,799 with its shortening flag set. Default creation opened zero log streams and the failed writer made zero browser callbacks. Raw-file reassessment of the old candidate independently detected its 764025/764961 mismatch.                                                          |
+| 009–010 | The schema 2 report reproduced all twelve historical process rows, including the six with exit-bound digests. Tests covered 30 diagnostics with 24 retained locations, a bound fatal event and a clean log. All six compiled Windows probes passed using the same invocation now required by the trusted C# workflow. Hosted execution remains an independent observation.                                                                                                                                                                                |
+
+In the current-build trial the restored bin accepted `[247, 317) K` and the restored rocket tile accepted `[283, 323) K`.
+Duplicants supplied 100, 400 and 1,500 kg of Sandstone to the bin.
+Duplicant 6971698 boarded the grounded rocket and ONI assigned Duplicant 7018978 to deposit 1,000 kg of Glass at 309.14 K in world 9.
+Deliveries at both targets were reconciled using native errand, storage, worker-world and mass evidence.
+The two retained live logs passed review with zero unresolved diagnostics.
+The original fixtures and the normal Proto retirement summary retained their recorded digests.
+ONI exited and the private lease returned to idle.
+
+Preparation passed all 1,041 mod tests, including the five exact merged-writer cases with separate compile and runtime references.
+Four independent post-preparation package tests passed, including the named candidate row.
+The listing check bound the passing TRX to this candidate digest and validated 7,847 rendered change-note bytes, 7,659 description bytes and the preview.
+All 866 pipeline tests passed on the final readback implementation, including current and early terminal-v2 CLI records.
+The Python suite ran 116 tests with three skips.
+The hosted CI outcome awaits a GitHub run.
+Release verification reports `awaiting-acceptance`.
+The account holder owns the eight human checks and publication.
+
+Local test outputs, witness records, exact package TRX and listing verification are retained under `artifacts/review-remediation` and `artifacts/player-qa-verification`.
+Candidate-specific automated test evidence is indexed inside the immutable candidate.
+Reader-only follow-ups through `2a364c1` distinguish complete current records from an early producer that did not retain fixture identity and frame evidence.
+Missing historical measurements yield an explicitly incomplete assessment while preserving genuine failure and the original reason.
+The final reader reproduced both new live passes from the same fixed files.
