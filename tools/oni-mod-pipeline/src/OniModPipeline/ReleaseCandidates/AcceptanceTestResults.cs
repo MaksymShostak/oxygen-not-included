@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MaksymShostak.OniModPipeline.ModProfiles;
+using MaksymShostak.OniModPipeline.RetailPlayer;
 
 namespace MaksymShostak.OniModPipeline.ReleaseCandidates;
 
@@ -18,7 +20,9 @@ internal sealed record AcceptanceCheckResult(
     string Action,
     string Expected,
     AcceptanceOutcome Outcome,
-    string? Note);
+    string? Note,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    AcceptanceEvidenceSource EvidenceSource = AcceptanceEvidenceSource.Human);
 
 internal sealed record AcceptanceTestResults(
     int SchemaVersion,
@@ -26,7 +30,9 @@ internal sealed record AcceptanceTestResults(
     DateTimeOffset RecordedAtUtc,
     string ContentDigest,
     string AcceptancePlanSha256,
-    IReadOnlyList<AcceptanceCheckResult> Checks);
+    IReadOnlyList<AcceptanceCheckResult> Checks,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    RetailAcceptanceProof? RetailEvidence = null);
 
 internal sealed record AcceptanceRecordingResult(
     string ResultsPath,

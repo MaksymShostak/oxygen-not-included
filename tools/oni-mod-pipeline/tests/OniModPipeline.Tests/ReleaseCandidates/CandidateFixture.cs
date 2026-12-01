@@ -1,7 +1,10 @@
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.Diagnostics;
 using MaksymShostak.OniModPipeline.ModInstallation;
+using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
+using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 using MaksymShostak.OniModPipeline.Serialization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -12,10 +15,10 @@ internal sealed class CandidateFixture : IAsyncDisposable
 {
     private readonly PreparationFixture preparation;
 
-    private CandidateFixture(PreparationFixture preparation)
+    private CandidateFixture(PreparationFixture preparation, CandidateLayout? layout = null)
     {
         this.preparation = preparation;
-        Layout = preparation.Layout;
+        Layout = layout ?? preparation.Layout;
         Root = Layout.CandidateDirectory;
         Verifier = ReleaseCandidateVerifier.CreateDefault();
     }
@@ -46,6 +49,34 @@ internal sealed class CandidateFixture : IAsyncDisposable
             failedCheckId: null);
         await Assert.That(recorded.IsSuccess).IsTrue().Because(Render(recorded.Diagnostics));
         return fixture;
+    }
+
+    internal static async Task<CandidateFixture> CreateMixedAsync()
+    {
+        var fixture = new PreparationFixture();
+        try
+        {
+            var profile = fixture.Profile with
+            {
+                PackageFiles = fixture.Profile.PackageFiles.Select(mapping => mapping.Destination == "Example.dll"
+                    ? mapping with { Destination = "DeliveryTemperatureLimit.dll" } : mapping).ToArray(),
+                LocalInstall = new("DeliveryTemperatureLimit"),
+                AcceptanceChecks = AcceptanceEvidencePolicy.RetailCheckIds.Select(id =>
+                    new AcceptanceCheckProfile(id, id, true, "setup", "action", "expected", AcceptanceEvidenceSource.RetailPlayer))
+                    .Append(new(AcceptanceEvidencePolicy.UploaderCheckId, "Uploader", true, "setup", "action", "expected")).ToArray(),
+                RetailFixtureManifestSha256 = RetailAcceptanceEvidenceTests.TestFixtureManifestSha256
+            };
+            var metadata = fixture.Metadata with { StaticId = SmokeWorkspace.ProductId };
+            await File.WriteAllTextAsync(Path.Combine(fixture.ModRoot, "mod.yaml"), $"title: Example Mod\nstaticID: {metadata.StaticId}\n");
+            var prepared = await fixture.Preparer.PrepareAsync(fixture.Request with { Profile = profile, Metadata = metadata }, CancellationToken.None);
+            await Assert.That(prepared.IsSuccess).IsTrue().Because(Render(prepared.Diagnostics));
+            return new CandidateFixture(fixture, prepared.Value!.Layout);
+        }
+        catch
+        {
+            fixture.Dispose();
+            throw;
+        }
     }
 
     internal static async Task<CandidateFixture> CreateAcceptanceFailedAsync()
@@ -92,7 +123,7 @@ internal sealed class CandidateFixture : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    private async Task InstallAsync()
+    internal async Task InstallAsync()
     {
         var installed = await ModInstaller.CreateDefault().InstallCandidateAsync(
             Root,

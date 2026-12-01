@@ -76,6 +76,6 @@ internal sealed class SystemAcceptanceConsole : IAcceptanceConsole
     public string? ReadOptional(string prompt)
     {
         Console.Write(prompt);
-        return Console.ReadLine();
+        return Console.ReadLine() ?? throw new EndOfStreamException("Interactive acceptance input ended before the note was read.");
     }
 }

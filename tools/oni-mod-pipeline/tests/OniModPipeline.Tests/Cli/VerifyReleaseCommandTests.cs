@@ -22,6 +22,7 @@ public sealed class VerifyReleaseCommandTests
         await Assert.That(invocation.StandardOutput).Contains("--format", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).Contains("human", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).Contains("json", StringComparison.Ordinal);
+        await Assert.That(invocation.StandardOutput).Contains("--retail-evidence", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).DoesNotContain("--mod", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).DoesNotContain("--tester", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).DoesNotContain("--target", StringComparison.Ordinal);
@@ -46,11 +47,12 @@ public sealed class VerifyReleaseCommandTests
 
         var invocation = await DiagnoseCommandTests.InvokeAsync(
             command,
-            ["verify-release", "--candidate", candidateDirectory]);
+            ["verify-release", "--candidate", candidateDirectory, "--retail-evidence", "private-bundle"]);
 
         await Assert.That(invocation.ExitCode).IsEqualTo(0);
         await Assert.That(invocation.StandardError).IsEqualTo(string.Empty);
         await Assert.That(verifier.CandidateDirectory).IsEqualTo(Path.GetFullPath(candidateDirectory));
+        await Assert.That(verifier.RetailEvidencePath).IsEqualTo(Path.GetFullPath("private-bundle"));
         await Assert.That(invocation.StandardOutput).Contains("State: ready-for-upload", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).Contains("Irreversibly invalidated: false", StringComparison.Ordinal);
         await Assert.That(verifier.CallCount).IsEqualTo(1);
@@ -181,16 +183,19 @@ internal sealed class CapturingReleaseCandidateVerifier : IReleaseCandidateVerif
     internal int CallCount { get; private set; }
 
     internal string? CandidateDirectory { get; private set; }
+    internal string? RetailEvidencePath { get; private set; }
 
     internal OperationResult<ReleaseReadinessReport>? Result { get; init; }
 
     public Task<OperationResult<ReleaseReadinessReport>> VerifyAsync(
         string candidateDirectory,
+        string? retailEvidencePath,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CallCount++;
         CandidateDirectory = candidateDirectory;
+        RetailEvidencePath = retailEvidencePath;
         return Task.FromResult(Result ??
             new OperationResult<ReleaseReadinessReport>(
                 CreateReport(ReleaseCandidateState.ReadyForUpload),

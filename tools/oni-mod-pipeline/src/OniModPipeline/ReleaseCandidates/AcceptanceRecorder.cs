@@ -1,6 +1,8 @@
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.Diagnostics;
 using MaksymShostak.OniModPipeline.ModInstallation;
+using MaksymShostak.OniModPipeline.ModProfiles;
+using MaksymShostak.OniModPipeline.RetailPlayer;
 using System.Text;
 using System.Text.Json;
 
@@ -11,6 +13,7 @@ internal interface IAcceptanceRecorder
     Task<OperationResult<AcceptanceRecordingResult>> RecordAsync(
         string candidateDirectory,
         string? tester,
+        string? retailEvidencePath,
         CancellationToken cancellationToken);
 }
 
@@ -59,10 +62,13 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
     internal static AcceptanceRecorder CreateDefault(IAcceptanceConsole console) =>
         new(new ContentHasher(), console, TimeProvider.System);
 
-    public async Task<OperationResult<AcceptanceRecordingResult>> RecordAsync(
+    internal Task<OperationResult<AcceptanceRecordingResult>> RecordAsync(
         string candidateDirectory,
         string? tester,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => RecordAsync(candidateDirectory, tester, null, cancellationToken);
+
+    public async Task<OperationResult<AcceptanceRecordingResult>> RecordAsync(
+        string candidateDirectory, string? tester, string? retailEvidencePath, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(candidateDirectory);
         cancellationToken.ThrowIfCancellationRequested();
@@ -101,11 +107,25 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
         }
 
         VerifiedAcceptanceSnapshot initial;
+        RetailAcceptanceEvidence? retailBundle = null;
+        RetailAcceptanceProof? retailProof = null;
         try
         {
             initial = await VerifyCandidateAndInstallationAsync(
                 layout,
                 cancellationToken).ConfigureAwait(false);
+            if (initial.Plan.UsesRetailEvidence != (retailEvidencePath != null))
+                throw new InvalidDataException(initial.Plan.UsesRetailEvidence
+                    ? "This immutable plan requires --retail-evidence for its retail-player checks."
+                    : "This immutable plan declares only human checks and cannot import --retail-evidence.");
+            if (retailEvidencePath != null)
+            {
+                var selection = RetailAcceptanceCandidate.SelectExternalEvidence(layout, retailEvidencePath);
+                var identity = RetailAcceptanceCandidate.From(layout, initial.Manifest, initial.Provenance, initial.ProvenanceSha256);
+                retailBundle = RetailAcceptanceEvidence.Read(selection);
+                retailProof = await retailBundle.VerifyAsync(identity, cancellationToken).ConfigureAwait(false);
+                initial.Plan.ValidateRetailProof(retailProof, identity);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -121,11 +141,11 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
         console.WriteLine($"Candidate content digest: {initial.Plan.ContentDigest}");
 
         var testerName = (tester ?? console.ReadRequired("Tester display name: ")).Trim();
-        if (testerName.Length == 0)
+        if (testerName.Length == 0 || testerName.Any(char.IsControl))
         {
             return Failure(
                 DiagnosticCatalog.RequiredAcceptanceMissing(
-                    "The tester display name is empty."),
+                    "The tester display name must be nonempty and contain no control characters."),
                 PipelineExitCode.InvalidInput);
         }
 
@@ -134,6 +154,12 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
         {
             cancellationToken.ThrowIfCancellationRequested();
             var check = initial.Plan.Checks[index];
+            if (check.EvidenceSource == AcceptanceEvidenceSource.RetailPlayer)
+            {
+                checkResults.Add(new(check.Id, check.Title, check.Setup, check.Action, check.Expected,
+                    AcceptanceOutcome.Passed, null, AcceptanceEvidenceSource.RetailPlayer));
+                continue;
+            }
             console.WriteLine(string.Empty);
             console.WriteLine(
                 $"Acceptance check {index + 1}/{initial.Plan.Checks.Count}: {check.Title}");
@@ -141,7 +167,13 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             console.WriteLine($"Action: {check.Action}");
             console.WriteLine($"Expected: {check.Expected}");
             var outcome = console.ReadOutcome("Outcome (passed/failed): ");
-            var note = console.ReadOptional("Optional note: ")?.Trim();
+            bool needsUploaderNote = retailProof != null && check.Id == AcceptanceEvidencePolicy.UploaderCheckId && outcome == AcceptanceOutcome.Passed;
+            var note = needsUploaderNote
+                ? console.ReadRequired("Notepad and Uploader versions, observed line structure, and cancellation without publishing: ").Trim()
+                : console.ReadOptional("Optional note: ")?.Trim();
+            if (needsUploaderNote && string.IsNullOrWhiteSpace(note))
+                return Failure(DiagnosticCatalog.RequiredAcceptanceMissing("The passed Uploader check requires a factual observation."),
+                    PipelineExitCode.ReleaseNotReady);
             checkResults.Add(new AcceptanceCheckResult(
                 check.Id,
                 check.Title,
@@ -174,6 +206,21 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
                 layout.CandidateDirectory,
                 "Candidate or installation evidence changed while acceptance responses were being collected.");
         }
+        if (retailBundle != null && retailProof != null)
+        {
+            try
+            {
+                var identity = RetailAcceptanceCandidate.From(layout, current.Manifest, current.Provenance, current.ProvenanceSha256);
+                var replay = await retailBundle.VerifyAsync(identity, cancellationToken).ConfigureAwait(false);
+                current.Plan.ValidateRetailProof(replay, identity);
+                if (replay.EvidenceSha256 != retailProof.EvidenceSha256)
+                    throw new InvalidDataException("Retail evidence changed while acceptance responses were being collected.");
+            }
+            catch (Exception exception) when (IsExpectedEvidenceException(exception))
+            {
+                return EvidenceFailure(layout.CandidateDirectory, exception.Message);
+            }
+        }
 
         if (EntryExists(layout.AcceptanceTestResultsPath))
         {
@@ -190,14 +237,15 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             recordedAtUtc,
             initial.Manifest.ContentDigest,
             initial.AcceptancePlanSha256,
-            checkResults);
+            checkResults,
+            retailProof);
         try
         {
             EnsureRegularDirectory(
                 layout.ReleaseEvidenceDirectory,
                 "release evidence");
             await WriteResultsCreateNewAsync(
-                layout.AcceptanceTestResultsPath,
+                layout,
                 results,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -314,6 +362,8 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
             throw new InvalidDataException(
                 "The acceptance plan must contain the provenance-recorded nonempty set of unique checks.");
         }
+        var policyIssue = plan.EvidencePolicyIssue();
+        if (policyIssue != null) throw new InvalidDataException(policyIssue);
 
         var acceptancePlanDigest = await contentHasher.HashFileAsync(
             layout.AcceptanceTestPlanPath,
@@ -518,25 +568,36 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
     }
 
     private static async Task WriteResultsCreateNewAsync(
-        string path,
+        CandidateLayout layout,
         AcceptanceTestResults results,
         CancellationToken cancellationToken)
     {
-        var destination = Path.GetFullPath(path);
         var serialized = JsonSerializer.Serialize(results, WriteJsonOptions)
             .Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace('\r', '\n')
             .TrimEnd('\n') + "\n";
         var bytes = Utf8WithoutBom.GetBytes(serialized);
-        await using var stream = new FileStream(
-            destination,
-            FileMode.CreateNew,
-            FileAccess.Write,
-            FileShare.None,
-            bufferSize: 64 * 1024,
-            FileOptions.Asynchronous | FileOptions.WriteThrough);
-        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        if (bytes.Length > MaximumEvidenceBytes) throw new InvalidDataException("Acceptance results exceed the evidence size limit.");
+        // Stage beside the candidate so a concurrent verifier only ever sees a complete, declared receipt.
+        var temporary = Path.Combine(layout.VersionDirectory, $".acceptance-{Guid.NewGuid():N}.tmp");
+        bool created = false;
+        try
+        {
+            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                created = true;
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, layout.AcceptanceTestResultsPath, overwrite: false);
+            created = false;
+        }
+        finally
+        {
+            if (created) File.Delete(temporary);
+        }
     }
 
     private static T ReadJsonFile<T>(string path)
@@ -681,7 +742,7 @@ internal sealed class AcceptanceRecorder : IAcceptanceRecorder
     private static bool IsExpectedEvidenceException(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or
         InvalidDataException or InvalidOperationException or
-        ArgumentException or JsonException or NotSupportedException;
+        ArgumentException or JsonException or NotSupportedException or KeyNotFoundException or FormatException or OverflowException;
 
     private static OperationResult<AcceptanceRecordingResult> EvidenceFailure(
         string path,

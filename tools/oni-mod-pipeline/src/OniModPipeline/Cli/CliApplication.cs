@@ -459,7 +459,12 @@ internal static class CliApplication
             Description =
                 "Tester display name; when omitted, the interactive recorder prompts for it."
         };
+        var retailEvidenceOption = new Option<string?>("--retail-evidence")
+        {
+            Description = "Operator-selected evidence file for the immutable plan's retail-player checks."
+        };
         AddExplicitPathValidator(candidateOption);
+        AddExplicitPathValidator(retailEvidenceOption);
         testerOption.Validators.Add(result =>
         {
             var value = result.GetValueOrDefault<string?>();
@@ -474,6 +479,7 @@ internal static class CliApplication
             "Record one interactive, write-once attestation for exact installed candidate bytes.");
         command.Options.Add(candidateOption);
         command.Options.Add(testerOption);
+        command.Options.Add(retailEvidenceOption);
         command.Validators.Add(result =>
         {
             if (result.GetValue(candidateOption) is null)
@@ -486,6 +492,7 @@ internal static class CliApplication
             var result = await services.AcceptanceRecorder.RecordAsync(
                 Path.GetFullPath(parseResult.GetValue(candidateOption)!),
                 parseResult.GetValue(testerOption),
+                parseResult.GetValue(retailEvidenceOption) is { } evidence ? Path.GetFullPath(evidence) : null,
                 cancellationToken).ConfigureAwait(false);
             return DiagnosticRenderer.Render(
                 result,
@@ -508,7 +515,12 @@ internal static class CliApplication
             Description = "Output format: human or json.",
             DefaultValueFactory = _ => "human"
         };
+        var retailEvidenceOption = new Option<string?>("--retail-evidence")
+        {
+            Description = "Original private evidence bundle for replaying recorded retail-player acceptance."
+        };
         AddExplicitPathValidator(candidateOption);
+        AddExplicitPathValidator(retailEvidenceOption);
         formatOption.Validators.Add(result =>
         {
             var value = result.GetValueOrDefault<string>();
@@ -524,6 +536,7 @@ internal static class CliApplication
             "Deterministically verify one candidate for deliberate manual ONI Uploader handoff.");
         command.Options.Add(candidateOption);
         command.Options.Add(formatOption);
+        command.Options.Add(retailEvidenceOption);
         command.Validators.Add(result =>
         {
             if (result.GetValue(candidateOption) is null)
@@ -535,6 +548,7 @@ internal static class CliApplication
         {
             var result = await services.ReleaseCandidateVerifier.VerifyAsync(
                 Path.GetFullPath(parseResult.GetValue(candidateOption)!),
+                parseResult.GetValue(retailEvidenceOption) is { } evidence ? Path.GetFullPath(evidence) : null,
                 cancellationToken).ConfigureAwait(false);
             var format = string.Equals(
                 parseResult.GetValue(formatOption),

@@ -20,6 +20,7 @@ public sealed class RecordAcceptanceCommandTests
         await Assert.That(invocation.ExitCode).IsEqualTo(0);
         await Assert.That(invocation.StandardOutput).Contains("--candidate", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).Contains("--tester", StringComparison.Ordinal);
+        await Assert.That(invocation.StandardOutput).Contains("--retail-evidence", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).DoesNotContain("--mod", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).DoesNotContain("--format", StringComparison.Ordinal);
         await Assert.That(invocation.StandardOutput).DoesNotContain("--input", StringComparison.Ordinal);
@@ -49,13 +50,16 @@ public sealed class RecordAcceptanceCommandTests
                 "--candidate",
                 candidateDirectory,
                 "--tester",
-                "Maksym Shostak"
+                "Maksym Shostak",
+                "--retail-evidence",
+                "qualification.json"
             ]);
 
         await Assert.That(invocation.ExitCode).IsEqualTo(0);
         await Assert.That(invocation.StandardError).IsEqualTo(string.Empty);
         await Assert.That(recorder.CandidateDirectory).IsEqualTo(Path.GetFullPath(candidateDirectory));
         await Assert.That(recorder.Tester).IsEqualTo("Maksym Shostak");
+        await Assert.That(recorder.RetailEvidencePath).IsEqualTo(Path.GetFullPath("qualification.json"));
         await Assert.That(invocation.StandardOutput).Contains("All checks passed: true", StringComparison.Ordinal);
         await Assert.That(recorder.CallCount).IsEqualTo(1);
         await Assert.That(fixture.ProcessRunner.Requests.Count).IsEqualTo(0);
@@ -197,18 +201,21 @@ internal sealed class CapturingAcceptanceRecorder : IAcceptanceRecorder
     internal string? CandidateDirectory { get; private set; }
 
     internal string? Tester { get; private set; }
+    internal string? RetailEvidencePath { get; private set; }
 
     internal OperationResult<AcceptanceRecordingResult>? Result { get; init; }
 
     public Task<OperationResult<AcceptanceRecordingResult>> RecordAsync(
         string candidateDirectory,
         string? tester,
+        string? retailEvidencePath,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CallCount++;
         CandidateDirectory = Path.GetFullPath(candidateDirectory);
         Tester = tester;
+        RetailEvidencePath = retailEvidencePath;
         return Task.FromResult(Result ??
             new OperationResult<AcceptanceRecordingResult>(
                 new AcceptanceRecordingResult(

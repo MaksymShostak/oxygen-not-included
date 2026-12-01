@@ -1,8 +1,25 @@
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
+using MaksymShostak.OniModPipeline.ModProfiles;
 
 namespace MaksymShostak.OniModPipeline.Tests.ReleaseCandidates;
 public sealed class ReleaseSummaryRendererTests
 {
+    [Test]
+    public async Task PreparedMixedCandidate_IdentifiesTheOnlyHumanCheck()
+    {
+        using var fixture = new PreparationFixture();
+        var checks = AcceptanceEvidencePolicy.RetailCheckIds.Select(id =>
+            new AcceptanceCheckProfile(id, id, true, "setup", "action", "expected", AcceptanceEvidenceSource.RetailPlayer)).ToList();
+        checks.Add(new("workshop-description-uploader-line-structure", "Uploader rehearsal", true, "setup", "paste and cancel", "line structure retained"));
+        var profile = fixture.Profile with { AcceptanceChecks = checks, RetailFixtureManifestSha256 = new string('a',64) };
+        var prepared = await fixture.Preparer.PrepareAsync(fixture.Request with { Profile = profile }, CancellationToken.None);
+        await Assert.That(prepared.IsSuccess).IsTrue().Because(CandidateFixture.Render(prepared.Diagnostics));
+        var summary = await File.ReadAllTextAsync(fixture.Layout.ReleaseSummaryPath);
+        await Assert.That(summary).Contains("Retail gameplay checks: `7`", StringComparison.Ordinal);
+        await Assert.That(summary).Contains("Human observations: `1`", StringComparison.Ordinal);
+        await Assert.That(summary).Contains("Uploader rehearsal", StringComparison.Ordinal);
+    }
+
     [Test]
     public async Task VerifyAsync_WhenReady_RendersCompleteHumanUploaderSummary()
     {

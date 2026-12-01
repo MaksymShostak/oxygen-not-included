@@ -574,6 +574,7 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                 automatedTests,
                 ReleaseCandidateState.AwaitingAcceptance,
                 [],
+                AcceptancePlan: acceptancePlan,
                 AutomatedTestRequirements: request.Profile.TestProjects.ToDictionary(
                     project => project.Id,
                     project => project.Required,
@@ -638,7 +639,7 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                 [
                     new ReleaseBlockingCondition(
                         "acceptance-test-results-missing",
-                        "Human acceptance results have not been recorded for this content digest."),
+                        acceptancePlan.MissingResultsReason),
                     new ReleaseBlockingCondition(
                         "installation-receipt-missing",
                         "This exact candidate has not been installed and verified for acceptance testing.")
