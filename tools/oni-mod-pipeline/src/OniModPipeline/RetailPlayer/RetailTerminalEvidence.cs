@@ -8,8 +8,12 @@ internal sealed record RetailTerminalEvidence(int? ExitCode, bool? WorkingCopyVe
     bool? Acknowledged, bool? RecoveryRequired, bool ObservedLogMarkers, JsonElement? SessionLog)
 {
     internal const int CurrentVersion = 2;
+    internal const string MissingHistoricalTicks = "This historical terminal-v2 result did not retain the fixture identity match or simulation frame numbers.";
 
-    internal static int Version(JsonElement record)
+    internal int EvidenceVersion { get; private init; } = CurrentVersion;
+    internal SmokeVerdict? OriginalV2Result { get; private init; }
+
+    private static int Version(JsonElement record)
     {
         if (!record.TryGetProperty("terminalEvidenceVersion", out var version))
         {
@@ -25,13 +29,39 @@ internal sealed record RetailTerminalEvidence(int? ExitCode, bool? WorkingCopyVe
 
     internal static RetailTerminalEvidence Read(JsonElement record)
     {
+        int version = Version(record);
+        SmokeVerdict? original = null;
+        if (version == CurrentVersion)
+        {
+            bool fixture = record.TryGetProperty("fixtureIdentityMatched", out _);
+            bool first = record.TryGetProperty("firstFrame", out _);
+            bool last = record.TryGetProperty("lastFrame", out _);
+            if (!(fixture && first && last))
+            {
+                // The original v2 writer added none of these fields. Its successor emitted all
+                // three tick fields together, plus supportEvaluationVersion (null outside support).
+                if (fixture || first || last || record.TryGetProperty("supportEvaluationVersion", out _))
+                    throw new InvalidDataException("A current terminal result is missing part of its retained tick evidence.");
+                original = new(SmokeEvidence.Text(record, "status") ?? throw new InvalidDataException("Missing historical status."),
+                    SmokeEvidence.Text(record, "reason") ?? throw new InvalidDataException("Missing historical reason."));
+            }
+        }
         bool? Flag(string name) => record.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
         int? exit = record.TryGetProperty("gameExitCode", out var code) && code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out int n) ? n : null;
         return new(exit, Flag("workingCopyVerified"), Flag("observersDetached"), Flag("terminalAcknowledged"), Flag("operatorRecoveryRequired"),
-            Flag("observedLogMarkers") == true, record.TryGetProperty("sessionLog", out var log) && log.ValueKind == JsonValueKind.Object ? log : null);
+            Flag("observedLogMarkers") == true, record.TryGetProperty("sessionLog", out var log) && log.ValueKind == JsonValueKind.Object ? log : null)
+            { EvidenceVersion = version, OriginalV2Result = original };
     }
 
-    internal SmokeVerdict Evaluate(SmokeVerdict controls, int version = CurrentVersion)
+    internal SmokeVerdict Evaluate(SmokeVerdict controls)
+    {
+        var assessment = EvaluateRecorded(controls, CurrentVersion);
+        if (OriginalV2Result is not { } original) return assessment;
+        if (original.Status == "failed") return original;
+        return assessment.Status == "failed" ? assessment : new("inconclusive", MissingHistoricalTicks);
+    }
+
+    internal SmokeVerdict EvaluateRecorded(SmokeVerdict controls, int version)
     {
         if (ObserversDetached == false) return new("failed", "The QA player could not confirm observer cleanup.");
         if (WorkingCopyVerified == false) return new("failed", "The working save changed during the smoke.");
@@ -59,12 +89,13 @@ internal sealed record RetailTerminalEvidence(int? ExitCode, bool? WorkingCopyVe
     }
 
     /// <summary>Keep the original file and recorded assessment when current terminal policy limits a historical claim.</summary>
-    internal static JsonElement WithAssessment(JsonElement record, SmokeVerdict assessment)
+    internal static JsonElement WithAssessment(JsonElement record, SmokeVerdict assessment, string? limitation = null)
     {
-        if (SmokeEvidence.Text(record, "status") == assessment.Status && SmokeEvidence.Text(record, "reason") == assessment.Reason) return record;
+        if (limitation == null && SmokeEvidence.Text(record, "status") == assessment.Status && SmokeEvidence.Text(record, "reason") == assessment.Reason) return record;
         var view = JsonNode.Parse(record.GetRawText())!.AsObject();
         view["recordedStatus"] = SmokeEvidence.Text(record, "status");
         view["recordedReason"] = SmokeEvidence.Text(record, "reason");
+        if (limitation != null) view["assessmentLimitation"] = limitation;
         view["status"] = assessment.Status;
         view["reason"] = assessment.Reason;
         return JsonSerializer.SerializeToElement(view);

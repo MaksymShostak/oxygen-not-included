@@ -187,22 +187,7 @@ public sealed class RetailPlayerResultTests
         string attempt = Guid.NewGuid().ToString("N");
         var folder = Directory.CreateDirectory(temp.GetPath(candidate, attempt)).FullName;
         var path = Path.Combine(folder, "result.json");
-        var record = Wire(new
-        {
-            schemaVersion = 1, scenario, attemptId = attempt, runId = Guid.NewGuid().ToString("N"),
-            profileScope = "isolated", launchMode = "unattended", launchProvider = "steam", playerMode = "windowed",
-            candidateDigest = candidate, fixtureSha256 = fixture, candidateRunId = "20261130T123456.1234567Z-abcdef0123456789",
-            candidateBuildReferenceSha256 = game, runtimeSelection = "candidate-reference", buildProvenanceSha256 = new string('9', 64),
-            observedDisplayMode = "Windowed", terminalAcknowledged = true, operatorRecoveryRequired = false,
-            gameExitCode = 0, workingCopyVerified = true, observersDetached = true, steamCloudEnabled = false,
-            activeDlc = new[] { "EXPANSION1_ID" }, activeMods = new[] { SmokeWorkspace.ProductId, SmokeWorkspace.CompanionId },
-            armedUtc = "2026-11-30T12:00:00Z", processStartedUtc = "2026-11-30T12:00:01Z", elapsedSeconds = 12, watchdogSeconds = 60,
-            expectedProductSha256 = new string('d', 64), expectedCompanionSha256 = new string('b', 64),
-            expectedGameSha256 = game, observedGameSha256 = game, gameBuild = 764961, processId = 101,
-            firstTime = 3, lastTime = 4, firstWorld = 1, lastWorld = 1, observedLogMarkers = true, phase = "complete",
-            inventoryAttemptId = Guid.NewGuid().ToString("N"),
-            sessionLog = new { status = "passed", sha256 = new string('7', 64), bytes = 500, lines = 9, mixedAttempts = false, loadingLine = 5, ticksLine = 7 },
-        }).AsObject();
+        var record = CompleteRecord(scenario, attempt, candidate, fixture, game);
         int evaluation = version is null or 99 ? 1 : version.Value;
         if (current)
         {
@@ -288,7 +273,147 @@ public sealed class RetailPlayerResultTests
         await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(contents);
     }
 
+    [Test]
+    [Arguments("original-pass", false, 4)]
+    [Arguments("original-pass", true, 4)]
+    [Arguments("original-failure", false, 4)]
+    [Arguments("original-failure", true, 4)]
+    [Arguments("only-first-frame", false, 2)]
+    [Arguments("only-support-version", false, 2)]
+    [Arguments("current", false, 0)]
+    [Arguments("current", true, 0)]
+    public async Task InspectResult_BindsOriginalV2SupportToItsRetainedMeasurements(string shape, bool reassess, int exitCode)
+    {
+        using var temp = new TemporaryDirectory();
+        const string scenario = SupportDialogEvidence.Scenario;
+        string candidate = new('c', 64), fixture = new('f', 64), game = new('a', 64);
+        string attempt = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(Directory.CreateDirectory(temp.GetPath(candidate, attempt)).FullName, "result.json");
+        var record = CompleteRecord(scenario, attempt, candidate, fixture, game);
+        bool current = shape == "current", failed = shape == "original-failure";
+        int evaluation = current ? SupportDialogEvidence.CurrentEvaluationVersion : 1;
+        var (observations, files) = SupportCases(evaluation);
+        var support = SupportDialogEvidence.Evaluate(observations, files, 764961, evaluation);
+        record["terminalEvidenceVersion"] = 2;
+        record["scenarioVerdict"] = JsonSerializer.SerializeToNode(support.Combined);
+        record["supportReport"] = Wire(observations);
+        record["supportResults"] = Wire(support);
+        // The anonymous result writer used the default serializer for file facts and Wire for supportResults.
+        record["supportFiles"] = current ? JsonSerializer.SerializeToNode(files) : JsonSerializer.SerializeToNode(files.Select(f => new
+        {
+            f.Stage, f.Id, f.Kind, f.Bytes, f.Sha256, f.LogState, f.Truncated, f.Marker, f.Redacted,
+            f.OriginalLogBytes, f.IncludedLogBytes, f.SummaryMatches, f.UrlMatches, f.UrlCharacters,
+        }));
+        if (current || shape == "only-first-frame") record["firstFrame"] = 101;
+        if (current || shape == "only-support-version") record["supportEvaluationVersion"] = evaluation;
+        if (current) { record["lastFrame"] = 102; record["fixtureIdentityMatched"] = true; }
+        if (failed) record["gameExitCode"] = 1;
+        string recordedStatus = failed ? "failed" : support.Combined.Status;
+        string recordedReason = failed ? "The identified player exited with an error." : support.Combined.Reason;
+        record["status"] = recordedStatus;
+        record["reason"] = recordedReason;
+        var bytes = record.ToJsonString();
+        await File.WriteAllTextAsync(path, bytes);
+
+        string[] args = ["test-in-game", "inspect-result", "--result", path, "--candidate-digest", candidate,
+            "--fixture-sha256", fixture, "--launch-mode", "unattended", "--profile-scope", "isolated", "--scenario", scenario];
+        var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(), reassess ? [.. args, "--reassess"] : args);
+
+        await Assert.That(result.ExitCode).IsEqualTo(exitCode).Because(result.StandardError);
+        if (exitCode == 2) await Assert.That(result.StandardError).Contains("retained tick evidence");
+        else
+        {
+            var view = JsonSerializer.Deserialize<JsonElement>(result.StandardOutput);
+            await Assert.That(SmokeEvidence.Text(view, "status")).IsEqualTo(current ? "passed" : failed ? "failed" : "inconclusive");
+            if (!current)
+            {
+                await Assert.That(SmokeEvidence.Text(view, "recordedStatus")).IsEqualTo(recordedStatus);
+                await Assert.That(SmokeEvidence.Text(view, "recordedReason")).IsEqualTo(recordedReason);
+                await Assert.That(SmokeEvidence.Text(view, "reason")).IsEqualTo(failed ? recordedReason : RetailTerminalEvidence.MissingHistoricalTicks);
+                if (!reassess) await Assert.That(SmokeEvidence.Text(view, "assessmentLimitation")).IsEqualTo(RetailTerminalEvidence.MissingHistoricalTicks);
+            }
+        }
+        await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(bytes);
+    }
+
+    [Test]
+    [Arguments("tick-pass")]
+    [Arguments("tick-failure")]
+    [Arguments("inventory-unavailable")]
+    [Arguments("batch-baseline")]
+    public async Task InspectResult_DoesNotQualifyOriginalV2TicksOrReuseThemAsAControl(string trial)
+    {
+        using var temp = new TemporaryDirectory();
+        bool inventory = trial == "inventory-unavailable", batch = trial == "batch-baseline";
+        string scenario = inventory ? StorageBinFixtureEvidence.Scenario : "smoke";
+        string candidate = new('c', 64), fixture = new('f', 64), game = new('a', 64);
+        string attempt = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(Directory.CreateDirectory(temp.GetPath(candidate, attempt)).FullName, "result.json");
+        var record = CompleteRecord(scenario, attempt, candidate, fixture, game);
+        record["terminalEvidenceVersion"] = 2;
+        var verdict = trial == "tick-failure" ? new SmokeVerdict("failed", "The loaded colony did not match the verified working copy.")
+            : new SmokeVerdict("passed", "Two native simulation ticks advanced in the selected colony.");
+        if (inventory)
+        {
+            var facts = JsonSerializer.SerializeToElement(new { world = 1, time = 5, liveDuplicants = 1, bins = 0, eligibleBins = 0,
+                looseCeramicStacks = 0, looseCeramicKg = 0 });
+            record["storageBinFixture"] = Wire(facts);
+            verdict = StorageBinFixtureEvidence.Evaluate(facts, 1, 4);
+            await Assert.That(verdict.Status).IsEqualTo("unavailable");
+        }
+        record["scenarioVerdict"] = JsonSerializer.SerializeToNode(verdict);
+        record["status"] = verdict.Status;
+        record["reason"] = verdict.Reason;
+        record["sessionLog"] = Wire(new { status = "passed", sha256 = new string('7', 64), bytes = 500, lines = 9,
+            mixedAttempts = false, initializationLine = 1, prefabsLine = 2, loadingLine = 3, activityLine = 4,
+            ticksLine = 5, completionLine = 5, quitLine = 6, diagnostics = Array.Empty<string>(), diagnosisCount = 0 });
+        var bytes = record.ToJsonString();
+        await File.WriteAllTextAsync(path, bytes);
+        string selected = path;
+        if (batch)
+        {
+            string secondAttempt = Guid.NewGuid().ToString("N");
+            selected = Path.Combine(Directory.CreateDirectory(temp.GetPath(candidate, secondAttempt)).FullName, "result.json");
+            record["attemptId"] = secondAttempt;
+            record["playerMode"] = "batch";
+            await File.WriteAllTextAsync(selected, record.ToJsonString());
+        }
+        string[] args = ["test-in-game", "inspect-result", "--result", selected, "--candidate-digest", candidate,
+            "--fixture-sha256", fixture, "--launch-mode", "unattended", "--profile-scope", "isolated", "--scenario", scenario];
+        var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(),
+            batch ? [.. args, "--player-mode", "batch", "--windowed-baseline", path] : args);
+
+        await Assert.That(result.ExitCode).IsEqualTo(batch ? 2 : 4).Because(result.StandardError);
+        if (batch) await Assert.That(result.StandardError).Contains("selected windowed run lacks verified gameplay");
+        else
+        {
+            var view = JsonSerializer.Deserialize<JsonElement>(result.StandardOutput);
+            await Assert.That(SmokeEvidence.Text(view, "status")).IsEqualTo(trial == "tick-failure" ? "failed" : "inconclusive");
+            await Assert.That(SmokeEvidence.Text(view, "recordedStatus")).IsEqualTo(verdict.Status);
+            await Assert.That(SmokeEvidence.Text(view, "recordedReason")).IsEqualTo(verdict.Reason);
+        }
+        await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(bytes);
+    }
+
     private static JsonNode Wire(object value) => JsonSerializer.SerializeToNode(value, StorageBinDelivery.Wire)!;
+
+    private static JsonObject CompleteRecord(string scenario, string attempt, string candidate, string fixture, string game) =>
+        Wire(new
+        {
+            schemaVersion = 1, scenario, attemptId = attempt, runId = Guid.NewGuid().ToString("N"),
+            profileScope = "isolated", launchMode = "unattended", launchProvider = "steam", playerMode = "windowed",
+            candidateDigest = candidate, fixtureSha256 = fixture, candidateRunId = "20261130T123456.1234567Z-abcdef0123456789",
+            candidateBuildReferenceSha256 = game, runtimeSelection = "candidate-reference", buildProvenanceSha256 = new string('9', 64),
+            observedDisplayMode = "Windowed", terminalAcknowledged = true, operatorRecoveryRequired = false,
+            gameExitCode = 0, workingCopyVerified = true, observersDetached = true, steamCloudEnabled = false,
+            activeDlc = new[] { "EXPANSION1_ID" }, activeMods = new[] { SmokeWorkspace.ProductId, SmokeWorkspace.CompanionId },
+            armedUtc = "2026-11-30T12:00:00Z", processStartedUtc = "2026-11-30T12:00:01Z", elapsedSeconds = 12, watchdogSeconds = 60,
+            expectedProductSha256 = new string('d', 64), expectedCompanionSha256 = new string('b', 64),
+            expectedGameSha256 = game, observedGameSha256 = game, gameBuild = 764961, processId = 101,
+            firstTime = 3, lastTime = 4, firstWorld = 1, lastWorld = 1, observedLogMarkers = true, phase = "complete",
+            inventoryAttemptId = Guid.NewGuid().ToString("N"),
+            sessionLog = new { status = "passed", sha256 = new string('7', 64), bytes = 500, lines = 9, mixedAttempts = false, loadingLine = 5, ticksLine = 7 },
+        }).AsObject();
 
     private static (JsonElement Observations, List<SupportDialogEvidence.FileFacts> Files) SupportCases(int version)
     {

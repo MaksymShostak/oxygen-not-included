@@ -174,7 +174,9 @@ internal static class RetailPlayerCommand
                     else throw new InvalidDataException("Select a side-screen, construction, support or save scenario for offline reassessment.");
                     result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, evaluationVersion = version,
                         attemptId = record.GetProperty("attemptId"), candidateDigest = result.GetValue(candidate), fixtureSha256 = result.GetValue(fixture),
-                        recordedStatus = SmokeEvidence.Text(record, "recordedStatus") ?? SmokeEvidence.Text(record, "status"), status = outcome.Status, reason = outcome.Reason, controls }, StorageBinDelivery.Wire));
+                        recordedStatus = SmokeEvidence.Text(record, "recordedStatus") ?? SmokeEvidence.Text(record, "status"),
+                        recordedReason = SmokeEvidence.Text(record, "recordedReason") ?? SmokeEvidence.Text(record, "reason"),
+                        status = outcome.Status, reason = outcome.Reason, controls }, StorageBinDelivery.Wire));
                     return outcome.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
                 }
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(record));

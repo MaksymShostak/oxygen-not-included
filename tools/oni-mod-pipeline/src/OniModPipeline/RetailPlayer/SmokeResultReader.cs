@@ -22,8 +22,8 @@ internal static class SmokeResultReader
         var names = new HashSet<string>(StringComparer.Ordinal);
         if (record.ValueKind != JsonValueKind.Object || record.EnumerateObject().Any(p => !names.Add(p.Name)))
             throw new InvalidDataException("The smoke record must be an object with unique fields.");
-        int terminalVersion = RetailTerminalEvidence.Version(record);
         var closure = RetailTerminalEvidence.Read(record);
+        int terminalVersion = closure.EvidenceVersion;
         string? status = SmokeEvidence.Text(record, "status");
         bool construction = scenario == ConstructionDelivery.Scenario;
         bool ui = scenario == SideScreenEvidence.Scenario;
@@ -79,24 +79,35 @@ internal static class SmokeResultReader
                 if (closure.ObservedLogMarkers && (closure.SessionLog is not { } capturedLog ||
                     !SessionLogReview.HasBoundTickPair(capturedLog)))
                     throw new InvalidDataException("The terminal marker claim lacks a bounded process log interval.");
-                if (closure.Evaluate(newControl) != reported)
+                if (closure.EvaluateRecorded(newControl, terminalVersion) != reported)
                     throw new InvalidDataException("The terminal verdict differs from the process and bound log evidence.");
                 if ((scope != "isolated" || save) && !record.TryGetProperty("privateHistoryProtocol", out _))
                     throw new InvalidDataException("Missing private history protocol on the protected attempt.");
-                var tickVerdict = SmokeEvidence.EvaluateTicks(record, record.GetProperty("fixtureIdentityMatched").GetBoolean());
-                tickOnly = scenario == "smoke" || tickVerdict.Status != "passed";
-                if (tickOnly ? hasScenarioObservations || tickVerdict != newControl : !hasScenarioObservations)
-                    throw new InvalidDataException("The recorded scenario verdict differs from its tick or gameplay observations.");
+                if (closure.OriginalV2Result != null)
+                {
+                    tickOnly = !hasScenarioObservations;
+                    if ((hasScenarioObservations || newControl.Status == "passed") && !SmokeEvidence.AdvancedInSameWorld(record) ||
+                        tickOnly && (newControl.Status == "unavailable" || newControl.Status == "passed" && scenario != "smoke"))
+                        throw new InvalidDataException("The historical scenario verdict lacks its recorded world, time or gameplay observations.");
+                }
+                else
+                {
+                    var tickVerdict = SmokeEvidence.EvaluateTicks(record, record.GetProperty("fixtureIdentityMatched").GetBoolean());
+                    tickOnly = scenario == "smoke" || tickVerdict.Status != "passed";
+                    if (tickOnly ? hasScenarioObservations || tickVerdict != newControl : !hasScenarioObservations)
+                        throw new InvalidDataException("The recorded scenario verdict differs from its tick or gameplay observations.");
+                }
             }
             SmokeVerdict Replay(SmokeVerdict measured)
             {
                 if (newControl != null && measured != newControl)
                     throw new InvalidDataException("The recorded scenario verdict differs from its observations.");
-                return closure.Evaluate(measured, terminalVersion);
+                return closure.EvaluateRecorded(measured, terminalVersion);
             }
             int EvaluationVersion(string field, int required)
             {
-                if (!record.TryGetProperty(field, out var value) && terminalVersion == 1) return 1;
+                if (!record.TryGetProperty(field, out var value) &&
+                    (terminalVersion == 1 || closure.OriginalV2Result != null && field == "supportEvaluationVersion")) return 1;
                 if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int observed))
                     throw new InvalidDataException($"Missing or invalid {scenario} evidence version.");
                 RequireCurrentScenarioVersion(observed, required);
@@ -226,6 +237,8 @@ internal static class SmokeResultReader
                 (terminalVersion == 1 && (status == "passed" || !completeSmoke) && !SmokeEvidence.AdvancedInSameWorld(record)))
                 throw new InvalidDataException("The recorded pass lacks reconciled runtime identity, simulation progress or log evidence.");
             if (terminalVersion == 1) return RetailTerminalEvidence.WithAssessment(record, closure.Evaluate(reported));
+            if (closure.OriginalV2Result != null)
+                return RetailTerminalEvidence.WithAssessment(record, closure.Evaluate(reported), RetailTerminalEvidence.MissingHistoricalTicks);
         }
         return record;
     }
