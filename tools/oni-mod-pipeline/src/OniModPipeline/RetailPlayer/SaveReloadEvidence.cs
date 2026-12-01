@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -8,7 +9,9 @@ internal sealed record SavedRole(int Id, float X, float Y, bool Stored, int? Low
     internal static SavedRole From(SaveFixtureInspector.StoredTarget t) => new(t.SavedId!.Value, t.X, t.Y, t.HasStoredLimit, t.LowK, t.HighK);
 }
 internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string SourceHash, string Colony, string SentinelColony, string SentinelHash,
-    SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0, bool BoardForSupply = false)
+    SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0, bool BoardForSupply = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool VerifyReloadedFilter = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PrepareRefusalPiles = false)
 {
     internal string? ProducerBuildMismatch(int gameBuild) => Kind == "current" && SourceBuild != gameBuild
         ? $"The current fixture was produced by ONI build {SourceBuild}, but the running player is build {gameBuild}."
@@ -17,7 +20,8 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
     internal void Validate()
     {
         bool Hash(string s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
-        if ((BoardForSupply && (HistoryProtocol != 2 || Tiles?.Length != 1)) || HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
+        if ((PrepareRefusalPiles && !VerifyReloadedFilter) || (VerifyReloadedFilter && !BoardForSupply) ||
+            (BoardForSupply && (HistoryProtocol != 2 || Tiles?.Length != 1)) || HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
             !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
             Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
             throw new InvalidDataException("A verified named bin, tile and different intervening colony are required for save qualification.");
@@ -29,10 +33,13 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
     }
 }
 
-internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, string SentinelPath, string SentinelHash, int Seconds, bool AllowSavedModNotice = false, bool BoardForSupply = false)
+internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, string SentinelPath, string SentinelHash, int Seconds, bool AllowSavedModNotice = false, bool BoardForSupply = false,
+    bool VerifyReloadedFilter = false, bool PrepareRefusalPiles = false)
 {
     internal SaveReloadPlan Read(RetailPlayerInputs inputs, CancellationToken token)
     {
+        if (VerifyReloadedFilter && !BoardForSupply || PrepareRefusalPiles && !VerifyReloadedFilter)
+            throw new InvalidDataException("Reloaded filtering requires private boarding and explicit approval for any prepared refusal pile.");
         if (BoardForSupply && TileId == null) throw new InvalidDataException("A private boarding order requires an explicitly selected --tile-id.");
         SmokeWorkspace.CheckPath(SentinelPath);
         var source = SaveFixtureInspector.Read(inputs.Fixture.Path, inputs.Fixture.Sha256, token);
@@ -44,16 +51,20 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
             (!r.HasStoredLimit || (r.LowK != null && r.HighK != null))).Select(SavedRole.From).ToArray();
         var disabled = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != BinId && r.LowK != null && r.HighK == 0);
         var plan = new SaveReloadPlan(Kind, source.Build, source.Sha256, source.ColonyIdentitySha256, sentinel.ColonyIdentitySha256, sentinel.Sha256,
-            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2, BoardForSupply);
+            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2, BoardForSupply,
+            VerifyReloadedFilter, PrepareRefusalPiles);
         plan.Validate();
         return plan;
     }
 }
 
-internal sealed record PersistenceResults(SmokeVerdict FirstLoad, SmokeVerdict RoundTrip, SmokeVerdict Deliveries)
+internal sealed record PersistenceResults(SmokeVerdict FirstLoad, SmokeVerdict RoundTrip, SmokeVerdict Deliveries,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SmokeVerdict? ReloadedFilter = null)
 {
     internal SmokeVerdict Combined => new[] { FirstLoad, RoundTrip, Deliveries }.FirstOrDefault(v => v.Status == "failed") ??
+        (ReloadedFilter is { Status: "failed" } ? ReloadedFilter : null) ??
         new[] { FirstLoad, RoundTrip, Deliveries }.FirstOrDefault(v => v.Status != "passed") ??
+        (ReloadedFilter is { Status: not "passed" } ? ReloadedFilter : null) ??
         new("passed", "Producer values, a distinct intervening colony, restored building limits and subsequent deliveries were observed.");
 }
 
@@ -61,6 +72,8 @@ internal static class SaveReloadEvidence
 {
     internal const string Scenario = "save-load-temperature-limits";
     internal const int CurrentEvaluationVersion = 3;
+    internal const int FilterEvaluationVersion = 4;
+    internal static int EvaluationVersion(SaveReloadPlan plan) => plan.VerifyReloadedFilter ? FilterEvaluationVersion : CurrentEvaluationVersion;
 
     internal static JsonElement Checkpoint(SaveReloadPlan p, string file, JsonElement facts, CancellationToken token)
     {
@@ -80,7 +93,9 @@ internal static class SaveReloadEvidence
 
     internal static PersistenceResults Evaluate(SaveReloadPlan p, JsonElement f, JsonElement? checkpoint, int gameBuild, int version = 1)
     {
-        if (version is not (1 or 2 or CurrentEvaluationVersion)) throw new InvalidDataException("Unknown save qualification evaluation version.");
+        if (version is not (1 or 2 or CurrentEvaluationVersion or FilterEvaluationVersion) ||
+            p.VerifyReloadedFilter != (version == FilterEvaluationVersion))
+            throw new InvalidDataException("The save qualification evidence version differs from the requested controls.");
         p.Validate();
         SmokeVerdict Missing(string step) => new("inconclusive", "Missing " + step + ". " + SmokeEvidence.Text(f, "issue"));
         var first = Missing("producer comparison"); var trip = Missing("native round trip"); var delivery = Missing("ordinary post-reload delivery controls");
@@ -137,7 +152,13 @@ internal static class SaveReloadEvidence
             else
                 delivery = CheckBoarding(boarding, reload, f, delivery, version);
         }
-        return new(first, trip, delivery);
+        SmokeVerdict? filtering = null;
+        if (p.VerifyReloadedFilter)
+            filtering = f.TryGetProperty("boarding", out var filterBoarding) && filterBoarding.ValueKind == JsonValueKind.Object &&
+                filterBoarding.TryGetProperty("enteredAt", out _) &&
+                f.TryGetProperty("supply", out var filterSupply)
+                ? CheckRestoredFilter(p, filterBoarding, reload, filterSupply) : Missing("restored filter controls");
+        return new(first, trip, delivery, filtering);
 
         static long Generation(JsonElement s) => s.GetProperty("generation").GetInt64();
         bool DiskRole(SavedRole r, string type, int minimum, int maximum) => checkpoint.Value.GetProperty("targets").EnumerateArray().Any(x =>
@@ -161,14 +182,15 @@ internal static class SaveReloadEvidence
     {
         var plan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing save roles.");
         var facts = record.GetProperty("saveReload");
-        var gameplay = Evaluate(plan, facts, record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(), CurrentEvaluationVersion);
+        var gameplay = Evaluate(plan, facts, record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(), EvaluationVersion(plan));
         if (!plan.BoardForSupply || !facts.TryGetProperty("boarding", out var board) || !board.TryGetProperty("enteredAt", out var entered))
             return new(gameplay, null, null, null);
         int selected = board.GetProperty("worker").GetInt32();
         if (gameplay.Deliveries.Status != "passed") return new(gameplay, selected, null, null);
         var chosenTile = board.GetProperty("tileSource");
         int[] workers = facts.GetProperty("supply").GetProperty("transfers").EnumerateArray()
-            .Where(t => SelectedTileDelivery(t, chosenTile, selected, entered.GetDouble(), CurrentEvaluationVersion))
+            .Where(t => SelectedTileDelivery(t, chosenTile, selected, entered.GetDouble(), EvaluationVersion(plan)) &&
+                (!plan.VerifyReloadedFilter || t.GetProperty("source").GetInt32() == chosenTile.GetProperty("source").GetInt32()))
             .Select(t => t.GetProperty("worker").GetInt32()).Distinct().Order().ToArray();
         return new(gameplay, selected, workers, workers.Contains(selected));
     }
@@ -224,6 +246,99 @@ internal static class SaveReloadEvidence
         return hasStart && from.ValueKind == JsonValueKind.Number && from.TryGetInt32(out int fromWorld) && fromWorld >= 0 &&
             hasEnd && at.ValueKind == JsonValueKind.Number && at.TryGetInt32(out int atWorld) && atWorld == targetWorld;
     }
+
+    internal static SmokeVerdict CheckRestoredFilter(SaveReloadPlan plan, JsonElement boarding, JsonElement reloaded, JsonElement supply)
+    {
+        if (!supply.TryGetProperty("filterDecisions", out var decisions) || decisions.ValueKind != JsonValueKind.Array)
+            return new("inconclusive", "The observer did not report native restored-filter decisions.");
+        double start = supply.GetProperty("startTime").GetDouble(), end = supply.GetProperty("endTime").GetDouble();
+        double entered = boarding.GetProperty("enteredAt").GetDouble();
+        var tile = reloaded.GetProperty("tile");
+        int craft = tile.GetProperty("craftId").GetInt32();
+        SmokeVerdict? incomplete = null;
+        foreach (var (name, target, earliest) in new[] { ("bin", reloaded.GetProperty("bin"), start), ("tile", tile, entered) })
+        {
+            if (!boarding.TryGetProperty(name + "Source", out var chosen) || !chosen.TryGetProperty("excluded", out var excluded) ||
+                !chosen.TryGetProperty("offeredAt", out var offer))
+            {
+                incomplete ??= new("inconclusive", $"No distinct opposed-temperature material pair was offered to the restored {name}.");
+                continue;
+            }
+            int world = target.GetProperty("world").GetInt32(), cell = target.GetProperty("cell").GetInt32();
+            int id = target.GetProperty("id").GetInt32(), low = target.GetProperty("lowK").GetInt32(), high = target.GetProperty("highK").GetInt32();
+            int source = chosen.GetProperty("source").GetInt32(), rejected = excluded.GetProperty("source").GetInt32();
+            double offeredAt = offer.GetDouble(), hot = excluded.GetProperty("kelvin").GetDouble();
+            string? element = SmokeEvidence.Text(chosen, "element");
+            var role = new StorageBinPlan(world, id, cell, source, chosen.GetProperty("cell").GetInt32(),
+                rejected, excluded.GetProperty("cell").GetInt32(), low, high, plan.ObservationSeconds, false);
+            if (source < 0 || rejected < 0 || source == rejected || role.ColdCell < 0 || role.HotCell < 0 || string.IsNullOrEmpty(element) ||
+                chosen.GetProperty("id").GetInt32() != id || chosen.GetProperty("world").GetInt32() != world ||
+                excluded.GetProperty("world").GetInt32() != world || SmokeEvidence.Text(excluded, "element") != element ||
+                !StorageBinDelivery.Allows(role, chosen.GetProperty("kelvin").GetDouble()) || !double.IsFinite(hot) || hot < 0 ||
+                StorageBinDelivery.Allows(role, hot) || !Positive(chosen, "availableKg") || !Positive(excluded, "availableKg") ||
+                !double.IsFinite(offeredAt) || offeredAt < earliest || offeredAt > end)
+                return new("failed", $"The restored {name} material pair differs from the observed roles, bounds or interval.");
+            bool hasPreparation = chosen.TryGetProperty("preparation", out var prepared);
+            bool preparationMatches = SmokeEvidence.Text(chosen, "pairKind") switch
+            {
+                "natural" => !hasPreparation,
+                "prepared" => hasPreparation && prepared.ValueKind == JsonValueKind.Object &&
+                    ValidRefusalPreparation(plan, role, chosen, excluded, prepared, earliest, offeredAt),
+                _ => false
+            };
+            if (!preparationMatches)
+                return new("failed", $"The private refusal split at the restored {name} does not reconcile to its source, mass and temperature.");
+
+            bool Matches(JsonElement row, int root) => row.GetProperty("source").GetInt32() == root &&
+                SmokeEvidence.Text(row, "element") == element && row.GetProperty("world").GetInt32() == world &&
+                row.GetProperty("binId").GetInt32() == id && row.GetProperty("cell").GetInt32() == cell &&
+                row.TryGetProperty("filterState", out var state) && state.ValueKind == JsonValueKind.Object &&
+                True(state, "settled") && True(state, "grounded") && state.GetProperty("craftId").GetInt32() == craft &&
+                state.GetProperty("lowK").GetInt32() == low && state.GetProperty("highK").GetInt32() == high;
+
+            var qualified = decisions.EnumerateArray().Where(d =>
+                Matches(d, rejected) && d.GetProperty("time").GetDouble() >= offeredAt && d.GetProperty("time").GetDouble() <= end &&
+                d.GetProperty("kelvin").GetDouble() is var kelvin && double.IsFinite(kelvin) && kelvin >= 0 &&
+                !StorageBinDelivery.Allows(role, kelvin) && True(d, "originalRan") && True(d, "beforeProduct")).ToArray();
+            if (qualified.Any(d => True(d, "afterProduct") || True(d, "allowed")))
+                return new("failed", $"An out-of-range eligible pickup was allowed for the restored {name}.");
+            bool refused = qualified.Any(d => d.GetProperty("afterProduct").ValueKind == JsonValueKind.False &&
+                d.GetProperty("allowed").ValueKind == JsonValueKind.False);
+            bool supplied = supply.GetProperty("transfers").EnumerateArray().Any(d =>
+                Matches(d, source) && StorageBinDelivery.IsPhysicalDeposit(role, d, "bounded", offeredAt, end, offeredAt) &&
+                SmokeEvidence.Text(d, "assignmentPhase") == "bounded" && WorkerReachedTarget(d, world, 1) &&
+                StorageBinDelivery.Allows(role, d.GetProperty("kelvin").GetDouble()));
+            if (!refused || !supplied)
+                incomplete ??= new("inconclusive", $"Restored {name} controls observed: attributed refusal={refused}, traced in-range delivery={supplied}.");
+        }
+        return incomplete ?? new("passed", "Both restored destinations rejected otherwise eligible out-of-range material and received a traced in-range Duplicant delivery.");
+    }
+
+    private static bool ValidRefusalPreparation(SaveReloadPlan plan, StorageBinPlan role, JsonElement chosen, JsonElement excluded,
+        JsonElement receipt, double earliest, double offeredAt)
+    {
+        double before = receipt.GetProperty("beforeKg").GetDouble(), remaining = receipt.GetProperty("afterKg").GetDouble(),
+            split = receipt.GetProperty("splitKg").GetDouble(), time = receipt.GetProperty("time").GetDouble();
+        double originalK = receipt.GetProperty("beforeK").GetDouble();
+        return plan.PrepareRefusalPiles && SmokeEvidence.Text(receipt, "status") == "applied" &&
+            receipt.GetProperty("source").GetInt32() == role.ColdId && receipt.GetProperty("split").GetInt32() == role.HotId &&
+            receipt.GetProperty("cell").GetInt32() == role.ColdCell && role.ColdCell == role.HotCell &&
+            receipt.GetProperty("world").GetInt32() == role.World &&
+            double.IsFinite(time) && time >= earliest && time <= offeredAt &&
+            double.IsFinite(before) && double.IsFinite(remaining) && remaining > 0 && split == 5 &&
+            Math.Abs(before - remaining - split) <= 0.01 && remaining == chosen.GetProperty("availableKg").GetDouble() &&
+            split == excluded.GetProperty("availableKg").GetDouble() && receipt.GetProperty("reservedBefore").GetDouble() == 0 &&
+            receipt.GetProperty("reservedAfter").GetDouble() == 0 && receipt.GetProperty("splitReserved").GetDouble() == 0 &&
+            originalK == chosen.GetProperty("kelvin").GetDouble() && originalK == receipt.GetProperty("splitBeforeK").GetDouble() &&
+            originalK == receipt.GetProperty("afterK").GetDouble() && receipt.GetProperty("splitAfterK").GetDouble() == role.HighK + 8 &&
+            receipt.GetProperty("splitAfterK").GetDouble() == excluded.GetProperty("kelvin").GetDouble();
+    }
+
+    private static bool True(JsonElement row, string property) =>
+        row.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static bool Positive(JsonElement row, string property) =>
+        row.GetProperty(property).GetDouble() is var value && double.IsFinite(value) && value > 0;
 
     private static SmokeVerdict CheckSupply(JsonElement row, JsonElement bin, JsonElement tile, int seconds, double reloadedTick, int workerWorldVersion)
     {

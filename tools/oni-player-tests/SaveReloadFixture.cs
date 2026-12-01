@@ -24,6 +24,9 @@ namespace OniPlayerTests
         internal string CheckpointHash { get; private set; } = "";
         internal Storage? BinStorage { get; private set; }
         internal Storage? TileStorage { get; private set; }
+        internal bool VerifyReloadedFilter => (bool?)plan["verifyReloadedFilter"] == true;
+        internal bool PrepareRefusalPiles => (bool?)plan["prepareRefusalPiles"] == true;
+        internal Clustercraft? SupplyCraft { private get; set; }
         internal readonly JObject Facts = new JObject();
         private int menuCount;
 
@@ -240,6 +243,24 @@ namespace OniPlayerTests
         {
             var component = s.gameObject.GetComponent(limits);
             return component == null ? (-1, -1) : ((int)limits.GetProperty("LowLimit")!.GetValue(component), (int)limits.GetProperty("HighLimit")!.GetValue(component));
+        }
+
+        internal JObject ObserveFilter(Storage target, Tag tag)
+        {
+            var (low, high) = Bounds(target);
+            var craft = SupplyCraft;
+            bool grounded = craft != null && craft.Status == Clustercraft.CraftStatus.Grounded &&
+                !craft.ModuleInterface.IsLaunchRequested();
+            bool settled = target.GetComponent<TreeFilterable>()?.ContainsTag(tag) == true;
+            if (target == TileStorage)
+            {
+                var tile = target.gameObject.GetSMI<StorageTile.Instance>();
+                int world = Grid.WorldIdx[Grid.PosToCell(target.gameObject)];
+                settled &= tile != null && tile.TargetTag == tag && !tile.IsPendingChange &&
+                    grounded && craft!.ModuleInterface.GetInteriorWorld()?.id == world;
+            }
+            return new JObject { ["lowK"] = low, ["highK"] = high, ["settled"] = settled,
+                ["grounded"] = grounded, ["craftId"] = craft == null ? -1 : craft.GetComponent<KPrefabID>().InstanceID };
         }
     }
 }

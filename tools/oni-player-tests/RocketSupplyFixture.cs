@@ -50,6 +50,7 @@ namespace OniPlayerTests
             Facts["outsideWorld"] = outside; Facts["insideWorld"] = inside;
             Facts["outsideCell"] = outsideCell; Facts["insideCell"] = insideCell;
             Facts["groundedThroughout"] = true;
+            if (fixture.VerifyReloadedFilter) fixture.SupplyCraft = craft;
             var group = capsule.GetComponent<AssignmentGroupController>();
             var otherGroups = Components.Clustercrafts.Items.Where(c => c != null && c != craft)
                 .Select(c => c.ModuleInterface?.GetPassengerModule()?.GetComponent<AssignmentGroupController>()).Where(g => g != null).ToArray();
@@ -113,17 +114,52 @@ namespace OniPlayerTests
                 choice["servingTransferArms"] = servingArms.Length;
                 choice["automaticMaterialTags"] = automaticTags.Count;
             }
-            var source = Components.Pickupables.Items.Where(p => p != null && p.storage == null && p.KPrefabID != null &&
+            var candidates = Components.Pickupables.Items.Where(p => p != null && p.storage == null && p.KPrefabID != null &&
                 p.GetComponent<Clearable>() != null && p.PrimaryElement != null && p.PrimaryElement.Element.IsSolid &&
+                !float.IsNaN(p.PrimaryElement.Temperature) && !float.IsInfinity(p.PrimaryElement.Temperature) &&
                 p.KPrefabID.PrefabTag == p.PrimaryElement.Element.tag && !automaticTags.Contains(p.KPrefabID.PrefabTag) && p.UnreservedFetchAmount > 0 &&
-                StorageBinFixture.InWorld(p.gameObject, world, out _) && (int)p.PrimaryElement.Temperature >= low && (int)p.PrimaryElement.Temperature < high)
+                StorageBinFixture.InWorld(p.gameObject, world, out _))
                 .OrderByDescending(p => filter.ContainsTag(p.KPrefabID.PrefabTag))
-                .ThenBy(p => (p.transform.position - target.transform.position).sqrMagnitude).ThenBy(p => p.KPrefabID.InstanceID).FirstOrDefault();
+                .ThenBy(p => (p.transform.position - target.transform.position).sqrMagnitude).ThenBy(p => p.KPrefabID.InstanceID);
+            bool InRange(Pickupable p) => (int)p.PrimaryElement.Temperature >= low && (int)p.PrimaryElement.Temperature < high;
+            var allowed = candidates.Where(InRange);
+            Pickupable? source, excluded = null;
+            if (fixture.VerifyReloadedFilter)
+            {
+                // Leave headroom for the negative control after the in-range source is consumed.
+                var locker = target.GetComponent<StorageLocker>();
+                float free = Math.Min(target.RemainingCapacity(), isTile && tileState != null
+                    ? tileState.MaxCapacity - tileState.AmountStored : (locker?.UserMaxCapacity ?? 0) - target.MassStored());
+                choice["freeKg"] = free;
+                var opposite = candidates.Where(p => !InRange(p)).ToLookup(p => p.KPrefabID.PrefabTag);
+                source = allowed.FirstOrDefault(p => p.PrimaryElement.Mass < free && opposite.Contains(p.KPrefabID.PrefabTag));
+                if (source != null) excluded = opposite[source.KPrefabID.PrefabTag].First();
+                else if (fixture.PrepareRefusalPiles)
+                {
+                    source = allowed.FirstOrDefault(p => p.ReservedAmount == 0 && p.UnreservedFetchAmount == p.PrimaryElement.Mass &&
+                        p.PrimaryElement.Mass >= 10 && p.PrimaryElement.Mass - 5 < free && high + 8 < p.PrimaryElement.Element.highTemp - 1);
+                    if (source != null)
+                    {
+                        var receipt = new JObject();
+                        choice["preparation"] = receipt;
+                        excluded = PrepareExcludedSplit(source, world, high + 8, receipt);
+                    }
+                }
+                if (source == null || excluded == null)
+                {
+                    choice["issue"] = "No eligible loose same-element pair and remaining storage headroom in this world.";
+                    return;
+                }
+                choice["excluded"] = Source(excluded);
+                choice["pairKind"] = choice["preparation"] == null ? "natural" : "prepared";
+                if (!CanPrepare()) throw new InvalidOperationException("The private filter pair no longer owns the grounded fixture.");
+                StorageDeliveryTrial.MarkReloadSources(target, source, excluded);
+                choice["offeredAt"] = GameClock.Instance.GetTimeAsDouble();
+            }
+            else source = allowed.FirstOrDefault();
             if (source == null) { choice["issue"] = "No in-range loose raw material in this world."; return; }
             Tag tag = source.KPrefabID.PrefabTag;
-            choice["source"] = source.KPrefabID.InstanceID; choice["cell"] = Grid.PosToCell(source.gameObject);
-            choice["element"] = source.PrimaryElement.ElementID.ToString(); choice["kelvin"] = source.PrimaryElement.Temperature;
-            choice["availableKg"] = source.UnreservedFetchAmount;
+            choice.Merge(Source(source));
             if (!CanPrepare()) throw new InvalidOperationException("The material selection no longer owns a grounded private rocket.");
             if (isTile)
             {
@@ -132,7 +168,46 @@ namespace OniPlayerTests
                 if (tileState.TargetTag != tag) tileState.SetTargetItem(tag);
             }
             else if (!filter.ContainsTag(tag)) filter.AddTagToFilter(tag);
+            if (excluded != null && CanPrepare()) excluded.GetComponent<Clearable>().MarkForClear(false, false);
             if (CanPrepare()) source.GetComponent<Clearable>().MarkForClear(false, false);
+
+            JObject Source(Pickupable item) => new JObject { ["source"] = item.KPrefabID.InstanceID, ["cell"] = Grid.PosToCell(item.gameObject),
+                ["world"] = world, ["element"] = item.PrimaryElement.ElementID.ToString(), ["kelvin"] = item.PrimaryElement.Temperature,
+                ["availableKg"] = item.UnreservedFetchAmount };
+        }
+
+        private Pickupable PrepareExcludedSplit(Pickupable source, int world, float wantedK, JObject receipt)
+        {
+            const float kg = 5;
+            var element = source.PrimaryElement;
+            int id = source.KPrefabID.InstanceID, cell = Grid.PosToCell(source.gameObject);
+            float before = element.Mass, originalK = element.Temperature;
+            receipt["source"] = id; receipt["cell"] = cell; receipt["world"] = world;
+            receipt["time"] = GameClock.Instance.GetTimeAsDouble(); receipt["beforeKg"] = before;
+            receipt["beforeK"] = originalK; receipt["reservedBefore"] = source.ReservedAmount;
+            receipt["status"] = "not-applied";
+            if (!CanPrepare() || source.storage != null || id < 0 || !StorageBinFixture.InWorld(source.gameObject, world, out _) ||
+                float.IsNaN(before) || float.IsInfinity(before) || before < 2 * kg || source.ReservedAmount != 0 || source.UnreservedFetchAmount != before ||
+                float.IsNaN(originalK) || float.IsInfinity(originalK) || wantedK >= element.Element.highTemp - 1)
+                throw new InvalidOperationException("The designated private material is no longer an unreserved solid suitable for splitting.");
+            receipt["status"] = "attempted";
+            var split = source.Take(kg);
+            if (!CanPrepare() || split == null || split == source || split.storage != null || split.KPrefabID == null ||
+                split.KPrefabID.InstanceID < 0 || split.KPrefabID.InstanceID == id || split.PrimaryElement.ElementID != element.ElementID ||
+                split.PrimaryElement.Mass != kg || split.PrimaryElement.Temperature != originalK || split.ReservedAmount != 0 ||
+                !StorageBinFixture.InWorld(split.gameObject, world, out int splitCell) || splitCell != cell)
+                throw new InvalidOperationException("The native split did not produce the designated private refusal pile.");
+            var heated = split.PrimaryElement;
+            receipt["split"] = split.KPrefabID.InstanceID; receipt["splitBeforeK"] = heated.Temperature;
+            heated.Temperature = wantedK;
+            receipt["afterKg"] = element.Mass; receipt["afterK"] = element.Temperature; receipt["reservedAfter"] = source.ReservedAmount;
+            receipt["splitKg"] = heated.Mass; receipt["splitAfterK"] = heated.Temperature; receipt["splitReserved"] = split.ReservedAmount;
+            if (!CanPrepare() || Math.Abs(before - element.Mass - heated.Mass) > 0.01f || element.Temperature != originalK ||
+                heated.Temperature != wantedK || source.ReservedAmount != 0 || split.ReservedAmount != 0 ||
+                source.UnreservedFetchAmount != element.Mass || split.UnreservedFetchAmount != kg)
+                throw new InvalidOperationException("The private split's measured mass, reservation or temperature did not reconcile.");
+            receipt["status"] = "applied";
+            return split;
         }
 
         internal bool HasSelectedDeposits(IEnumerable<JToken> transfers)

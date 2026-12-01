@@ -29,6 +29,8 @@ namespace OniPlayerTests
         private readonly Tag ceramic;
         private readonly int world, binId, cell, low, high, coldId, hotId, seconds;
         private readonly Dictionary<int, int> lineage = new Dictionary<int, int>();
+        private readonly Dictionary<Storage, (int Included, int Excluded)> reloadSources = new Dictionary<Storage, (int, int)>();
+        private readonly HashSet<int> reloadRefusals = new HashSet<int>();
         private readonly Dictionary<int, int> parentStack = new Dictionary<int, int>();
         private readonly HashSet<int> mixedStacks = new HashSet<int>();
         private readonly Dictionary<FetchChore, Job> jobs = new Dictionary<FetchChore, Job>();
@@ -95,6 +97,20 @@ namespace OniPlayerTests
         private int Bound(string name) => (int)limitType.GetProperty(name)!.GetValue(limits);
         private bool Tracks(Storage destination) => destination != null &&
             (destination == storage || (phase == "bounded" && destination == alternateStorage));
+
+        internal static void MarkReloadSources(Storage target, Pickupable included, Pickupable excluded)
+        {
+            var trial = active;
+            if (trial?.persistence?.VerifyReloadedFilter != true || !Live || !trial.Tracks(target) ||
+                trial.reloadSources.ContainsKey(target))
+                throw new InvalidOperationException("The private restored target is no longer available for source attribution.");
+            int allowed = Id(included), refused = Id(excluded);
+            if (allowed < 0 || refused < 0 || allowed == refused || trial.lineage.ContainsKey(allowed) || trial.lineage.ContainsKey(refused))
+                throw new InvalidOperationException("The restored filter controls require distinct, unambiguous pile identities.");
+            trial.lineage.Add(allowed, allowed);
+            trial.lineage.Add(refused, refused);
+            trial.reloadSources.Add(target, (allowed, refused));
+        }
 
         internal static void StartConstruction(string attempt, JObject plan, Assembly product, ConstructionFixture fixture, Func<bool> owns, out StorageDeliveryTrial? installed)
         {
@@ -277,7 +293,7 @@ namespace OniPlayerTests
 
         private void Install()
         {
-            if (persistence == null) InstallEligibility();
+            if (persistence == null || persistence.VerifyReloadedFilter) InstallEligibility();
             Add(typeof(FetchChore), "FetchAreaBegin", new[] { typeof(Chore.Precondition.Context), typeof(float) }, null, nameof(AfterBegin));
             Add(typeof(FetchAreaChore.StatesInstance.Delivery), "Complete", new[] { typeof(List<Pickupable>) },
                 nameof(BeforeDelivery), null, nameof(EndDelivery));
@@ -301,11 +317,13 @@ namespace OniPlayerTests
         {
             internal readonly int Root, Cell, Bin, World;
             internal readonly Pickupable Pickup;
+            internal readonly Storage Destination;
             internal bool Before, After, SawBefore, SawAfter;
             internal float Kelvin;
+            internal SimHashes Element;
             internal Eligibility(int root, Pickupable pickup, Storage destination)
             {
-                Root = root; Pickup = pickup; Cell = Grid.PosToCell(destination.gameObject); World = Grid.WorldIdx[Cell];
+                Root = root; Pickup = pickup; Destination = destination; Cell = Grid.PosToCell(destination.gameObject); World = Grid.WorldIdx[Cell];
                 Bin = destination.GetComponent<KPrefabID>().InstanceID;
             }
         }
@@ -340,11 +358,16 @@ namespace OniPlayerTests
         {
             __state = null;
             var t = active;
-            if (t == null || destination != t.storage || pickup == null || pickup.KPrefabID == null) return;
+            if (t == null || destination == null || pickup == null || pickup.KPrefabID == null ||
+                (t.persistence?.VerifyReloadedFilter != true && destination != t.storage)) return;
             try
             {
                 int root = t.Root(pickup);
                 if (root < 0 || !Live) return;
+                if (t.persistence?.VerifyReloadedFilter == true)
+                {
+                    if (!t.reloadSources.TryGetValue(destination, out var selected) || root != selected.Excluded) return;
+                }
                 if (t.phase == "setup") { t.setupFetchCalls++; return; }
                 __state = new Eligibility(root, pickup, destination);
             }
@@ -357,8 +380,8 @@ namespace OniPlayerTests
             try
             {
                 var element = __state.Pickup.GetComponent<PrimaryElement>();
-                if (element == null || element.ElementID != SimHashes.Ceramic) return;
-                __state.Kelvin = element.Temperature; __state.Before = __result; __state.SawBefore = true;
+                if (element == null || (active.persistence?.VerifyReloadedFilter != true && element.ElementID != SimHashes.Ceramic)) return;
+                __state.Kelvin = element.Temperature; __state.Element = element.ElementID; __state.Before = __result; __state.SawBefore = true;
             }
             catch (Exception) { active.lost = true; }
         }
@@ -377,6 +400,20 @@ namespace OniPlayerTests
             {
                 if (__exception != null || !__state.SawBefore || !__state.SawAfter) { t.lost = true; return; }
                 var e = __state;
+                if (t.persistence?.VerifyReloadedFilter == true)
+                {
+                    var state = t.persistence.ObserveFilter(e.Destination, e.Pickup.KPrefabID.PrefabTag);
+                    if ((bool?)state["settled"] != true || (bool?)state["grounded"] != true ||
+                        (int?)state["highK"] <= 0 ||
+                        ((int)e.Kelvin >= (int)state["lowK"]! && (int)e.Kelvin < (int)state["highK"]!) ||
+                        !__runOriginal || !e.Before) return;
+                    if (!t.seenDecisions.Add(e.Bin + "/" + e.Root + "/" + e.After + "/" + __result)) return;
+                    if (!e.After && !__result) t.reloadRefusals.Add(e.Bin);
+                    t.decisions.Add(new JObject { ["source"] = e.Root, ["element"] = e.Element.ToString(), ["kelvin"] = e.Kelvin,
+                        ["binId"] = e.Bin, ["world"] = e.World, ["cell"] = e.Cell, ["beforeProduct"] = e.Before, ["afterProduct"] = e.After,
+                        ["allowed"] = __result, ["originalRan"] = __runOriginal, ["filterState"] = state, ["time"] = Now });
+                    return;
+                }
                 string key = e.Root + "/" + e.Before + "/" + e.After + "/" + __result + "/" + __runOriginal + "/" + (e.Kelvin >= t.high);
                 if (t.seenDecisions.Contains(key)) return;
                 var material = t.TileMaterial();
@@ -453,7 +490,7 @@ namespace OniPlayerTests
         {
             var t = active;
             __state = t != null && __instance.KPrefabID != null ? t.Root(__instance) : -1;
-            if (t?.persistence != null) __state = t.delivering != null && __instance.KPrefabID != null &&
+            if (t?.persistence != null && !t.persistence.VerifyReloadedFilter) __state = t.delivering != null && __instance.KPrefabID != null &&
                 t.delivering.Inputs.Any(p => ReferenceEquals(p, __instance)) ? Id(__instance) : -1;
         }
 
@@ -476,7 +513,7 @@ namespace OniPlayerTests
         private static void BeforeAbsorb(Pickupable __instance, Pickupable pickupable)
         {
             var t = active;
-            if (t == null || t.persistence != null || __instance.KPrefabID == null || pickupable == null || pickupable.KPrefabID == null) return;
+            if (t == null || (t.persistence != null && !t.persistence.VerifyReloadedFilter) || __instance.KPrefabID == null || pickupable == null || pickupable.KPrefabID == null) return;
             // A merge with other material makes the surviving stack unsuitable as proof of one marked source.
             int a = t.Root(__instance), b = t.Root(pickupable);
             if ((a >= 0 || b >= 0) && Id(__instance) != Id(pickupable))
@@ -494,6 +531,7 @@ namespace OniPlayerTests
             internal bool SelectedLineage;
             internal JObject? TileMaterial;
             internal JObject? ConstructionSite;
+            internal JObject? FilterState;
             internal int? EffectiveHighK;
             internal int? PersistedLowK;
             internal SimHashes Element;
@@ -516,8 +554,8 @@ namespace OniPlayerTests
             __state = null;
             var t = active;
             if (t == null || dest_storage == null || source_go == null || source_pe == null) return;
-            if (t.persistence != null) { if (t.Tracks(dest_storage)) __state = new List<int>(); return; }
-            if (source_pe.ElementID != SimHashes.Ceramic) return;
+            if (t.persistence != null && !t.persistence.VerifyReloadedFilter) { if (t.Tracks(dest_storage)) __state = new List<int>(); return; }
+            if (t.persistence == null && source_pe.ElementID != SimHashes.Ceramic) return;
             try
             {
                 var pickup = source_go.GetComponent<Pickupable>();
@@ -564,6 +602,7 @@ namespace OniPlayerTests
                 __state = new Deposit { Item = Id(pickup), Source = t.Root(pickup), Mass = e.Mass, Kelvin = e.Temperature,
                     Element = e.ElementID, Before = __instance.GetMassAvailable(e.ElementID), NativeTakeStore = paired, Assignment = assignment, TileMaterial = t.TileMaterial(),
                     ConstructionSite = t.construction?.ObserveSite(),
+                    FilterState = t.persistence?.VerifyReloadedFilter == true ? t.persistence.ObserveFilter(__instance, pickup.KPrefabID.PrefabTag) : null,
                     EffectiveHighK = persisted?.High ?? (t.afterUiClear ? t.Bound("HighLimit") : (int?)null), PersistedLowK = persisted?.Low,
                     SelectedLineage = assignment != null && t.DescendedFrom(Id(pickup), assignment.PickedItem) };
                 if (paired) t.delivering!.Taken = null;
@@ -599,6 +638,7 @@ namespace OniPlayerTests
                     var recorded = (JObject)rows[rows.Count - 1]!;
                     recorded["assignmentWorld"] = job?.AssignmentWorld ?? -1;
                     recorded["workerWorldAtDeposit"] = job == null ? -1 : (int)Grid.WorldIdx[Grid.PosToCell(job.Actor)];
+                    if (t.persistence.VerifyReloadedFilter) recorded["filterState"] = __state.FilterState;
                     if (job != null && job.Phase == t.phase && __state.NativeTakeStore)
                     {
                         if (__instance == t.storage) t.coldDelivered = true; else t.hotDelivered = true;
@@ -635,7 +675,11 @@ namespace OniPlayerTests
                 phase == "bounded" ? coldDelivered && hotRefused && (sweeps == null || sweeps.MatchesDeposit(sweepDeliversToOriginal ? fallbackTransfers : transfers)) : hotDelivered);
 
         internal bool CanReportAfterBoarding(RocketSupplyFixture boarding) => lost || forbidden || Now - start >= seconds ||
-            (coldDelivered && hotDelivered && boarding.HasSelectedDeposits(transfers.Concat(fallbackTransfers)));
+            (coldDelivered && hotDelivered && boarding.HasSelectedDeposits(transfers.Concat(fallbackTransfers)) &&
+                (persistence?.VerifyReloadedFilter != true ||
+                    (reloadSources.Count == 2 && reloadRefusals.Count == 2 && reloadSources.All(r =>
+                        (r.Key == storage ? transfers : fallbackTransfers).Any(t => (int?)t["source"] == r.Value.Included &&
+                            (bool?)t["nativeTakeStore"] == true && (bool?)t["filterState"]?["settled"] == true)))));
 
         internal JObject Report()
         {
@@ -643,8 +687,11 @@ namespace OniPlayerTests
             {
                 if (!ownsFixture()) throw new InvalidOperationException("The reloaded private colony changed.");
                 double end = Math.Min(Now, start + seconds);
-                return new JObject { ["startTime"] = start, ["endTime"] = end, ["lost"] = (firstLoss.HasValue && firstLoss.Value <= end) || storing,
+                var report = new JObject { ["startTime"] = start, ["endTime"] = end, ["lost"] = (firstLoss.HasValue && firstLoss.Value <= end) || storing,
                     ["transfers"] = new JArray(transfers.Concat(fallbackTransfers).Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone())) };
+                if (persistence.VerifyReloadedFilter)
+                    report["filterDecisions"] = new JArray(decisions.Where(x => (double)x["time"]! <= end).Select(x => x.DeepClone()));
+                return report;
             }
             if (construction != null)
             {
