@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.Cli;
+using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
 
 namespace MaksymShostak.OniModPipeline.Tests.Cli;
@@ -155,5 +156,166 @@ public sealed class RetailPlayerResultTests
         else await Assert.That(result.StandardOutput).IsEqualTo("");
         await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(contents);
         await Assert.That(Directory.GetFiles(folder.FullName).Length).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(SupportDialogEvidence.Scenario, false, null, 0)]
+    [Arguments(SupportDialogEvidence.Scenario, true, null, 2)]
+    [Arguments(SupportDialogEvidence.Scenario, true, 1, 2)]
+    [Arguments(SupportDialogEvidence.Scenario, true, 99, 2)]
+    [Arguments(SupportDialogEvidence.Scenario, true, 2, 0)]
+    [Arguments(SideScreenEvidence.Scenario, false, null, 4)]
+    [Arguments(SideScreenEvidence.Scenario, true, null, 2)]
+    [Arguments(SideScreenEvidence.Scenario, true, 2, 2)]
+    [Arguments(SideScreenEvidence.Scenario, true, 3, 4)]
+    [Arguments(SaveReloadEvidence.Scenario, false, null, 4)]
+    [Arguments(SaveReloadEvidence.Scenario, true, null, 2)]
+    [Arguments(SaveReloadEvidence.Scenario, true, 2, 2)]
+    [Arguments(SaveReloadEvidence.Scenario, true, 3, 4)]
+    [Arguments(StorageBinFallback.Scenario, false, null, 4)]
+    [Arguments(StorageBinFallback.Scenario, true, null, 2)]
+    [Arguments(StorageBinFallback.Scenario, true, 0, 2)]
+    [Arguments(StorageBinFallback.Scenario, true, 1, 4)]
+    [Arguments(StorageTileDelivery.Scenario, true, 2, 2)]
+    [Arguments(StorageTileDelivery.Scenario, true, 3, 4)]
+    [Arguments(ConstructionDelivery.Scenario, true, 1, 2)]
+    [Arguments(ConstructionDelivery.Scenario, true, 2, 4)]
+    public async Task InspectResult_KeepsHistoricalScenarioEvidenceOutOfCurrentClaims(string scenario, bool current, int? version, int exitCode)
+    {
+        using var temp = new TemporaryDirectory();
+        string candidate = new('c', 64), fixture = new('f', 64), game = new('a', 64);
+        string attempt = Guid.NewGuid().ToString("N");
+        var folder = Directory.CreateDirectory(temp.GetPath(candidate, attempt)).FullName;
+        var path = Path.Combine(folder, "result.json");
+        var record = Wire(new
+        {
+            schemaVersion = 1, scenario, attemptId = attempt, runId = Guid.NewGuid().ToString("N"),
+            profileScope = "isolated", launchMode = "unattended", launchProvider = "steam", playerMode = "windowed",
+            candidateDigest = candidate, fixtureSha256 = fixture, candidateRunId = "20261130T123456.1234567Z-abcdef0123456789",
+            candidateBuildReferenceSha256 = game, runtimeSelection = "candidate-reference", buildProvenanceSha256 = new string('9', 64),
+            observedDisplayMode = "Windowed", terminalAcknowledged = true, operatorRecoveryRequired = false,
+            gameExitCode = 0, workingCopyVerified = true, observersDetached = true, steamCloudEnabled = false,
+            activeDlc = new[] { "EXPANSION1_ID" }, activeMods = new[] { SmokeWorkspace.ProductId, SmokeWorkspace.CompanionId },
+            armedUtc = "2026-11-30T12:00:00Z", processStartedUtc = "2026-11-30T12:00:01Z", elapsedSeconds = 12, watchdogSeconds = 60,
+            expectedProductSha256 = new string('d', 64), expectedCompanionSha256 = new string('b', 64),
+            expectedGameSha256 = game, observedGameSha256 = game, gameBuild = 764961, processId = 101,
+            firstTime = 3, lastTime = 4, firstWorld = 1, lastWorld = 1, observedLogMarkers = true, phase = "complete",
+            inventoryAttemptId = Guid.NewGuid().ToString("N"),
+            sessionLog = new { status = "passed", sha256 = new string('7', 64), bytes = 500, lines = 9, mixedAttempts = false, loadingLine = 5, ticksLine = 7 },
+        }).AsObject();
+        int evaluation = version is null or 99 ? 1 : version.Value;
+        if (current)
+        {
+            record["terminalEvidenceVersion"] = RetailTerminalEvidence.CurrentVersion;
+            record["fixtureIdentityMatched"] = true;
+            record["firstFrame"] = 101;
+            record["lastFrame"] = 102;
+        }
+        var bin = new StorageBinPlan(1, 40, 301, 11, 298, 12, 299, 0, 303, 45, true);
+        SmokeVerdict verdict;
+        switch (scenario)
+        {
+            case SupportDialogEvidence.Scenario:
+                var (observations, files) = SupportCases(evaluation);
+                var support = SupportDialogEvidence.Evaluate(observations, files, 764961, evaluation);
+                if (version.HasValue) record["supportEvaluationVersion"] = version.Value;
+                record["supportReport"] = Wire(observations);
+                record["supportFiles"] = Wire(files);
+                record["supportResults"] = Wire(support);
+                verdict = support.Combined;
+                break;
+            case SideScreenEvidence.Scenario:
+                var sideScreen = JsonSerializer.SerializeToElement(new { issue = "UI fixture unavailable." });
+                var ui = SideScreenEvidence.Evaluate(bin, sideScreen, 1, 4, evaluation);
+                if (version.HasValue) record["sideScreenEvaluationVersion"] = version.Value;
+                record["binPlan"] = Wire(bin);
+                record["sideScreen"] = Wire(sideScreen);
+                record["sideScreenResults"] = Wire(ui);
+                verdict = ui.Combined;
+                break;
+            case SaveReloadEvidence.Scenario:
+                var plan = new SaveReloadPlan("current", 764961, fixture, game, new string('8', 64), new string('5', 64),
+                    new SavedRole(40, 10, 11, true, 0, 303), [new SavedRole(41, 12, 13, true, 283, 323)], null, 45);
+                var save = JsonSerializer.SerializeToElement(new { issue = "Fixture unavailable." });
+                var persisted = SaveReloadEvidence.Evaluate(plan, save, null, 764961, evaluation);
+                if (version.HasValue) record["saveEvaluationVersion"] = version.Value;
+                if (current) { record["privateHistoryProtocol"] = 1; record["privateHistoryThroughQuit"] = true; }
+                record["savePlan"] = Wire(plan);
+                record["saveReload"] = Wire(save);
+                record["checkpoint"] = null;
+                record["saveResults"] = Wire(persisted);
+                verdict = persisted.Combined;
+                break;
+            case ConstructionDelivery.Scenario:
+                var constructionPlan = new ConstructionPlan(Guid.NewGuid().ToString("N"), true, 1, 301, 11, 298, 12, 299, 13, 300, 45);
+                var runtime = new { enabled = true, lowK = ConstructionPlan.Minimum, highK = ConstructionPlan.Maximum };
+                var startup = JsonSerializer.SerializeToElement(new { runtime, saved = runtime, currentSchema = true });
+                var construction = JsonSerializer.SerializeToElement(new { ready = false, reason = "The site is unavailable." });
+                if (version.HasValue) record["constructionEvaluationVersion"] = version.Value;
+                record["constructionPlan"] = Wire(constructionPlan);
+                record["constructionStartup"] = Wire(startup);
+                record["construction"] = Wire(construction);
+                verdict = ConstructionDelivery.Evaluate(constructionPlan, startup, construction, 1, 4, evaluation);
+                record["deliveryStatus"] = verdict.Status;
+                record["deliveryReason"] = verdict.Reason;
+                break;
+            default:
+                bool tile = scenario == StorageTileDelivery.Scenario;
+                bin = bin with { AddFallback = !tile, IsStorageTile = tile, FallbackEvidenceVersion = tile ? 0 : version ?? 0,
+                    TileEvidenceVersion = tile ? version ?? 0 : 0 };
+                var bounded = JsonSerializer.SerializeToElement(new { ready = false, reason = "Fixture unavailable." });
+                record["binPlan"] = Wire(bin);
+                record["bounded"] = Wire(bounded);
+                record["relaxed"] = null;
+                verdict = StorageBinDelivery.Evaluate(bin, bounded, null, 1, 4);
+                record["deliveryStatus"] = verdict.Status;
+                record["deliveryReason"] = verdict.Reason;
+                break;
+        }
+        if (current) record["scenarioVerdict"] = Wire(verdict);
+        record["status"] = verdict.Status;
+        record["reason"] = verdict.Reason;
+        var contents = record.ToJsonString();
+        await File.WriteAllTextAsync(path, contents);
+
+        var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(),
+            ["test-in-game", "inspect-result", "--result", path, "--candidate-digest", candidate,
+             "--fixture-sha256", fixture, "--launch-mode", "unattended", "--profile-scope", "isolated", "--scenario", scenario]);
+
+        await Assert.That(result.ExitCode).IsEqualTo(exitCode).Because(result.StandardError);
+        if (exitCode == 2) await Assert.That(result.StandardError).Contains("evidence version");
+        else await Assert.That(JsonSerializer.Deserialize<JsonElement>(result.StandardOutput).GetProperty("status").GetString()).IsEqualTo(verdict.Status);
+        await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(contents);
+    }
+
+    private static JsonNode Wire(object value) => JsonSerializer.SerializeToNode(value, StorageBinDelivery.Wire)!;
+
+    private static (JsonElement Observations, List<SupportDialogEvidence.FileFacts> Files) SupportCases(int version)
+    {
+        string[] stages = version == 1 ? ["standard", "available", "missing", "shortened", "failed"] :
+            ["standard", "available", "missing", "shortened", "capped", "failed"];
+        var rows = new List<object>();
+        var files = new List<SupportDialogEvidence.FileFacts>();
+        foreach (string stage in stages)
+        {
+            bool include = stage != "standard", link = stage is "available" or "capped" or "failed";
+            bool published = stage != "failed", log = stage is "available" or "shortened" or "capped";
+            int callbacks = published && link ? 1 : 0;
+            string hash = new('a', 64);
+            var row = Wire(new { stage, include, requestedLink = link, startFrame = 1, endFrame = 2,
+                logOpens = include ? 1 : 0, writerCalls = 1, handoffRequests = callbacks, browserCallbacks = callbacks,
+                captureVerified = true, statusActive = true, statusMatches = true, detailsActive = true, detailsMatch = true,
+                priorReportRetained = !published }).AsObject();
+            if (published)
+            {
+                row["fileSha256"] = hash;
+                files.Add(new(stage, Guid.NewGuid().ToString("N"), include ? "extended-player-log" : "standard", 300, hash,
+                    log ? "available" : include ? "unavailable" : "not-included", stage == "shortened", log, log,
+                    stage == "shortened" ? 9 : log ? 5 : 0, log ? 5 : 0, true, true, callbacks == 1 ? 1100 : 0,
+                    version == 1 ? null : 764961, version == 1 ? null : 764961, version == 1 ? null : stage == "capped"));
+            }
+            rows.Add(row);
+        }
+        return (JsonSerializer.SerializeToElement(new { cases = rows, complete = true, handoffVerified = true, defaultInclude = false }), files);
     }
 }

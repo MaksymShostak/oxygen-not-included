@@ -94,6 +94,19 @@ internal static class SmokeResultReader
                     throw new InvalidDataException("The recorded scenario verdict differs from its observations.");
                 return closure.Evaluate(measured, terminalVersion);
             }
+            int EvaluationVersion(string field, int required)
+            {
+                if (!record.TryGetProperty(field, out var value) && terminalVersion == 1) return 1;
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int observed))
+                    throw new InvalidDataException($"Missing or invalid {scenario} evidence version.");
+                RequireCurrentScenarioVersion(observed, required);
+                return observed;
+            }
+            void RequireCurrentScenarioVersion(int observed, int required)
+            {
+                if (terminalVersion == RetailTerminalEvidence.CurrentVersion && observed != required)
+                    throw new InvalidDataException($"A current {scenario} result requires evidence version {required}.");
+            }
             if ((scope != "isolated" || save) && record.TryGetProperty("privateHistoryProtocol", out var protocol) &&
                 (protocol.ValueKind != JsonValueKind.Number || !protocol.TryGetInt32(out int historyVersion) || historyVersion != 1 ||
                 !record.TryGetProperty("privateHistoryThroughQuit", out var history) || history.ValueKind != JsonValueKind.True))
@@ -114,8 +127,8 @@ internal static class SmokeResultReader
             if (support && !tickOnly)
             {
                 if (!completeSupport) throw new InvalidDataException("A passing support result needs its private dialog observations.");
+                int version = EvaluationVersion("supportEvaluationVersion", SupportDialogEvidence.CurrentEvaluationVersion);
                 var files = record.GetProperty("supportFiles").Deserialize<SupportDialogEvidence.FileFacts[]>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing support file inventory.");
-                int version = record.TryGetProperty("supportEvaluationVersion", out var supportVersion) ? supportVersion.GetInt32() : 1;
                 var observed = SupportDialogEvidence.Evaluate(record.GetProperty("supportReport"), files, record.GetProperty("gameBuild").GetInt32(), version);
                 var terminal = Replay(observed.Combined);
                 if (!JsonElement.DeepEquals(record.GetProperty("supportResults"), JsonSerializer.SerializeToElement(observed, StorageBinDelivery.Wire)) ||
@@ -125,12 +138,13 @@ internal static class SmokeResultReader
             if (save && !tickOnly)
             {
                 if (!completeSave) throw new InvalidDataException("The save qualification lacks a reconciled native observation.");
+                int version = EvaluationVersion("saveEvaluationVersion", SaveReloadEvidence.CurrentEvaluationVersion);
                 var plan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing producer save roles.");
                 if (!string.Equals(plan.SourceHash, fixture, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The planned save differs from the selected input.");
                 if (plan.HistoryProtocol == 2 && (!record.TryGetProperty("privateHistoryThroughQuit", out var protectedHistory) || protectedHistory.ValueKind != JsonValueKind.True))
                     throw new InvalidDataException("The terminal save result lacks full-session private history protection.");
                 var observed = SaveReloadEvidence.Evaluate(plan, record.GetProperty("saveReload"), record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(),
-                    record.TryGetProperty("saveEvaluationVersion", out var saveVersion) ? saveVersion.GetInt32() : 1);
+                    version);
                 var terminal = Replay(observed.Combined);
                 if (!JsonElement.DeepEquals(record.GetProperty("saveResults"), JsonSerializer.SerializeToElement(observed, StorageBinDelivery.Wire)) ||
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
@@ -140,9 +154,10 @@ internal static class SmokeResultReader
             {
                 if (!completeUi || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("The UI result lacks the selected inventory or observations.");
+                int version = EvaluationVersion("sideScreenEvaluationVersion", SideScreenEvidence.CurrentEvaluationVersion);
                 var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing UI fixture roles.");
-                var assessment = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble(),
-                    record.TryGetProperty("sideScreenEvaluationVersion", out var v) ? v.GetInt32() : 1);
+                var assessment = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(),
+                    record.GetProperty("lastTime").GetDouble(), version);
                 var terminal = Replay(assessment.Combined);
                 if (!JsonElement.DeepEquals(record.GetProperty("sideScreenResults"), JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire)) ||
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
@@ -152,10 +167,10 @@ internal static class SmokeResultReader
             {
                 if (!completeConstruction || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("The construction result lacks its independent fixture or observations.");
+                int version = EvaluationVersion("constructionEvaluationVersion", ConstructionDelivery.CurrentEvaluationVersion);
                 var plan = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
                 var arm = ConstructionDelivery.Evaluate(plan, record.GetProperty("constructionStartup"), record.GetProperty("construction"),
-                    record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble(),
-                    record.TryGetProperty("constructionEvaluationVersion", out var rule) ? rule.GetInt32() : 1);
+                    record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble(), version);
                 var terminal = Replay(arm);
                 if (arm.Status != SmokeEvidence.Text(record, "deliveryStatus") || arm.Reason != SmokeEvidence.Text(record, "deliveryReason") ||
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
@@ -174,6 +189,8 @@ internal static class SmokeResultReader
                     ?? throw new InvalidDataException("Missing independent bin plan.");
                 if (plan.AddFallback != (scenario == StorageBinFallback.Scenario) || plan.IsStorageTile != (scenario == StorageTileDelivery.Scenario))
                     throw new InvalidDataException("The trial's fixture effects differ from the selected scenario.");
+                if (plan.AddFallback) RequireCurrentScenarioVersion(plan.FallbackEvidenceVersion, StorageBinFallback.CurrentEvidenceVersion);
+                if (plan.IsStorageTile) RequireCurrentScenarioVersion(plan.TileEvidenceVersion, 3);
                 if (plan.IsStorageTile && status == "passed" && plan.TileEvidenceVersion is not (2 or 3))
                     throw new InvalidDataException("A passing ordinary tile trial requires event-time material observations.");
                 if (!Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
