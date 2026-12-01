@@ -127,6 +127,7 @@ class CiChecksTests(unittest.TestCase):
 
     def test_retail_companion_and_probe_only_edits_select_csharp(self):
         paths = ("tools/oni-player-tests/RetailSmoke.cs", "tests/test_retail_player_pipe.ps1",
+                 "tools/oni-player-tests/Invoke-ReleaseQualification.ps1", "tests/test_release_qualification_driver.ps1",
                  "mods/delivery-temperature-limit-supercooled/Source/Example.cs")
         for path in paths:
             self.write(path, "original\n")
@@ -139,7 +140,19 @@ class CiChecksTests(unittest.TestCase):
                 self.assertTrue(plan["eligibility"]["codeql"])
                 self.assertTrue(plan["checks"]["codeql"])
                 self.assertIn("csharp", plan["languages"])
+                self.assertTrue(plan["checks"]["pipeline"])
                 before = plan["revision"]
+
+    def test_driver_boundary_probe_is_required_by_the_ordinary_windows_worker(self):
+        source = (SOURCE.parents[2] / ".github/workflows/oni-checks.yml").read_text(encoding="utf-8")
+        worker = source.split("\n  worker:", 1)[1].split("\n  documentation:", 1)[0]
+        self.assertIn("runs-on: windows-latest", worker)
+        self.assertNotIn("packages:", worker)
+        step = worker.split("- id: pipeline", 1)[1].split("- id: python", 1)[0]
+        self.assertIn("fromJSON(env.ONI_PLAN).checks.pipeline", step)
+        probe = "pwsh -NoProfile -NonInteractive -File tests/test_release_qualification_driver.ps1"
+        self.assertIn(probe + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", step)
+        self.assertNotIn("continue-on-error", step)
 
     def test_producer_source_cone_and_real_preview_content_edits(self):
         paths = [

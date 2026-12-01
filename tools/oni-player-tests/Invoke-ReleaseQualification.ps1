@@ -1,0 +1,545 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+Run the seven windowed release checks against the committed retail fixtures.
+.DESCRIPTION
+Supply independently measured hashes and select the active QA profile explicitly.
+ResumeResults accepts role-to-result.json mappings from this candidate and results root.
+The inventory is also required when resuming bin, side-screen or construction results.
+The script stops on the first unqualified run and leaves earlier result files in place.
+If an interruption leaves temporary options in the profile, a new invocation stops
+for operator review because it does not own the original file handle identity.
+#>
+[CmdletBinding(DefaultParameterSetName = 'Shared')]
+param(
+    [Parameter(Mandatory)] [string] $PipelinePath,
+    [Parameter(Mandatory)] [string] $Candidate,
+    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $CandidateDigest,
+    [Parameter(Mandatory)] [string] $GameDirectory,
+    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $RuntimeAssemblySha256,
+    [Parameter(Mandatory)] [string] $CompanionDirectory,
+    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $CompanionSha256,
+    [Parameter(Mandatory)] [string] $ResultsDirectory,
+    [string] $PrivateOutput,
+    [Parameter(Mandatory, ParameterSetName = 'Shared')] [switch] $SharedProfile,
+    [Parameter(Mandatory, ParameterSetName = 'Isolated')] [string] $IsolatedProfile,
+    [switch] $AllowTemporaryConstructionOptions,
+    [hashtable] $ResumeResults = @{},
+    [ValidatePattern('^[0-9a-f]{32}$')] [string] $ReconcileAttempt,
+    [ValidateRange(1, 3600)] [int] $TimeoutSeconds = 300,
+    [ValidateRange(1, 3600)] [int] $SaveTimeoutSeconds = 900,
+    [ValidateRange(1, 900)] [int] $SavePhaseSeconds = 180
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if (!$IsWindows -or ($PSCmdlet.ParameterSetName -eq 'Shared' -and !$SharedProfile)) {
+    throw 'Select Windows and explicitly authorize the shared or isolated QA profile.'
+}
+
+function Get-OrdinaryPath([string] $Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($full -notmatch '^[A-Za-z]:[\\/]' -or $full.Substring(2).Contains(':')) { throw 'A local drive path is required.' }
+    for ($entry = $full; $null -ne $entry; $entry = [IO.Path]::GetDirectoryName($entry)) {
+        try {
+            if ([IO.File]::GetAttributes($entry) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked QA path: $entry" }
+        } catch [IO.FileNotFoundException] {
+        } catch [IO.DirectoryNotFoundException] {
+        }
+    }
+    return [IO.Path]::TrimEndingDirectorySeparator($full)
+}
+
+function Test-Within([string] $Path, [string] $Root) {
+    $relative = [IO.Path]::GetRelativePath($Root, $Path)
+    return ![IO.Path]::IsPathRooted($relative) -and $relative -ne '..' -and !$relative.StartsWith('..\')
+}
+
+function Read-Record([string] $Path, [int] $MaxBytes = 4194304) {
+    $path = Get-OrdinaryPath $Path
+    $file = [IO.FileInfo]::new($path)
+    if (!$file.Exists -or $file.Length -le 0 -or $file.Length -gt $MaxBytes) { throw "Missing or oversized QA record: $path" }
+    return Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -AsHashtable
+}
+
+function Assert-NoPlayer {
+    if (Get-Process -Name OxygenNotIncluded -ErrorAction SilentlyContinue) { throw 'Close ONI before continuing the QA sequence.' }
+}
+
+function Enter-ProfileGuard([string] $ConfirmedAttempt = '') {
+    Assert-NoPlayer
+    $lockPath = Get-OrdinaryPath (Join-Path $qaRoot 'profile.lock')
+    $lease = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        Assert-NoPlayer
+        $registration = Get-OrdinaryPath (Join-Path $qaRoot 'active-attempt.json')
+        if ([IO.File]::Exists($registration)) {
+            $record = Read-Record $registration 4096
+            if ($record.schemaVersion -ne 1 -or $record.state -notin 'idle', 'armed', 'recovery') { throw 'Unknown QA lease state.' }
+            if ($record.state -ne 'idle' -and (!$ConfirmedAttempt -or $record.attemptId -cne $ConfirmedAttempt)) {
+                throw 'The prior QA attempt needs explicit reconciliation before continuing.'
+            }
+            if ($record.state -eq 'idle' -and $ConfirmedAttempt) { throw 'There is no active QA attempt to reconcile.' }
+        } elseif ($lease.Length -ne 0 -or $ConfirmedAttempt) {
+            throw 'The QA lease cannot be safely reconciled by this driver.'
+        }
+        return $lease
+    } catch {
+        $lease.Dispose()
+        throw
+    }
+}
+
+function Assert-OptionsAbsent {
+    $path = Get-OrdinaryPath $optionsPath
+    if ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path)) {
+        throw "Construction options already exist. Preserve and inspect them before retrying: $path"
+    }
+}
+
+# Verify the same file and exact bytes on the handle used to delete it. An
+# intervening replacement cannot acquire the creation handle's ownership.
+function Initialize-OptionsCustody {
+    if ('OniQualification.OptionsCustody' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace OniQualification
+{
+    public static class OptionsCustody
+    {
+        private const uint openExisting = 3, openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileIdentity
+        {
+            public ulong Volume;
+            public Guid FileId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AttributeTag
+        {
+            public FileAttributes Attributes;
+            public uint Tag;
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle Open(string path, uint access, uint share, IntPtr security,
+            uint creation, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateDirectory(string path, IntPtr security);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint FinalPath(SafeFileHandle file, StringBuilder name, uint capacity, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileIdentity id, uint size);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
+        private static extern bool GetAttributes(SafeFileHandle file, int kind, out AttributeTag tag, uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref byte delete, uint size);
+
+        private static string Identify(SafeFileHandle file, string path)
+        {
+            var actual = new StringBuilder(32768);
+            uint length = FinalPath(file, actual, (uint)actual.Capacity, 0);
+            if (length == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (length >= actual.Capacity || !string.Equals(actual.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("The options handle resolved to a different path.");
+            if (!GetFileInformationByHandleEx(file, 18, out FileIdentity id, (uint)Marshal.SizeOf<FileIdentity>()))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return id.Volume.ToString("x16") + id.FileId.ToString("N");
+        }
+
+        private static bool IsOrdinaryDirectory(SafeFileHandle handle)
+        {
+            if (!GetAttributes(handle, 9, out AttributeTag tag, (uint)Marshal.SizeOf<AttributeTag>()))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return (tag.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+        }
+
+        public static string CreateOptionsDirectory(string path)
+        {
+            if (Directory.Exists(path)) return null;
+            // Identify a unique new directory before moving it into the canonical slot.
+            // A concurrent creator of the canonical directory never supplies its identity.
+            string staging = Path.Combine(Path.GetDirectoryName(path), ".oni-qualification-" + Guid.NewGuid().ToString("N"));
+            if (!CreateDirectory(staging, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            string identity;
+            using (var handle = Open(staging, 0x80, 7, IntPtr.Zero, openExisting, openReparsePoint | backupSemantics, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!IsOrdinaryDirectory(handle)) throw new IOException("The new options directory is not ordinary.");
+                identity = Identify(handle, staging);
+            }
+            try { Directory.Move(staging, path); }
+            finally
+            {
+                if (Directory.Exists(staging) && !RemoveEmptyDirectory(staging, identity))
+                    throw new IOException("The temporary options directory changed before creation completed.");
+            }
+            return identity;
+        }
+
+        public static bool RemoveEmptyDirectory(string path, string identity)
+        {
+            const uint deleteAndReadAttributes = 0x10080;
+            using (var handle = Open(path, deleteAndReadAttributes, 0, IntPtr.Zero, openExisting, openReparsePoint | backupSemantics, IntPtr.Zero))
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 2 || error == 3) return true;
+                    throw new Win32Exception(error);
+                }
+                if (!IsOrdinaryDirectory(handle) || Identify(handle, path) != identity) return false;
+                byte delete = 1;
+                if (SetFileInformationByHandle(handle, 4, ref delete, 1)) return true;
+                int failure = Marshal.GetLastWin32Error();
+                if (failure == 145) return false; // The filesystem refuses nonempty directory deletion.
+                throw new Win32Exception(failure);
+            }
+        }
+
+        public static string Create(string path, byte[] bytes)
+        {
+            using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                string identity = Identify(file.SafeFileHandle, path);
+                file.Write(bytes, 0, bytes.Length);
+                file.Flush(true);
+                return identity;
+            }
+        }
+
+        public static bool RemoveExact(string path, string identity, byte[] bytes)
+        {
+            const uint readAndDelete = 0x80010000;
+            using (var handle = Open(path, readAndDelete, 0, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero))
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 2 || error == 3) return true;
+                    throw new Win32Exception(error);
+                }
+                if (Identify(handle, path) != identity) return false;
+                using (var file = new FileStream(handle, FileAccess.Read))
+                {
+                    if (file.Length != bytes.Length) return false;
+                    foreach (byte value in bytes)
+                        if (file.ReadByte() != value) return false;
+                    byte delete = 1;
+                    if (!SetFileInformationByHandle(handle, 4, ref delete, 1))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    return true;
+                }
+            }
+        }
+    }
+}
+'@
+}
+
+function New-ConstructionOptions {
+    if (!$AllowTemporaryConstructionOptions) { throw 'Temporary construction options require explicit consent.' }
+    Initialize-OptionsCustody
+    $guard = Enter-ProfileGuard $script:pendingRecovery
+    try {
+        Assert-OptionsAbsent
+        $directory = Get-OrdinaryPath ([IO.Path]::GetDirectoryName($optionsPath))
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($directory)) | Out-Null
+        $directoryIdentity = [OniQualification.OptionsCustody]::CreateOptionsDirectory($directory)
+        Assert-OptionsAbsent
+        Assert-NoPlayer
+        return @{ File = [OniQualification.OptionsCustody]::Create($optionsPath, $optionsBytes); Directory = $directoryIdentity }
+    } finally { $guard.Dispose() }
+}
+
+function Remove-ConstructionOptions([hashtable] $Identity) {
+    try {
+        $guard = Enter-ProfileGuard
+        try {
+            $path = Get-OrdinaryPath $optionsPath
+            Assert-NoPlayer
+            if (![OniQualification.OptionsCustody]::RemoveExact($path, $Identity.File, $optionsBytes)) {
+                throw 'The options file changed or was replaced during the attempt.'
+            }
+            if ($Identity.Directory) {
+                try {
+                    $directory = Get-OrdinaryPath ([IO.Path]::GetDirectoryName($path))
+                    Assert-NoPlayer
+                    if (![OniQualification.OptionsCustody]::RemoveEmptyDirectory($directory, $Identity.Directory)) {
+                        Write-Warning "The options directory was changed or is nonempty and was preserved: $directory"
+                    }
+                } catch { Write-Warning "The options directory was preserved: $($_.Exception.Message)" }
+            }
+        } finally { $guard.Dispose() }
+    } catch { throw "Temporary options were preserved. Inspect $optionsPath before retrying. $($_.Exception.Message)" }
+}
+
+function Invoke-Pipeline([string[]] $ArgumentList) {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $executable
+    $start.WorkingDirectory = $repoRoot
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.Environment['DOTNET_GENERATE_ASPNET_CERTIFICATE'] = 'false'
+    $start.Environment['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH'] = '0'
+    $start.Environment['DOTNET_CLI_TELEMETRY_OPTOUT'] = '1'
+    foreach ($arg in $prefix + $ArgumentList) { $start.ArgumentList.Add($arg) }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $output = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        return @{ Code = $process.ExitCode; Output = $output }
+    } finally { $process.Dispose() }
+}
+
+function Get-ResultPath([string] $Path) {
+    $path = Get-OrdinaryPath $Path
+    $attempt = [IO.Path]::GetDirectoryName($path)
+    if ([IO.Path]::GetFileName($path) -cne 'result.json' -or
+        [IO.Path]::GetFileName($attempt) -cnotmatch '^[0-9a-f]{32}$' -or
+        [IO.Path]::GetDirectoryName($attempt) -ne (Join-Path $ResultsDirectory $CandidateDigest)) {
+        throw 'The result is outside the declared candidate result tree.'
+    }
+    return $path
+}
+
+function Read-QualifiedRole([string] $Role, [string] $Path) {
+    $spec = $roles[$Role]
+    $fixture = $fixtures[$spec.Fixture]
+    $path = Get-ResultPath $Path
+    $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    $read = Invoke-Pipeline @('test-in-game', 'inspect-result', '--result', $path, '--candidate-digest', $CandidateDigest,
+        '--fixture-sha256', $fixture.sha256, '--launch-mode', 'unattended', '--profile-scope', $spec.Scope, '--scenario', $spec.Scenario)
+    if ($read.Code -notin 0, 4) { throw "The pipeline did not accept the $Role result." }
+    $row = $read.Output | ConvertFrom-Json -AsHashtable
+    $accepted = ($read.Code -eq 0 -and $row.status -eq 'passed') -or
+        ($Role -eq 'inventory' -and $read.Code -eq 4 -and $row.status -eq 'unavailable')
+    if (!$accepted -or $row.candidateRunId -cne [IO.Path]::GetFileName($Candidate) -or $row.phase -cne 'complete' -or
+        $row.expectedProductSha256 -ne $productSha -or $row.expectedCompanionSha256 -ne $CompanionSha256 -or
+        $row.observedGameSha256 -ne $RuntimeAssemblySha256 -or $row.terminalEvidenceVersion -ne 2 -or
+        $row.terminalAcknowledged -ne $true -or $row.operatorRecoveryRequired -ne $false -or
+        $row.gameExitCode -ne 0 -or $row.workingCopyVerified -ne $true -or $row.observersDetached -ne $true -or
+        $row.fixtureIdentityMatched -ne $true -or
+        $row.observedLogMarkers -ne $true) {
+        throw "The $Role result does not qualify for these exact inputs or lacks reconciled shutdown: $path"
+    }
+    switch ($Role) {
+        { $_ -in 'bin', 'side-screen' } {
+            $plan = $row.binPlan
+            $low, $high = if ($Role -eq 'bin') { 250, 295 } else { 0, 303 }
+            if ($plan.cell -ne 137495 -or $plan.lowK -ne $low -or $plan.highK -ne $high -or
+                $plan.phaseSeconds -ne 90 -or $plan.enableCeramic -ne $true) { throw "Unexpected bin controls for $Role." }
+        }
+        { $_ -like 'construction-*' } {
+            $plan = $row.constructionPlan
+            if ($plan.cell -ne 137496 -or $plan.phaseSeconds -ne 45 -or $plan.comparisonId -cnotmatch '^[0-9a-f]{32}$' -or
+                $plan.enabled -ne ($Role -eq 'construction-enabled')) { throw "Unexpected construction controls for $Role." }
+        }
+        { $_ -like 'save-*' } {
+            $plan = $row.savePlan
+            if ($row.saveEvaluationVersion -ne 4 -or $plan.kind -cne $Role.Substring(5) -or $plan.bin.id -ne 8641761 -or
+                @($plan.tiles).Count -ne 1 -or $plan.tiles[0].id -ne 8214294 -or $plan.sentinelHash -ne $fixtures['blueprints-intervening'].sha256 -or
+                $plan.observationSeconds -ne $SavePhaseSeconds -or $plan.boardForSupply -ne $true -or
+                $plan.verifyReloadedFilter -ne $true -or $plan.prepareRefusalPiles -ne $true) { throw "Unexpected save/reload controls for $Role." }
+        }
+    }
+    if ($Role -in 'bin', 'side-screen', 'construction-enabled', 'construction-disabled' -and
+        $row.inventoryAttemptId -cne $qualified['inventory'].AttemptId) {
+        throw "The $Role result belongs to a different inventory attempt."
+    }
+    $comparison = if ($Role -like 'construction-*') { $row.constructionPlan.comparisonId } else { $null }
+    $log = if ($Role -ne 'inventory') {
+        $logPath = Get-OrdinaryPath (Join-Path $qaRoot "attempts/$($row.attemptId)/Player.log")
+        if ($row.sessionLog.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            (Get-FileHash -LiteralPath $logPath -Algorithm SHA256).Hash -ne $row.sessionLog.sha256) {
+            throw "The $Role exit-captured log cannot be verified."
+        }
+        $logPath
+    } else { $null }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha) { throw "The $Role result changed during inspection." }
+    return @{ Path = $path; AttemptId = $row.attemptId; ComparisonId = $comparison; Sha256 = $sha; Log = $log }
+}
+
+function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
+    $guard = Enter-ProfileGuard $script:pendingRecovery
+    $guard.Dispose()
+    $spec = $roles[$Role]
+    $fixture = $fixtures[$spec.Fixture]
+    $profile = if ($IsolatedProfile) { @('--isolated-profile', $IsolatedProfile) } else { @('--' + $spec.Scope) }
+    $recovery = if ($script:pendingRecovery) { @('--reconcile-attempt', $script:pendingRecovery) } else { @() }
+    $result = Invoke-Pipeline (@('test-in-game', $spec.Command, '--candidate', $Candidate, '--candidate-digest', $CandidateDigest,
+        '--fixture', $fixture.Path, '--fixture-sha256', $fixture.sha256, '--game-directory', $GameDirectory,
+        '--runtime-assembly-sha256', $RuntimeAssemblySha256, '--companion-directory', $CompanionDirectory,
+        '--companion-sha256', $CompanionSha256, '--results-directory', $ResultsDirectory,
+        '--launch-mode', 'unattended', '--timeout-seconds', [string]$Seconds) + $profile + $recovery + $Controls)
+    $script:pendingRecovery = ''
+    $paths = @($result.Output -split '\r?\n' | Where-Object { $_ -match '^[A-Za-z]:[\\/].+[\\/]result\.json$' })
+    if ($paths.Count -eq 1) { [Console]::Error.WriteLine("$Role result: $($paths[0])") }
+    if ($paths.Count -ne 1 -or ($result.Code -ne 0 -and !($Role -eq 'inventory' -and $result.Code -eq 4))) {
+        throw "$Role did not qualify (pipeline exit $($result.Code)). $($result.Output.Trim())"
+    }
+    return Read-QualifiedRole $Role $paths[0]
+}
+
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$PipelinePath = Get-OrdinaryPath $PipelinePath
+$Candidate = Get-OrdinaryPath $Candidate
+$GameDirectory = Get-OrdinaryPath $GameDirectory
+$CompanionDirectory = Get-OrdinaryPath $CompanionDirectory
+$ResultsDirectory = Get-OrdinaryPath $ResultsDirectory
+$PrivateOutput = if ($PrivateOutput) { Get-OrdinaryPath $PrivateOutput } else {
+    Get-OrdinaryPath (Join-Path $ResultsDirectory ('qualification-' + [guid]::NewGuid().ToString('N')))
+}
+if ([IO.File]::Exists($PrivateOutput) -or [IO.Directory]::Exists($PrivateOutput)) { throw 'PrivateOutput must be a fresh directory.' }
+if ($IsolatedProfile) { $IsolatedProfile = Get-OrdinaryPath $IsolatedProfile }
+$CandidateDigest = $CandidateDigest.ToLowerInvariant()
+$RuntimeAssemblySha256 = $RuntimeAssemblySha256.ToLowerInvariant()
+$CompanionSha256 = $CompanionSha256.ToLowerInvariant()
+$prefix = @()
+switch ([IO.Path]::GetExtension($PipelinePath)) {
+    '.dll' { $executable = (Get-Command dotnet -CommandType Application).Source; $prefix = @($PipelinePath) }
+    '.exe' { $executable = $PipelinePath }
+    default { throw 'PipelinePath must name the built CLI DLL or Windows executable.' }
+}
+if (![IO.File]::Exists($PipelinePath)) { throw 'The selected pipeline binary is missing.' }
+foreach ($directory in $Candidate, $GameDirectory, $CompanionDirectory) {
+    if (![IO.Directory]::Exists($directory)) { throw "Missing QA directory: $directory" }
+}
+$runtimePath = Get-OrdinaryPath (Join-Path $GameDirectory 'OxygenNotIncluded_Data/Managed/Assembly-CSharp.dll')
+$companionPath = Get-OrdinaryPath (Join-Path $CompanionDirectory 'OniPlayerTests.dll')
+$productPath = Get-OrdinaryPath (Join-Path $Candidate 'workshop-content/DeliveryTemperatureLimit.dll')
+if ((Get-FileHash -LiteralPath $runtimePath -Algorithm SHA256).Hash -ne $RuntimeAssemblySha256 -or
+    (Get-FileHash -LiteralPath $companionPath -Algorithm SHA256).Hash -ne $CompanionSha256) {
+    throw 'The selected game and companion files must match the independent hashes.'
+}
+$productSha = (Get-FileHash -LiteralPath $productPath -Algorithm SHA256).Hash
+$fixtureRoot = Get-OrdinaryPath (Join-Path $repoRoot 'tests/fixtures/retail-player')
+$kleiRoot = Get-OrdinaryPath (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Klei/OxygenNotIncluded')
+$qaRoot = Get-OrdinaryPath (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MaksymShostak/OniPlayerTests')
+$unityRoot = Get-OrdinaryPath (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData/LocalLow/Klei/Oxygen Not Included')
+foreach ($protected in $Candidate, $GameDirectory, $CompanionDirectory, $fixtureRoot, $kleiRoot, $qaRoot, $unityRoot) {
+    if ((Test-Within $ResultsDirectory $protected) -or (Test-Within $protected $ResultsDirectory) -or
+        (Test-Within $PrivateOutput $protected) -or (Test-Within $protected $PrivateOutput)) {
+        throw 'The results directory overlaps protected QA inputs or profile data.'
+    }
+}
+$optionsPath = Get-OrdinaryPath (Join-Path $kleiRoot 'mods/config/DeliveryTemperatureLimit/config.json')
+$optionsBytes = [Text.Encoding]::UTF8.GetBytes('{"SchemaVersion":1,"TemperatureUnit":"kelvin","UnderConstructionLimit":true}')
+$manifestPath = Get-OrdinaryPath (Join-Path $fixtureRoot 'manifest.json')
+$manifest = Read-Record $manifestPath 65536
+$fixtures = @{}
+foreach ($id in 'blueprints-delivery', 'blueprints-intervening', 'proto-current', 'proto-legacy') {
+    $selected = @($manifest.fixtures | Where-Object id -CEQ $id)
+    if ($selected.Count -ne 1 -or $selected[0].file -cne [IO.Path]::GetFileName($selected[0].file) -or
+        $selected[0].sha256 -cnotmatch '^[0-9a-f]{64}$') { throw "Invalid fixture manifest entry: $id" }
+    $entry = $selected[0]
+    $entry.Path = Get-OrdinaryPath (Join-Path $fixtureRoot $entry.file)
+    if ([IO.FileInfo]::new($entry.Path).Length -ne $entry.bytes -or (Get-FileHash -LiteralPath $entry.Path -Algorithm SHA256).Hash -ne $entry.sha256) {
+        throw "Fixture bytes differ from the committed manifest: $id"
+    }
+    $fixtures[$id] = $entry
+}
+
+$roles = [ordered]@{
+    'save-current' = @{ Command = 'save-reload'; Scenario = 'save-load-temperature-limits'; Scope = 'shared-profile-save-reload'; Fixture = 'proto-current' }
+    'save-legacy' = @{ Command = 'save-reload'; Scenario = 'save-load-temperature-limits'; Scope = 'shared-profile-save-reload'; Fixture = 'proto-legacy' }
+    inventory = @{ Command = 'inspect-bin-fixture'; Scenario = 'storage-bin-fixture'; Scope = 'shared-profile-storage-bin'; Fixture = 'blueprints-delivery' }
+    bin = @{ Command = 'storage-bin'; Scenario = 'storage-bin-temperature-filter'; Scope = 'shared-profile-storage-bin'; Fixture = 'blueprints-delivery' }
+    'side-screen' = @{ Command = 'side-screen'; Scenario = 'temperature-side-screen'; Scope = 'shared-profile-ui'; Fixture = 'blueprints-delivery' }
+    'construction-disabled' = @{ Command = 'construction'; Scenario = 'construction-temperature-filter'; Scope = 'shared-profile-construction'; Fixture = 'blueprints-delivery' }
+    'construction-enabled' = @{ Command = 'construction'; Scenario = 'construction-temperature-filter'; Scope = 'shared-profile-construction'; Fixture = 'blueprints-delivery' }
+}
+if ($IsolatedProfile) { foreach ($role in $roles.Values) { $role.Scope = 'isolated' } }
+foreach ($role in $ResumeResults.Keys) {
+    if (!$roles.Contains($role)) { throw "Unknown resume role: $role" }
+    if ($role -in 'bin', 'side-screen', 'construction-disabled', 'construction-enabled' -and !$ResumeResults.ContainsKey('inventory')) {
+        throw "Resuming $role also requires the matching inventory result."
+    }
+}
+if (!$ResumeResults.ContainsKey('construction-enabled') -and !$AllowTemporaryConstructionOptions) {
+    throw 'The enabled construction arm requires -AllowTemporaryConstructionOptions.'
+}
+
+$qualified = [ordered]@{}
+$script:pendingRecovery = $ReconcileAttempt
+[IO.Directory]::CreateDirectory($qaRoot) | Out-Null
+$suitePath = Get-OrdinaryPath (Join-Path $qaRoot 'release-qualification.lock')
+$suiteLock = [IO.File]::Open($suitePath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    foreach ($role in $roles.Keys) {
+        if ($ResumeResults.ContainsKey($role)) { $qualified[$role] = Read-QualifiedRole $role $ResumeResults[$role] }
+    }
+    if ($qualified.Count -lt $roles.Count) { Assert-OptionsAbsent }
+    $comparisons = @($qualified.Values | Where-Object { $_.ComparisonId } | ForEach-Object { $_.ComparisonId } | Select-Object -Unique)
+    if ($comparisons.Count -gt 1) { throw 'The resumed construction arms belong to different comparisons.' }
+    $comparisonId = if ($comparisons.Count -eq 1) { $comparisons[0] } else { [guid]::NewGuid().ToString('N') }
+
+    foreach ($role in 'save-current', 'save-legacy') {
+        if (!$qualified.Contains($role)) {
+            $sentinel = $fixtures['blueprints-intervening']
+            $qualified[$role] = Start-Role $role @('--fixture-kind', $role.Substring(5), '--bin-id', '8641761', '--tile-id', '8214294',
+                '--intervening-save', $sentinel.Path, '--intervening-sha256', $sentinel.sha256, '--phase-seconds', [string]$SavePhaseSeconds,
+                '--acknowledge-saved-mod-notice', '--prepare-rocket-supply', '--verify-reloaded-filter', '--prepare-refusal-piles') $SaveTimeoutSeconds
+        }
+    }
+    if (!$qualified.Contains('inventory')) { $qualified['inventory'] = Start-Role inventory @() $TimeoutSeconds }
+    $basis = @('--inventory-result', $qualified['inventory'].Path)
+    $binControls = $basis + @('--bin-cell', '137495', '--phase-seconds', '90', '--enable-ceramic-in-copy')
+    if (!$qualified.Contains('bin')) { $qualified['bin'] = Start-Role bin ($binControls + @('--minimum-kelvin', '250', '--below-kelvin', '295')) $TimeoutSeconds }
+    if (!$qualified.Contains('side-screen')) { $qualified['side-screen'] = Start-Role 'side-screen' $binControls $TimeoutSeconds }
+    $site = $basis + @('--site-cell', '137496', '--comparison-id', $comparisonId, '--phase-seconds', '45')
+    if (!$qualified.Contains('construction-disabled')) {
+        Assert-OptionsAbsent
+        $qualified['construction-disabled'] = Start-Role 'construction-disabled' ($site + @('--arm', 'disabled')) $TimeoutSeconds
+    }
+    if (!$qualified.Contains('construction-enabled')) {
+        $owned = New-ConstructionOptions
+        try {
+            $qualified['construction-enabled'] = Start-Role 'construction-enabled' ($site + @('--arm', 'enabled')) $TimeoutSeconds
+        } finally { Remove-ConstructionOptions $owned }
+    }
+    $resultPaths = [ordered]@{}
+    $qualifiedResults = @()
+    $qualifiedLogs = @()
+    foreach ($role in $roles.Keys) {
+        if ((Get-FileHash -LiteralPath $qualified[$role].Path -Algorithm SHA256).Hash -ne $qualified[$role].Sha256) {
+            throw "A verified result changed during the suite: $role"
+        }
+        $resultPaths[$role] = $qualified[$role].Path
+        if ($role -ne 'inventory') {
+            $qualifiedResults += $qualified[$role].Path
+            $qualifiedLogs += $qualified[$role].Log
+        }
+    }
+    $guard = Enter-ProfileGuard
+    $guard.Dispose()
+    $qualification = Invoke-Pipeline (@('test-in-game', 'qualify-release', '--candidate', $Candidate, '--candidate-digest', $CandidateDigest,
+        '--fixture-manifest', $manifestPath, '--result') + $qualifiedResults + @('--log') + $qualifiedLogs + @('--private-output', $PrivateOutput))
+    if ($qualification.Code -ne 0) { throw "Release qualification did not pass (pipeline exit $($qualification.Code)). $($qualification.Output.Trim())" }
+    $proof = $qualification.Output | ConvertFrom-Json -AsHashtable
+    $bundleManifest = Get-OrdinaryPath $proof.manifest
+    if (![IO.File]::Exists($bundleManifest) -or [IO.Path]::GetDirectoryName($bundleManifest) -ne $PrivateOutput -or
+        [IO.Path]::GetFileName($bundleManifest) -cne 'release-gameplay-evidence.json') {
+        throw 'The qualifier did not produce its manifest in the declared private output directory.'
+    }
+    [ordered]@{ Candidate = $Candidate; CandidateDigest = $CandidateDigest; Results = $resultPaths; Logs = $qualifiedLogs;
+        PrivateOutput = $PrivateOutput; BundleManifest = $bundleManifest; Qualification = $proof } | ConvertTo-Json -Depth 8
+} catch {
+    foreach ($role in $qualified.Keys) {
+        [Console]::Error.WriteLine("Reusable $role result: $($qualified[$role].Path)")
+    }
+    throw
+} finally { $suiteLock.Dispose() }
