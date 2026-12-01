@@ -1,0 +1,88 @@
+# Accept measured retail gameplay for release
+
+**Baseline, 1 December 2026.**
+The maintainer approved replacing seven repeated human checks with verified gameplay evidence for Delivery Temperature Limit.
+The authenticated Notepad-to-Uploader paste, visible layout and cancellation remain a human observation.
+This R2 change governs evidence used to authorize a release.
+The account holder owns publication.
+
+The existing [retail qualification procedure](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md) establishes the candidate, player, peer process, private fixtures, simulation and shutdown.
+Use those contracts and the [remediation baseline](2026-12-01-retail-player-review-remediation.md).
+The accepted split between per-process log review and a single authenticated Uploader rehearsal controls this change.
+Use the existing checkout and the sibling HISEW methodology, signed slice commits, independent review and the maintained pipeline commands.
+
+## Acceptance contract
+
+| Check                   | Required observation on the selected candidate                                                                                                                                                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Ordinary Storage Bin    | A Duplicant deposits an in-range stack, ONI offers an otherwise eligible hot source, the mod refuses it, and the same source is delivered after relaxation.                                                                                                                                                  |
+| Rocket Storage Tile     | Identify a grounded rocket, its interior world, a specific tile and a reachable worker. Observe a product-attributed out-of-range refusal and a real in-range deposit at that tile.                                                                                                                          |
+| Construction            | Two different player starts use the same compared site, controls and startup options, with the construction setting enabled and disabled respectively. The hot control is delivered in the disabled arm.                                                                                                     |
+| UI editing and keyboard | One ordered side-screen session proves both field editing/clearing and mapped camera movement, focus consumption and release. Preserve independent row verdicts.                                                                                                                                             |
+| Save/load               | Run both the committed current and legacy Proto fixtures, each with a distinct intervening colony. Reacquire the restored bin and rocket tile after reload and prove both positive deliveries and product-attributed refusals. Keep producer build, serialized identities, bounds and world in the evidence. |
+| Log review              | Bind every contributing result to its own complete original log by SHA-256, attempt, PID and start time. Require the complete ordered interval and a clean diagnosis for each selected case.                                                                                                                 |
+| Uploader                | A named operator performs the existing authenticated paste-and-cancel check with updates disabled, records application versions and decides separately whether to publish.                                                                                                                                   |
+
+## Implementation slices
+
+### SLICE-001 · Preserve evidence ownership in the immutable release plan
+
+Add a closed acceptance-row source to the profile and plan.
+Existing profiles default to human checks and retain their prior serialization where required.
+For this mod opt the seven supported row IDs into retail evidence.
+Match the log setup to the per-process review.
+Keep the existing titles, outcome expectations, required flags and Uploader procedure.
+Reject an unknown source, unsupported row or incomplete opt-in set.
+Preserve historical human-only plans and receipts.
+Check profile parsing, preparation, indexed plan hashes and readback.
+
+### SLICE-002 · Observe both sides of post-reload delivery
+
+Extend the existing native delivery observer under explicit save-plan options.
+Track the actual bin and rocket tile, material and native fetch decision around the product hook.
+Require an admissible source before the hook and a rejected decision after it within the observed interval, alongside a traced in-range Duplicant delivery to each destination.
+Prefer natural fixture piles.
+The maintainer authorized creating a small controlled split and adjusting its temperature solely in the private copy if the natural controls are unsuitable.
+Verify source lineage, mass, temperature, capacity, ordinary material selection, active limits and scene ownership before giving credit.
+Retain the previous save evaluation rules for earlier observations.
+A timeout, missing control, competing rejection, different world, or unexplained transfer remains nonpassing.
+No fixture preparation can itself perform a credited delivery.
+
+### SLICE-003 · Build a reproducible external qualification bundle
+
+Use the signed candidate's run ID, digest, indexed provenance and shipped DLL plus the independently verified runtime, DLC and QA companion.
+Bind the six contributing processes, including two construction starts and both save generations.
+Reuse the normal result reader, construction comparison, UI evaluator, strict save evidence and log reviewer.
+Check the original file hashes before using evidence and replay the selected results.
+Emit a bounded, typed proof and retain raw logs in private storage outside the candidate.
+A different run with identical content, missing role, reused process, stale fixture or altered log cannot stand in.
+Preserve original runs on retry.
+Positive and adverse tests must enter through the public builder or recorder.
+
+### SLICE-004 · Record once and verify immediately before handoff
+
+For an opted-in plan, validate the complete retail evidence before collecting the human answer and recheck relevant evidence before atomic publication.
+Prompt only for human rows.
+Keep attribution of measured and human results distinct.
+Verify the typed proof, exact immutable plan, all seven row identities, current installed content and write-once result during release verification.
+A cancelled human prompt or invalid evidence leaves the candidate awaiting acceptance.
+Retain compatibility with the earlier all-human contract.
+Cover successful mixed-source recording using a simulated console, cancellation, swapped or incomplete evidence, and a tampered receipt.
+Keep the real Uploader interaction with the account holder.
+
+### SLICE-005 · Qualify the fresh candidate
+
+Sign the source and verify the full pipeline suite, compiled Windows probes and mod tests.
+Prepare a new immutable candidate from committed source, then verify the exact packaged content independently and install it in Local.
+Use the committed saves and fresh trial copies.
+Run one inventory, bin, combined UI, linked construction arms, and both post-reload controls.
+Create the approved temporary construction file only while the enabled player runs and restore its prior absence after shutdown.
+Recheck originals, installed files, private history and process shutdown.
+Build and replay the external qualification bundle and report the exact remaining human action.
+Hosted and human observations retain their actual status.
+
+The earlier candidate, its receipts and earlier gameplay records are historical evidence.
+The new acceptance authority applies only to candidates prepared with the revised profile.
+On an unexpected write, unverified player identity, missing package or failed control, retain the attempt and diagnose that boundary before retrying.
+Roll back future policy by reverting the profile and recorder changes together.
+Source rollback cannot change an existing release decision.
