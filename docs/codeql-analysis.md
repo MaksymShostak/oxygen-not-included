@@ -54,8 +54,9 @@ GitHub CLI documents [OAuth scope expansion](https://cli.github.com/manual/gh_au
 
 ## Analysis flow
 
-The C# reusable workflow validates the selected revision and trusted event before acquiring references.
-Only the C# analysis job receives `packages: read`; its repository-scoped `GITHUB_TOKEN` is passed only to the acquisition step.
+The C# reusable workflow validates the selected revision and trusted event before acquiring references in each job.
+Its Windows probe and analysis jobs receive `packages: read`.
+Each passes the repository-scoped `GITHUB_TOKEN` only to its acquisition step.
 There is no persistent personal access token in Actions.
 Foreign pull requests remain ineligible for privileged CodeQL analysis under the existing CI policy.
 
@@ -65,7 +66,12 @@ Credentials exist only in the restore subprocess environment.
 The archive and manifest hashes, exact inventory, and every DLL are checked before the reference directory is exposed to the build.
 Missing access or changed bytes fail the job.
 
-After CodeQL initialization, `tools/ci/codeql_build.py` discovers every tracked C# project using Git.
+The Windows job builds the QA companion and the merged product from the pinned references.
+It runs all six compiled companion probes in separate PowerShell processes without launching ONI.
+Those probes cover startup sampling, local pipe identity, session and permit checks, the saved-mod notice, private save history and support-dialog handoff.
+Licensed gameplay qualification runs separately on a provisioned ONI host.
+
+After the Windows job succeeds, CodeQL initializes and `tools/ci/codeql_build.py` discovers every tracked C# project using Git.
 It performs locked restores followed by fresh Release builds with shared compilation disabled.
 The mod build receives the verified managed directory and an isolated merged output path.
 Build outputs stay outside the source projects, and the original local game installation is never modified.
@@ -74,7 +80,7 @@ The build records its SDK, commands, project inventory, source commit, and refer
 
 CodeQL analyzes the resulting database and uploads its normal analysis results.
 Database upload is explicitly disabled so the database derived from private game assemblies stays on the ephemeral runner.
-The existing completion receipt is returned only after successful acquisition, compilation, and analysis.
+The C# completion receipt requires successful Windows probes, acquisition, compilation and analysis.
 No unresolved game API is replaced by a stub, excluded, or hidden through diagnostic suppression.
 
 ## Local verification
@@ -88,10 +94,11 @@ $archive = Join-Path $intake.FullName "$($pin.id).$($pin.version).nupkg"
 $run = Join-Path "artifacts" ("reference-check-" + [guid]::NewGuid().ToString("N"))
 python tools/ci/oni_references.py acquire --archive $archive --output-directory "$run/references"
 python tools/ci/codeql_build.py --managed-directory "$run/references/Managed" --output-directory "$run/build"
+python tools/ci/retail_player_probes.py --managed-directory "$run/references/Managed" --output-directory "$run/windows-probes"
 python -m unittest discover -s tests -p "test_*.py"
 python tools/ci/action_versions.py --check
 ```
 
-Each acquisition and build needs a new output directory.
+Each acquisition, build and Windows probe run needs a new output directory.
 To verify extraction as well as compilation, run the build helper as the command for `codeql database create --language=csharp`, then analyze the database with `codeql/csharp-queries:codeql-suites/csharp-code-scanning.qls`.
 A local analysis proves the local candidate; hosted activation additionally requires the private package publication, Actions read access, and a successful run of the published workflow revision.

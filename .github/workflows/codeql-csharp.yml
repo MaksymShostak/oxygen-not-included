@@ -13,8 +13,49 @@
   },
   "permissions": {},
   "jobs": {
+    "windows-probes": {
+      "name": "Run compiled retail companion probes on Windows",
+      "runs-on": "windows-latest",
+      "timeout-minutes": 15,
+      "permissions": {
+        "contents": "read",
+        "packages": "read"
+      },
+      "env": {
+        "ONI_PLAN": "${{ inputs.plan }}",
+        "ONI_LANGUAGE": "${{ inputs.language }}"
+      },
+      "steps": [
+        {
+          "name": "Check out the source revision",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": { "fetch-depth": 0, "persist-credentials": false }
+        },
+        { "uses": "./.github/actions/setup-python" },
+        {
+          "name": "Validate tested revision, selected language and analysis trust",
+          "run": "python tools/ci/checks.py validate\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\npython -c 'import json,os; plan=json.loads(os.environ[\"ONI_PLAN\"]); language=os.environ[\"ONI_LANGUAGE\"]; assert language == \"csharp\" and language in plan[\"languages\"] and plan[\"checks\"][\"codeql\"] and plan[\"eligibility\"][\"codeql\"]'"
+        },
+        {
+          "uses": "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
+          "with": { "global-json-file": "global.json" }
+        },
+        {
+          "id": "references",
+          "name": "Acquire and verify the pinned private ONI reference package",
+          "env": { "ONI_REFERENCES_TOKEN": "${{ github.token }}" },
+          "run": "python tools/ci/oni_references.py acquire --output-directory \"$env:RUNNER_TEMP/oni-probe-references\""
+        },
+        {
+          "name": "Build both assemblies and run all six probes",
+          "env": { "ONI_MANAGED_ASSEMBLY_DIRECTORY": "${{ steps.references.outputs.managed_directory }}" },
+          "run": "python tools/ci/retail_player_probes.py --managed-directory \"$env:ONI_MANAGED_ASSEMBLY_DIRECTORY\" --output-directory \"$env:RUNNER_TEMP/oni-retail-probes\""
+        }
+      ]
+    },
     "analyze": {
       "name": "Build and analyze C# with real ONI references",
+      "needs": "windows-probes",
       "runs-on": "ubuntu-26.04",
       "timeout-minutes": 30,
       "permissions": {

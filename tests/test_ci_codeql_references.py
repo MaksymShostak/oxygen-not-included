@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/ci"))
 import oni_references as references
 import codeql_build
+import retail_player_probes
 
 
 class GameReferenceIntegrityTests(unittest.TestCase):
@@ -195,9 +196,37 @@ class BuildBackedWorkflowTests(unittest.TestCase):
 
     def assert_contract(self, workflow):
         self.assertEqual(workflow["permissions"], {})
+        self.assertEqual(set(workflow["jobs"]), {"windows-probes", "analyze"})
+        self.assertEqual(workflow["on"]["workflow_call"]["outputs"]["receipt"]["value"],
+                         "${{ jobs.analyze.outputs.receipt }}")
+        probes = workflow["jobs"]["windows-probes"]
+        self.assertEqual(probes["runs-on"], "windows-latest")
+        self.assertEqual(probes["permissions"], {"contents": "read", "packages": "read"})
+        self.assertEqual(probes["env"], {"ONI_PLAN": "${{ inputs.plan }}", "ONI_LANGUAGE": "${{ inputs.language }}"})
+        self.assertFalse({"if", "continue-on-error"} & probes.keys())
+        probe_steps = probes["steps"]
+        self.assertEqual(len(probe_steps), 6)
+        self.assertFalse(probe_steps[0]["with"]["persist-credentials"])
+        self.assertEqual(probe_steps[1]["uses"], "./.github/actions/setup-python")
+        self.assertIn("checks.py validate", probe_steps[2]["run"])
+        self.assertIn("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", probe_steps[2]["run"])
+        self.assertIn('language == "csharp" and language in plan["languages"]', probe_steps[2]["run"])
+        self.assertIn('plan["checks"]["codeql"] and plan["eligibility"]["codeql"]', probe_steps[2]["run"])
+        self.assertEqual(probe_steps[3]["with"], {"global-json-file": "global.json"})
+        self.assertIn("oni_references.py acquire", probe_steps[4]["run"])
+        self.assertEqual(probe_steps[4]["env"], {"ONI_REFERENCES_TOKEN": "${{ github.token }}"})
+        self.assertIn("retail_player_probes.py", probe_steps[5]["run"])
+        self.assertEqual(probe_steps[5]["env"], {
+            "ONI_MANAGED_ASSEMBLY_DIRECTORY": "${{ steps.references.outputs.managed_directory }}",
+        })
+        for step in probe_steps:
+            self.assertFalse({"if", "continue-on-error"} & step.keys())
+        self.assertNotIn("upload-artifact", json.dumps(probes))
+
         job = workflow["jobs"]["analyze"]
+        self.assertEqual(job.get("needs"), "windows-probes")
         self.assertEqual(job["permissions"], {"contents": "read", "packages": "read", "security-events": "write"})
-        self.assertNotIn("continue-on-error", job)
+        self.assertFalse({"if", "continue-on-error"} & job.keys())
         steps = job["steps"]
         self.assertEqual(len(steps), 9)
         self.assertIn("checks.py validate", steps[2]["run"])
@@ -224,6 +253,23 @@ class BuildBackedWorkflowTests(unittest.TestCase):
         self.assert_contract(self.workflow)
         root = (ROOT / ".github/workflows/oni-checks.yml").read_text()
         self.assertIn("packages: read", root.split("\n  codeql:")[1].split("\n  dependency:")[0])
+        self.assertNotIn("packages:", root.split("\n  worker:")[1].split("\n  documentation:")[0])
+
+    def test_windows_probe_failure_or_untrusted_execution_cannot_produce_a_receipt(self):
+        for mutation in ("skip-dependency", "ignore-failure", "always-analyze", "omit-trust"):
+            with self.subTest(mutation=mutation):
+                changed = copy.deepcopy(self.workflow)
+                jobs = changed["jobs"]
+                if mutation == "skip-dependency":
+                    jobs["analyze"].pop("needs")
+                elif mutation == "ignore-failure":
+                    jobs["windows-probes"]["steps"][5]["continue-on-error"] = True
+                elif mutation == "always-analyze":
+                    jobs["analyze"]["if"] = "always()"
+                else:
+                    jobs["windows-probes"]["steps"][2]["run"] = "python tools/ci/checks.py validate"
+                with self.assertRaises(AssertionError):
+                    self.assert_contract(changed)
 
     def test_buildless_skipped_or_ignored_builds_break_contract(self):
         for mutation in ("buildless", "skipped", "ignored", "missing"):
@@ -240,6 +286,49 @@ class BuildBackedWorkflowTests(unittest.TestCase):
                     steps.pop(6)
                 with self.assertRaises(AssertionError):
                     self.assert_contract(changed)
+
+
+class RetailPlayerProbeTests(unittest.TestCase):
+    def test_wrapper_builds_locked_projects_and_passes_the_six_probe_inputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            managed = Path(temp)
+            output = managed / "output"
+            with patch.object(retail_player_probes, "verify_installed") as verify, patch.object(
+                retail_player_probes.subprocess, "run",
+            ) as process:
+                retail_player_probes.run(managed, output)
+
+            commands = [call.args[0] for call in process.call_args_list]
+            dotnet_commands, probe_commands = commands[:4], commands[4:]
+            self.assertEqual([command[1] for command in dotnet_commands], ["restore", "build"] * 2)
+            self.assertTrue(all("--locked-mode" in command for command in dotnet_commands[::2]))
+            self.assertTrue(all("--no-restore" in command and "Release" in command for command in dotnet_commands[1::2]))
+            self.assertEqual([Path(command[4]).stem.removeprefix("test_retail_player_") for command in probe_commands],
+                             ["sampling", "pipe", "session", "notice", "save_history", "support"])
+            self.assertTrue(all(command[:4] == ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
+                                for command in probe_commands))
+            self.assertEqual(probe_commands[1][-2:], ["-EvidenceDirectory", str(output / "pipe")])
+            self.assertEqual(probe_commands[2][-2:], ["-EvidenceDirectory", str(output / "session")])
+            self.assertEqual(probe_commands[-1][-2:],
+                             ["-ProductAssembly", str(output / "merged" / "DeliveryTemperatureLimit.dll")])
+            self.assertTrue(all(call.kwargs["check"] for call in process.call_args_list))
+            for call in process.call_args_list[:4]:
+                self.assertEqual(call.kwargs["env"]["DOTNET_GENERATE_ASPNET_CERTIFICATE"], "false")
+                self.assertEqual(call.kwargs["env"]["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"], "0")
+            self.assertEqual(verify.call_count, 2)
+
+    def test_wrapper_stops_after_the_first_failed_probe(self):
+        def fail_pipe(command, **_):
+            if command[0] == "pwsh" and Path(command[4]).stem == "test_retail_player_pipe":
+                raise subprocess.CalledProcessError(1, command)
+
+        with tempfile.TemporaryDirectory() as temp:
+            managed = Path(temp)
+            with patch.object(retail_player_probes, "verify_installed"), patch.object(
+                retail_player_probes.subprocess, "run", side_effect=fail_pipe,
+            ) as process, self.assertRaises(subprocess.CalledProcessError):
+                retail_player_probes.run(managed, managed / "output")
+            self.assertEqual(process.call_count, 6)
 
 
 if __name__ == "__main__":

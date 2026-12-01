@@ -125,6 +125,22 @@ class CiChecksTests(unittest.TestCase):
         self.assertTrue(plan["checks"]["python"])
         self.assertEqual(plan["languages"], ["csharp", "python"])
 
+    def test_retail_companion_and_probe_only_edits_select_csharp(self):
+        paths = ("tools/oni-player-tests/RetailSmoke.cs", "tests/test_retail_player_pipe.ps1",
+                 "mods/delivery-temperature-limit-supercooled/Source/Example.cs")
+        for path in paths:
+            self.write(path, "original\n")
+        before = self.commit()
+        for path in paths:
+            with self.subTest(path=path):
+                self.write(path, "changed\n")
+                plan = self.push_plan(before)
+                self.assertEqual([record["path"] for record in plan["changes"]], [path])
+                self.assertTrue(plan["eligibility"]["codeql"])
+                self.assertTrue(plan["checks"]["codeql"])
+                self.assertIn("csharp", plan["languages"])
+                before = plan["revision"]
+
     def test_producer_source_cone_and_real_preview_content_edits(self):
         paths = [
             "tools/oni-mod-pipeline/src/OniModPipeline/Program.cs",
