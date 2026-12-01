@@ -39,7 +39,7 @@ internal static class StagedRefusalEvidence
                 StorageBinDelivery.Allows(role, beforeK) && StorageBinDelivery.Allows(role, Number(receipt, "afterK"))))
             return false;
 
-        bool guarded = protocol == SaveReloadEvidence.CurrentStageProtocol;
+        bool guarded = protocol >= SaveReloadEvidence.GuardedStageProtocol;
         int reachX = guarded ? (tile ? 12 : 18) : 4;
         int reachY = guarded ? (tile ? 10 : 8) : 3;
         bool NearTarget(int cell) => Math.Abs(cell % width - role.Cell % width) <= reachX && Math.Abs(cell / width - role.Cell / width) <= reachY;
@@ -52,8 +52,9 @@ internal static class StagedRefusalEvidence
         {
             double lowTransition = Number(receipt, "elementLowTransitionK"), highTransition = Number(receipt, "elementHighTransitionK");
             margin = Integer(receipt, "exclusionMarginK");
-            if (!Is(receipt, "guardsHeldAtOffer", true) || !(midpoint > lowTransition + 1 && highTransition > lowTransition) || margin is < 24 or > 48 ||
-                margin != Math.Min(48, Math.Floor(highTransition) - 6 - role.HighK)) return false;
+            int cap = !tile && protocol >= SaveReloadEvidence.CurrentStageProtocol ? 120 : 48;
+            if (!Is(receipt, "guardsHeldAtOffer", true) || !(midpoint > lowTransition + 1 && highTransition > lowTransition) || margin < 24 ||
+                margin != Math.Min(cap, Math.Floor(highTransition) - 6 - role.HighK)) return false;
         }
 
         bool Parcel(string prefix, int id, int cell, double temperature, JsonElement observed) =>
@@ -64,7 +65,9 @@ internal static class StagedRefusalEvidence
             (prefix == "included" ? StorageBinDelivery.Allows(role, Number(observed, "kelvin")) : Number(observed, "kelvin") >= role.HighK) &&
             Is(receipt, prefix + "Marked", false) &&
             Is(receipt, prefix + "Supported", true) && Is(receipt, prefix + "Reachable", true) &&
-            (!guarded || Is(receipt, prefix + "OccupancyFree", true) && Is(receipt, prefix + "ArmFree", true) && Is(receipt, prefix + "Guarded", true));
+            (!guarded || Is(receipt, prefix + "OccupancyFree", true) && Is(receipt, prefix + "ArmFree", true) && Is(receipt, prefix + "Guarded", true)) &&
+            (protocol < SaveReloadEvidence.CurrentStageProtocol || Number(receipt, prefix + "AmbientK") >= 0 &&
+                Number(receipt, prefix + "FloorK") >= 0 && Is(receipt, prefix + "Liquid", false));
         return Parcel("included", role.ColdId, role.ColdCell, midpoint, chosen) &&
             Parcel("excluded", role.HotId, role.HotCell, role.HighK + margin, excluded) &&
             claimedSources.Add(donor) && claimedSources.Add(role.ColdId) && claimedSources.Add(role.HotId);
@@ -103,4 +106,33 @@ internal static class StagedRefusalEvidence
     internal static HashSet<int> UniqueEventSequences(JsonElement decisions, JsonElement transfers) =>
         decisions.EnumerateArray().Concat(transfers.EnumerateArray()).Select(row => Integer(row, "filterEventSequence"))
             .Where(n => n > 0).GroupBy(n => n).Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet();
+
+    internal static bool ValidDecisionClimate(JsonElement row, StorageBinPlan role) => Integer(row, "pickupCell") == role.HotCell &&
+        Number(row, "pickupAmbientK") >= 0 && Number(row, "pickupFloorK") >= 0 && Is(row, "pickupLiquid", false);
+
+    internal static bool ValidThermalHold(SaveReloadPlan plan, StorageBinPlan role, JsonElement receipt, double offeredAt, JsonElement supply)
+    {
+        bool present = receipt.TryGetProperty("excludedThermalHold", out var hold);
+        if (!plan.HoldRefusalTemperature) return !present;
+        if (!present || hold.ValueKind != JsonValueKind.Object) return false;
+        // The first protocol-3 producer kept identity in the enclosing measured preparation. An expanded identity must agree in full.
+        if (new[] { "source", "targetId", "world", "cell", "kg", "custodyVerified" }.Any(name => hold.TryGetProperty(name, out _)) &&
+            (Integer(hold, "source") != role.HotId || Integer(hold, "targetId") != role.BinId || Integer(hold, "world") != role.World ||
+             Integer(hold, "cell") != role.HotCell || Number(hold, "kg") != 5 || !Is(hold, "custodyVerified", true))) return false;
+        double started = Number(hold, "startedAt"), first = Number(hold, "firstTick"), last = Number(hold, "lastTick"), stopped = Number(hold, "stoppedAt");
+        int count = Integer(hold, "count"), firstFrame = Integer(hold, "firstFrame"), lastFrame = Integer(hold, "lastFrame");
+        double applied = Number(receipt, "excludedAppliedK");
+        if (count is < 1 or > 720 || firstFrame < 0 || lastFrame < firstFrame || (long)lastFrame - firstFrame + 1 < count ||
+            !(started >= Number(receipt, "settledAt") && started <= offeredAt && first == started && last >= first && stopped >= last &&
+              last - started < Math.Min(plan.ObservationSeconds, 180)) ||
+            (count == 1 ? first != last || firstFrame != lastFrame : last <= first) ||
+            Number(hold, "appliedK") != applied || Number(hold, "firstReadbackK") != applied || Number(hold, "lastReadbackK") != applied ||
+            SmokeEvidence.Text(hold, "stopReason") == "hold-budget" && count < 720 && stopped - started < Math.Min(plan.ObservationSeconds, 180) ||
+            SmokeEvidence.Text(hold, "stopReason") is not ("refusal-observed" or "decision-observed" or "native-take" or "native-store" or
+                "native-partial-merge" or "native-absorb" or "custody-lost" or "fixture-ended" or "hold-budget")) return false;
+        bool BeforeUse(string field, params string[] identities) => supply.TryGetProperty(field, out var events) &&
+            events.ValueKind == JsonValueKind.Array && events.EnumerateArray().All(row => row.ValueKind == JsonValueKind.Object &&
+                (!identities.Any(key => Integer(row, key) == role.HotId) || stopped <= Number(row, "time")));
+        return BeforeUse("stagedTakes", "item") && BeforeUse("stagedAbsorbs", "receiver", "donor") && BeforeUse("transfers", "item");
+    }
 }

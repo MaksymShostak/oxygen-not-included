@@ -113,6 +113,10 @@ public sealed class RetailAcceptanceEvidenceTests
     [Arguments("old-save-evaluation")]
     [Arguments("staged-saves")]
     [Arguments("guarded-saves")]
+    [Arguments("held-mixed-saves")]
+    [Arguments("held-retained-direct")]
+    [Arguments("held-retained-inconclusive")]
+    [Arguments("held-false-lineage")]
     [Arguments("guarded-save-missing-refusal")]
     [Arguments("staged-donor-before-refusal")]
     [Arguments("overlapping-ui")]
@@ -126,10 +130,11 @@ public sealed class RetailAcceptanceEvidenceTests
         await using var release = await CandidateFixture.CreateMixedAsync();
         using var root = new TemporaryDirectory();
         var (candidate, output, outcome) = await InvokeSyntheticBuilderAsync(release, root.Path, trial);
-        if (trial is not ("complete" or "v2-direct-construction" or "v3-mixed-construction" or "v4-subset-construction" or "staged-saves" or "guarded-saves"))
+        if (trial is not ("complete" or "v2-direct-construction" or "v3-mixed-construction" or "v4-subset-construction" or "staged-saves" or "guarded-saves" or "held-mixed-saves" or "held-retained-direct"))
         {
             await Assert.That(outcome.ExitCode).IsNotEqualTo(0);
             if (trial == "v3-subset-inconclusive") await Assert.That(outcome.StandardError).Contains("recorded a passing verdict");
+            if (trial == "held-retained-inconclusive") await Assert.That(outcome.StandardError).Contains("recorded a passing verdict");
             await Assert.That(Directory.Exists(output)).IsFalse();
             return;
         }
@@ -252,11 +257,28 @@ public sealed class RetailAcceptanceEvidenceTests
             string sentinel = Hash("intervening source");
             var sample = trial switch
             {
+                "held-mixed-saves" or "held-retained-direct" or "held-retained-inconclusive" or "held-false-lineage" => StagedMixedSupplyTests.CreateHeldCase(kind, fixtureSha, sentinel),
                 "guarded-saves" or "guarded-save-missing-refusal" => SaveReloadEvidenceTests.CreateGuardedPersistenceCase(kind, fixtureSha, sentinel),
                 "staged-saves" or "staged-donor-before-refusal" => SaveReloadEvidenceTests.CreateStagedPersistenceCase(kind, fixtureSha, sentinel),
                 _ => SaveReloadEvidenceTests.CreatePersistenceCase("filter-controls-" + kind, fixtureSha, sentinel)
             };
             var facts = sample.Facts;
+            if (trial == "held-retained-direct")
+            {
+                var historical = JsonNode.Parse(facts.GetRawText())!.AsObject();
+                var supply = historical["supply"]!;
+                var direct = supply["transfers"]![1]!.AsObject();
+                direct.Remove("possibleSources"); direct.Remove("lineageAbsorbSequence");
+                direct["source"] = historical["boarding"]!["tileSource"]!["source"]!.DeepClone(); direct["kg"] = 5; direct["afterKg"] = 5;
+                supply["stagedTakes"] = new JsonArray(); supply["stagedAbsorbs"] = new JsonArray();
+                facts = JsonSerializer.SerializeToElement(historical);
+            }
+            if (trial == "held-false-lineage" && kind == "legacy")
+            {
+                var invalid = JsonNode.Parse(facts.GetRawText())!.AsObject();
+                invalid["supply"]!["stagedAbsorbs"]![0]!["donorPossibleSources"] = new JsonArray(90000);
+                facts = JsonSerializer.SerializeToElement(invalid);
+            }
             if (trial == "guarded-save-missing-refusal" && kind == "legacy")
             {
                 var invalid = JsonNode.Parse(facts.GetRawText())!.AsObject();
@@ -278,7 +300,7 @@ public sealed class RetailAcceptanceEvidenceTests
                 facts = JsonSerializer.SerializeToElement(altered);
             }
             var plan = trial == "old-save-evaluation" && kind == "legacy" ? sample.Plan with { VerifyReloadedFilter = false } : sample.Plan;
-            int version = SaveReloadEvidence.EvaluationVersion(plan);
+            int version = trial is "held-retained-inconclusive" or "held-retained-direct" ? SaveReloadEvidence.HeldFilterEvaluationVersion : SaveReloadEvidence.EvaluationVersion(plan);
             var save = SaveReloadEvidence.Evaluate(plan, facts, sample.Checkpoint, gameBuild, version);
             verdict = save.Combined; fields["savePlan"] = plan; fields["saveReload"] = facts;
             fields["checkpoint"] = sample.Checkpoint; fields["saveEvaluationVersion"] = version; fields["saveResults"] = save;

@@ -442,10 +442,13 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
             if ($plan.ContainsKey('stageRefusalPiles') -and $plan.stageRefusalPiles -isnot [bool]) { throw "Unexpected save/reload controls for $Role." }
             $staged = $plan.ContainsKey('stageRefusalPiles') -and $plan.stageRefusalPiles -is [bool] -and $plan.stageRefusalPiles
             $hasProtocol = $plan.ContainsKey('stageRefusalProtocol')
-            $supported = ($row.saveEvaluationVersion -eq 6 -and $staged -and $hasProtocol -and
-                ($plan.stageRefusalProtocol -is [int] -or $plan.stageRefusalProtocol -is [long]) -and $plan.stageRefusalProtocol -eq 2) -or
-                ($null -eq $LaunchExitCode -and !$hasProtocol -and (($row.saveEvaluationVersion -eq 5 -and $staged) -or
-                    ($row.saveEvaluationVersion -eq 4 -and !$staged)))
+            $numbered = $hasProtocol -and ($plan.stageRefusalProtocol -is [int] -or $plan.stageRefusalProtocol -is [long])
+            $hold = $plan.ContainsKey('holdRefusalTemperature') -and $plan.holdRefusalTemperature -is [bool] -and $plan.holdRefusalTemperature
+            $supported = (($row.saveEvaluationVersion -eq 8 -or ($null -eq $LaunchExitCode -and $row.saveEvaluationVersion -eq 7)) -and
+                $staged -and $numbered -and $plan.stageRefusalProtocol -eq 3 -and $hold) -or
+                ($null -eq $LaunchExitCode -and !$plan.ContainsKey('holdRefusalTemperature') -and (
+                    ($row.saveEvaluationVersion -eq 6 -and $staged -and $numbered -and $plan.stageRefusalProtocol -eq 2) -or
+                    (!$hasProtocol -and (($row.saveEvaluationVersion -eq 5 -and $staged) -or ($row.saveEvaluationVersion -eq 4 -and !$staged)))))
             if (!$supported -or $plan.kind -cne $Role.Substring(5) -or $plan.bin.id -ne 8641761 -or
                 @($plan.tiles).Count -ne 1 -or $plan.tiles[0].id -ne 8214294 -or $plan.sentinelHash -ne $fixtures['blueprints-intervening'].sha256 -or
                 $plan.observationSeconds -ne $SavePhaseSeconds -or $plan.boardForSupply -ne $true -or
@@ -596,7 +599,7 @@ try {
             $sentinel = $fixtures['blueprints-intervening']
             $roleResults[$role] = Start-Role $role @('--fixture-kind', $role.Substring(5), '--bin-id', '8641761', '--tile-id', '8214294',
                 '--intervening-save', $sentinel.Path, '--intervening-sha256', $sentinel.sha256, '--phase-seconds', [string]$SavePhaseSeconds,
-                '--acknowledge-saved-mod-notice', '--prepare-rocket-supply', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles') $SaveTimeoutSeconds
+                '--acknowledge-saved-mod-notice', '--prepare-rocket-supply', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles', '--hold-refusal-temperature') $SaveTimeoutSeconds
             continue
         }
         if ($role -eq 'inventory') {

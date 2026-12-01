@@ -81,6 +81,8 @@ public sealed class SaveReloadEvidenceTests
         await Assert.That(denied.Errors.Any(error => error.Message.Contains("--stage-refusal-piles requires", StringComparison.Ordinal))).IsTrue();
         var valid = root.Parse([.. required, "--tile-id", "20", "--prepare-rocket-supply", "--prepare-refusal-piles", "--verify-reloaded-filter"]);
         await Assert.That(valid.Errors.Count).IsEqualTo(0).Because(string.Join(", ", valid.Errors.Select(error => error.Message)));
+        var noStage = required.Where(argument => argument != "--stage-refusal-piles").Append("--hold-refusal-temperature").ToArray();
+        await Assert.That(root.Parse(noStage).Errors.Any(error => error.Message.Contains("--hold-refusal-temperature requires", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -299,7 +301,7 @@ public sealed class SaveReloadEvidenceTests
     [Arguments("\"2\"")]
     [Arguments("0")]
     [Arguments("1")]
-    [Arguments("3")]
+    [Arguments("4")]
     [Arguments("null")]
     public async Task GuardedControls_RejectUnknownOrNonNumericProtocolInRetainedPlan(string token)
     {
@@ -338,7 +340,7 @@ public sealed class SaveReloadEvidenceTests
             facts["supply"]!["filterDecisions"]![i]!["parcelGuarded"] = true;
         }
         facts["boarding"]!["stagingGuardCleanup"]!["items"] = items;
-        return (plan with { StageRefusalProtocol = SaveReloadEvidence.CurrentStageProtocol }, JsonSerializer.SerializeToElement(facts), disk);
+        return (plan with { StageRefusalProtocol = SaveReloadEvidence.GuardedStageProtocol }, JsonSerializer.SerializeToElement(facts), disk);
     }
 
     internal static (SaveReloadPlan Plan, JsonElement Facts, JsonElement Checkpoint) CreateStagedPersistenceCase(string kind,

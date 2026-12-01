@@ -241,9 +241,10 @@ exit $ChildExit
     $fixtures['blueprints-intervening'] = @{ Path = (Join-Path $root 'sentinel.sav'); sha256 = 'f' * 64 }
     $row.savePlan = @{
         kind = 'current'; bin = @{ id = 8641761 }; tiles = @(@{ id = 8214294 }); sentinelHash = $fixtures['blueprints-intervening'].sha256;
-        observationSeconds = $SavePhaseSeconds; boardForSupply = $true; verifyReloadedFilter = $true; prepareRefusalPiles = $true; stageRefusalPiles = $true; stageRefusalProtocol = 2
+        observationSeconds = $SavePhaseSeconds; boardForSupply = $true; verifyReloadedFilter = $true; prepareRefusalPiles = $true; stageRefusalPiles = $true;
+        stageRefusalProtocol = 3; holdRefusalTemperature = $true
     }
-    $row.saveEvaluationVersion = 6
+    $row.saveEvaluationVersion = 8
     $logDirectory = [IO.Directory]::CreateDirectory((Join-Path $qaRoot "attempts/$($row.attemptId)")).FullName
     $logPath = Join-Path $logDirectory 'Player.log'
     [IO.File]::WriteAllText($logPath, 'captured probe log')
@@ -251,10 +252,18 @@ exit $ChildExit
     $row.status = 'inconclusive'
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     Expect-Failure { Read-RoleResult 'save-current' $resultPath } 'reconciled shutdown'
-    $actual = Start-Role 'save-current' @('--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles') 900
+    $actual = Start-Role 'save-current' @('--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles', '--hold-refusal-temperature') 900
     if ($actual.Qualified -or $actual.Path -ne $resultPath -or $actual.Log -ne $logPath) {
         throw 'A completed inconclusive role was discarded or accepted as release proof.'
     }
+    $row.saveEvaluationVersion = 7
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult 'save-current' $resultPath 4 } 'Unexpected save/reload controls'
+    $row.savePlan.Remove('holdRefusalTemperature')
+    $row.savePlan.stageRefusalProtocol = 2
+    $row.saveEvaluationVersion = 6
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult 'save-current' $resultPath 4 } 'Unexpected save/reload controls'
     $row.savePlan.Remove('stageRefusalProtocol')
     $row.saveEvaluationVersion = 5
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
@@ -271,9 +280,10 @@ exit $ChildExit
     $prefix[-1] = '4'
     $row.status = 'inconclusive'
     $row.observedLogMarkers = $false
-    $row.saveEvaluationVersion = 6
+    $row.saveEvaluationVersion = 8
     $row.savePlan.stageRefusalPiles = $true
-    $row.savePlan.stageRefusalProtocol = 2
+    $row.savePlan.stageRefusalProtocol = 3
+    $row.savePlan.holdRefusalTemperature = $true
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     & {
         $processRunner = ${function:Invoke-Pipeline}
@@ -301,14 +311,14 @@ exit $ChildExit
     function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $LaunchExitCode) {
         return @{ Path = (Get-ResultPath $Path); Qualified = $true }
     }
-    $actual = Start-Role 'save-current' @('--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles') 900
+    $actual = Start-Role 'save-current' @('--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles', '--hold-refusal-temperature') 900
     $observed = Get-Content -Raw -LiteralPath $capture | ConvertFrom-Json -AsHashtable
     $expected = @('test-in-game', 'save-reload', '--candidate', $Candidate, '--candidate-digest', $CandidateDigest,
         '--fixture', $fixtures.proto.Path, '--fixture-sha256', $fixtures.proto.sha256, '--game-directory', $GameDirectory,
         '--runtime-assembly-sha256', $RuntimeAssemblySha256, '--companion-directory', $CompanionDirectory,
         '--companion-sha256', $CompanionSha256, '--results-directory', $ResultsDirectory,
         '--launch-mode', 'unattended', '--timeout-seconds', '900', '--shared-profile-save-reload',
-        '--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles')
+        '--fixture-kind', 'current', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles', '--hold-refusal-temperature')
     if ($actual.Path -ne [IO.Path]::GetFullPath($resultPath) -or ($observed.Args -join [char]10) -cne ($expected -join [char]10) -or
         $observed.Cert -cne 'false' -or $observed.PathGuard -cne '0') { throw 'Child argv, path or process-only environment differs.' }
     Expect-Failure { Get-ResultPath (Join-Path $root 'unrelated/22222222222222222222222222222222/result.json') } 'outside'
@@ -330,7 +340,7 @@ exit $ChildExit
     $probe = @{ Started = [Collections.Generic.List[string]]::new(); Records = @{}; Inconclusive = 'save-current'; Proofs = 0 }
     function Start-Role([string] $Role, [string[]] $Controls, [int] $Seconds) {
         $probe.Started.Add($Role)
-        if ($Role -like 'save-*' -and (@('--stage-refusal-piles','--prepare-refusal-piles','--verify-reloaded-filter','--prepare-rocket-supply') |
+        if ($Role -like 'save-*' -and (@('--hold-refusal-temperature','--stage-refusal-piles','--prepare-refusal-piles','--verify-reloaded-filter','--prepare-rocket-supply') |
             Where-Object { $_ -cnotin $Controls })) { throw "Missing separate-parcel authorization for $Role." }
         if ($Role -in $inventoryConsumers -and ($Controls[0] -cne '--inventory-result' -or
             $Controls[1] -cne $roleResults['inventory'].Path)) { throw "Incorrect inventory for $Role." }

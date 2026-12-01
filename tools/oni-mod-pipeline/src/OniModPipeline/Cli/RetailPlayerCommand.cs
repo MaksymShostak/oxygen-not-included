@@ -348,14 +348,17 @@ internal static class RetailPlayerCommand
         var verifyFilter = new Option<bool>("--verify-reloaded-filter") { Description = "Require product-attributed out-of-range refusal and in-range Duplicant supply at both restored storage targets. Requires --prepare-rocket-supply and --tile-id." };
         var preparePiles = new Option<bool>("--prepare-refusal-piles") { Description = "Allow a small unreserved same-material split to be warmed in the private trial copy when a natural refusal control is missing. Enables --verify-reloaded-filter." };
         var stagePiles = new Option<bool>("--stage-refusal-piles") { Description = "Allow two new 5 kg controls per restored target to be temperature-set, positioned for ordinary fetching, and guarded against merging until native pickup, storage or cleanup in the private trial." };
+        var holdTemperature = new Option<bool>("--hold-refusal-temperature") { Description = "Allow bounded temperature readback and adjustment of the private excluded parcel while it remains loose, guarded and unreserved on its verified floor." };
         if (save)
         {
-            foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board, verifyFilter, preparePiles, stagePiles })
+            foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board, verifyFilter, preparePiles, stagePiles, holdTemperature })
                 smoke.Options.Add(option);
             smoke.Validators.Add(result =>
             {
                 if (result.GetValue(stagePiles) && (!result.GetValue(preparePiles) || !result.GetValue(board) || result.GetValue(tileId) == null))
                     result.AddError("--stage-refusal-piles requires --prepare-refusal-piles, --prepare-rocket-supply and an explicit --tile-id.");
+                if (result.GetValue(holdTemperature) && !result.GetValue(stagePiles))
+                    result.AddError("--hold-refusal-temperature requires --stage-refusal-piles.");
             });
         }
         smoke.SetAction(async (result, token) =>
@@ -376,7 +379,8 @@ internal static class RetailPlayerCommand
                     result.GetValue(basis)!, result.GetValue(cell), result.GetValue(seconds)) : null;
                 var persistence = save ? new SaveReloadSelection(result.GetValue(fixtureKind)!, result.GetValue(binId), result.GetValue(tileId),
                     result.GetValue(sentinel)!, result.GetValue(sentinelHash)!, result.GetValue(seconds), result.GetValue(savedNotice), result.GetValue(board),
-                    result.GetValue(verifyFilter) || result.GetValue(preparePiles), result.GetValue(preparePiles), result.GetValue(stagePiles)) : null;
+                    result.GetValue(verifyFilter) || result.GetValue(preparePiles), result.GetValue(preparePiles), result.GetValue(stagePiles),
+                    result.GetValue(holdTemperature)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

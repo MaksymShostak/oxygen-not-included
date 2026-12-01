@@ -344,7 +344,10 @@ If explicitly authorized, `--prepare-refusal-piles` can prepare a small excluded
 For the committed Proto saves, add `--stage-refusal-piles` to that command to place two 5 kg controls on different reachable floor cells near each restored target.
 The companion waits for ONI to register both locations before offering the material.
 This keeps a newly split pile from immediately merging back into its donor.
+The release suite also supplies `--hold-refusal-temperature` to keep the excluded 5 kg parcel hot while it remains loose, guarded and unreserved on its verified floor cell.
+The companion stops adjusting temperature when it observes a decision or loses custody.
 Only the later native pickup refusal and physical in-range delivery earn credit.
+When the delivered stack combines the included parcel with its in-range donor, the trace must account for the native splits, merge and final deposit.
 Use both `proto-current` and `proto-legacy` with `blueprints-intervening` as the different colony.
 Earlier positive-only save records remain readable under their original contract.
 
