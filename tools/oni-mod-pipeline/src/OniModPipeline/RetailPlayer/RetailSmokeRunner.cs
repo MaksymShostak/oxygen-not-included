@@ -83,9 +83,8 @@ internal static class RetailSmokeRunner
         bool? workingCopyVerified = null, observersDetached = null;
         bool observedLogMarkers = false;
         bool? protectedHistory = null;
-        bool fixtureAuthorized = false;
-        bool conflictingColony = false;
-        bool launchRequested = false, acknowledged = false, requiresRecovery = false;
+        Process? acknowledgedPeer = null;
+        bool launchRequested = false, requiresRecovery = false;
         try
         {
             // Provisioning may take time. Check the same native startup choices again immediately before launch.
@@ -120,14 +119,14 @@ internal static class RetailSmokeRunner
             control?.MatchPlayer(identity.Value);
             if (control != null && !control.IsDifferentProcess(peer.Id, peerStartedUtc.Value))
                 throw new InvalidDataException("The selected batch player is the windowed control process.");
-            fixtureAuthorized = true;
+
             phase = "fixture-load-and-ticks";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "load-fixture", attemptId = attempt, nonce,
                 fixtureSha256 = inputs.Fixture.Sha256 }, token);
             ticks = await pipe.ReceiveAsync(attempt, nonce, "ticks", token);
             await WritePrivateRecordAsync(workspace.PrivateDirectory, "ticks.json", ticks.Value, token);
             verdict = SmokeEvidence.EvaluateTicks(ticks.Value, workspace.FixtureCopy, inputs.Fixture.Sha256);
-            conflictingColony = !SmokeEvidence.SamePath(SmokeEvidence.Text(ticks.Value, "loadedPath"), workspace.FixtureCopy);
+
             if (verdict.Status == "passed" && scenario == StorageBinFixtureEvidence.Scenario)
             {
                 phase = "storage-bin-inventory";
@@ -207,10 +206,8 @@ internal static class RetailSmokeRunner
             phase = "shutdown";
             await pipe.SendAsync(new { schemaVersion = 1, kind = "quit", attemptId = attempt, nonce }, token);
             var terminal = await pipe.ReceiveAsync(attempt, nonce, "quitting-fixture", token);
-            if (!SmokeEvidence.SamePath(SmokeEvidence.Text(terminal, "loadedPath"), expectedTerminal) ||
-                terminal.GetProperty("world").GetInt32() != (saveRow?.GetProperty("terminalWorld").GetInt32() ?? ticks.Value.GetProperty("lastWorld").GetInt32()))
-                throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
-            acknowledged = true;
+            acknowledgedPeer = ConfirmTeardown(peer, terminal, expectedTerminal,
+                saveRow?.GetProperty("terminalWorld").GetInt32() ?? ticks.Value.GetProperty("lastWorld").GetInt32());
             if (expected.RequiresPrivateHistory)
             {
                 protectedHistory = terminal.TryGetProperty("privateHistoryThroughQuit", out var protectedUntilQuit) && protectedUntilQuit.GetBoolean();
@@ -267,8 +264,7 @@ internal static class RetailSmokeRunner
         finally
         {
             // Neither Steam nor an unrelated player inherits lifecycle authority from a launch request.
-            await RecoverPlayerAsync(shared, conflictingColony, peer, fixtureAuthorized,
-                owned => StopIsolatedPlayerAsync(owned, error));
+            await RecoverPlayerAsync(shared, acknowledgedPeer, owned => StopIsolatedPlayerAsync(owned, error));
             if (peer is { HasExited: false } live)
                 await error.WriteLineAsync($"Player {live.Id} is still open. End this QA session before retrying.");
             requiresRecovery = launchRequested && (peer == null || !peer.HasExited);
@@ -300,7 +296,7 @@ internal static class RetailSmokeRunner
                 batchSwitch = Field(identity, "batchSwitch"), noGraphicsSwitch = Field(identity, "noGraphicsSwitch"),
                 firstTime = Field(ticks, "firstTime"), lastTime = Field(ticks, "lastTime"),
                 firstWorld = Field(ticks, "firstWorld"), lastWorld = Field(ticks, "lastWorld"), observedLogMarkers,
-                terminalAcknowledged = acknowledged, operatorRecoveryRequired = requiresRecovery,
+                terminalAcknowledged = acknowledgedPeer != null, operatorRecoveryRequired = requiresRecovery,
                 gameExitCode = exitCode, workingCopyVerified, observersDetached, deliveryStatus = deliveryControls?.Status, deliveryReason = deliveryControls?.Reason,
                 storageBinFixture = binInventory, inventoryAttemptId = selected?.InventoryAttempt ?? build?.InventoryAttempt,
                 constructionPlan, constructionStartup = Field(identity, "constructionStartup"), construction = constructionRow,
@@ -326,12 +322,17 @@ internal static class RetailSmokeRunner
     private static JsonElement? Field(JsonElement? record, string key) =>
         record is { } node && node.TryGetProperty(key, out var field) ? field : null;
 
-    /// <summary>Recover only an owned isolated process. A shared player's active colony is unknown after EOF.</summary>
-    internal static Task RecoverPlayerAsync(bool shared, bool conflictingColony, Process? peer,
-        bool fixtureAuthorized, Func<Process, Task> stop)
+    // The authenticated pipe has already checked the attempt and nonce. Keep the actual peer handle only after native teardown.
+    internal static Process ConfirmTeardown(Process peer, JsonElement terminal, string expectedPath, int expectedWorld)
     {
-        return !shared && !conflictingColony && fixtureAuthorized && peer is { HasExited: false } ? stop(peer) : Task.CompletedTask;
+        if (SmokeEvidence.Text(terminal, "kind") != "quitting-fixture" || !SmokeEvidence.SamePath(SmokeEvidence.Text(terminal, "loadedPath"), expectedPath) ||
+            terminal.GetProperty("world").GetInt32() != expectedWorld)
+            throw new InvalidDataException("The companion did not confirm the same fixture and world at shutdown.");
+        return peer;
     }
+
+    internal static Task RecoverPlayerAsync(bool shared, Process? acknowledgedPeer, Func<Process, Task> stop) =>
+        !shared && acknowledgedPeer is { HasExited: false } ? stop(acknowledgedPeer) : Task.CompletedTask;
 
     private static async Task StopIsolatedPlayerAsync(Process owned, TextWriter error)
     {

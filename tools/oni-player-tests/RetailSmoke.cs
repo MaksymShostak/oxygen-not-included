@@ -681,8 +681,8 @@ namespace OniPlayerTests
             binTrial?.Dispose();
             sideScreen?.Dispose();
             support?.Dispose();
-            // Native scene loading is asynchronous. An authorized isolated load with no live world is also ours to end.
-            if (permit.Scope == "isolated" && (IsActiveFixture() || (phase == Phase.Scene && Game.Instance == null)))
+            // A load in progress may already belong to an operator-selected scene.
+            if (permit.Scope == "isolated" && Game.Instance != null && IsActiveFixture() && (sampledGame == null || Game.Instance == sampledGame))
                 Application.Quit();
         }
 
