@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MaksymShostak.OniModPipeline.Cli;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
@@ -54,6 +55,192 @@ public sealed class SaveReloadEvidenceTests
         var selection = new SaveReloadSelection("current", 10, null, "never-open.sav", "", 45, BoardForSupply: true);
         var exception = await Assert.That(() => selection.Read(null!, CancellationToken.None)).Throws<InvalidDataException>();
         await Assert.That(exception!.Message).Contains("--tile-id");
+    }
+
+    [Test]
+    [Arguments(false, true, true)]
+    [Arguments(true, false, true)]
+    [Arguments(true, true, false)]
+    public async Task StagePermit_RequiresBoardingFilteringAndPreparationBeforeOpeningAnySave(bool board, bool filter, bool prepare)
+    {
+        var selection = new SaveReloadSelection("current", 10, 20, "never-open.sav", "", 45, BoardForSupply: board,
+            VerifyReloadedFilter: filter, PrepareRefusalPiles: prepare, StageRefusalPiles: true);
+        await Assert.That(() => selection.Read(null!, CancellationToken.None)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task StagingOption_RejectsMissingAuthorizationsAtThePublicCli()
+    {
+        var root = CliApplication.CreateRootCommand();
+        string[] required = ["test-in-game", "save-reload", "--candidate", "candidate", "--candidate-digest", new string('a',64),
+            "--fixture", "fixture.sav", "--fixture-sha256", new string('b',64), "--game-directory", "game",
+            "--companion-directory", "companion", "--companion-sha256", new string('c',64), "--results-directory", "results",
+            "--fixture-kind", "current", "--bin-id", "10", "--intervening-save", "other.sav", "--intervening-sha256", new string('d',64),
+            "--timeout-seconds", "900", "--phase-seconds", "180", "--stage-refusal-piles"];
+        var denied = root.Parse(required);
+        await Assert.That(denied.Errors.Any(error => error.Message.Contains("--stage-refusal-piles requires", StringComparison.Ordinal))).IsTrue();
+        var valid = root.Parse([.. required, "--tile-id", "20", "--prepare-rocket-supply", "--prepare-refusal-piles", "--verify-reloaded-filter"]);
+        await Assert.That(valid.Errors.Count).IsEqualTo(0).Because(string.Join(", ", valid.Errors.Select(error => error.Message)));
+    }
+
+    [Test]
+    [Arguments("complete", "passed")]
+    [Arguments("donor-after-refusal", "passed")]
+    [Arguments("donor-large-after-refusal", "passed")]
+    [Arguments("donor-tied-clock", "passed")]
+    [Arguments("donor-before-refusal", "inconclusive")]
+    [Arguments("donor-before-sequence", "inconclusive")]
+    [Arguments("donor-not-registered", "inconclusive")]
+    [Arguments("donor-overdraw-before-and-after", "failed")]
+    [Arguments("donor-overdraw-with-missing-sequence", "failed")]
+    [Arguments("foreign-donor", "inconclusive")]
+    [Arguments("missing-refusal", "inconclusive")]
+    [Arguments("duplicate-sequence", "inconclusive")]
+    [Arguments("untracked-positive", "inconclusive")]
+    [Arguments("excess-parcel", "failed")]
+    [Arguments("no-walk", "failed")]
+    [Arguments("no-floor", "failed")]
+    [Arguments("marked", "failed")]
+    [Arguments("donor-lost-mass", "failed")]
+    [Arguments("donor-excluded", "failed")]
+    [Arguments("wrong-native-cell", "failed")]
+    [Arguments("same-parcel-cell", "failed")]
+    [Arguments("outside-fetch-area", "failed")]
+    [Arguments("donor-motion", "failed")]
+    [Arguments("missing-settlement", "failed")]
+    [Arguments("after-offer", "failed")]
+    [Arguments("mutated-donor-temperature", "failed")]
+    [Arguments("wrong-applied-temperature", "failed")]
+    [Arguments("settled-out-of-range", "failed")]
+    [Arguments("reserved-parcel", "failed")]
+    [Arguments("wrong-donor-tag", "failed")]
+    [Arguments("candidate-not-settled", "failed")]
+    [Arguments("donor-outside-bounds", "failed")]
+    [Arguments("donor-wrong-world", "failed")]
+    [Arguments("donor-stored", "failed")]
+    [Arguments("donor-reserved", "failed")]
+    [Arguments("late-settlement", "failed")]
+    [Arguments("missing-guard-report", "inconclusive")]
+    [Arguments("pending-guard", "failed")]
+    [Arguments("wrong-guard-count", "inconclusive")]
+    [Arguments("foreign-glass", "failed")]
+    [Arguments("old-pair-kind", "failed")]
+    [Arguments("old-version", "invalid")]
+    public async Task StagedControls_BindBothParcelsAndAnyLaterDonorDelivery(string trial, string expected)
+    {
+        var (plan, observed, disk) = CreateStagedPersistenceCase("current");
+        var f = JsonNode.Parse(observed.GetRawText())!.AsObject();
+        var choice = f["boarding"]!["tileSource"]!.AsObject();
+        var prep = choice["preparation"]!.AsObject();
+        var refusal = f["supply"]!["filterDecisions"]![1]!.AsObject();
+        var deposit = f["supply"]!["transfers"]![1]!.AsObject();
+        if (trial.StartsWith("donor-", StringComparison.Ordinal) || trial == "foreign-donor")
+            deposit["source"] = prep["source"]!.GetValue<int>();
+        switch (trial)
+        {
+            case "donor-before-refusal": deposit["time"] = 27; break;
+            case "donor-overdraw-before-and-after": case "donor-overdraw-with-missing-sequence":
+                prep["beforeKg"] = 910; prep["afterKg"] = 900; prep["donorUnreservedKg"] = 900;
+                deposit["beforeKg"] = 500; deposit["afterKg"] = 1000; deposit["kg"] = 500;
+                deposit["filterState"]!["freeKg"] = 500; deposit["filterEventSequence"] = 6;
+                refusal["filterEventSequence"] = 4;
+                var earlier = deposit.DeepClone().AsObject();
+                earlier["item"] = 49; earlier["time"] = 27; earlier["beforeKg"] = 0; earlier["afterKg"] = 500;
+                earlier["filterState"]!["freeKg"] = 1000; earlier["filterEventSequence"] = 2;
+                if (trial == "donor-overdraw-with-missing-sequence") earlier.Remove("filterEventSequence");
+                f["supply"]!["transfers"]!.AsArray().Insert(1, earlier);
+                break;
+            case "donor-before-sequence": deposit["filterEventSequence"] = 1; break;
+            case "donor-tied-clock": deposit["time"] = refusal["time"]!.DeepClone(); break;
+            case "donor-not-registered": prep["donorRegistered"] = false; break;
+            case "donor-large-after-refusal": deposit["kg"] = 1000; deposit["beforeKg"] = 0; deposit["afterKg"] = 1000; break;
+            case "donor-outside-bounds": prep["afterK"] = 350; break;
+            case "donor-wrong-world": prep["donorAfterWorld"] = 0; break;
+            case "donor-stored": prep["donorLoose"] = false; break;
+            case "donor-reserved": prep["donorUnreservedKg"] = 1800; break;
+            case "late-settlement": prep["settledAt"] = 28; choice["offeredAt"] = 28; break;
+            case "missing-guard-report": f["boarding"]!.AsObject().Remove("stagingGuardCleanup"); break;
+            case "pending-guard": f["boarding"]!["stagingGuardCleanup"]!["remaining"] = 1; break;
+            case "wrong-guard-count": f["boarding"]!["stagingGuardCleanup"]!["applied"] = 2; f["boarding"]!["stagingGuardCleanup"]!["released"] = 2; break;
+            case "foreign-donor": case "untracked-positive": deposit["source"] = 9999; break;
+            case "missing-refusal": f["supply"]!["filterDecisions"]!.AsArray().RemoveAt(1); break;
+            case "duplicate-sequence": deposit["filterEventSequence"] = refusal["filterEventSequence"]!.DeepClone(); break;
+            case "excess-parcel": deposit["kg"] = 20; deposit["afterKg"] = 120; break;
+            case "no-walk": prep["includedReachable"] = false; break;
+            case "no-floor": prep.Remove("excludedSupported"); break;
+            case "marked": prep["excludedMarked"] = true; break;
+            case "donor-lost-mass": prep["afterKg"] = 2000; break;
+            case "donor-excluded": prep["source"] = choice["excluded"]!["source"]!.DeepClone(); break;
+            case "wrong-native-cell": prep["excludedNativeCell"] = 999; break;
+            case "same-parcel-cell": choice["excluded"]!["cell"] = prep["includedCell"]!.DeepClone(); break;
+            case "outside-fetch-area": choice["excluded"]!["cell"] = 509;
+                prep["excludedCell"] = 509; prep["excludedNativeCell"] = 509; choice["cell"] = 501;
+                prep["includedCell"] = 501; prep["includedNativeCell"] = 501; break;
+            case "donor-motion": prep["donorAfterCell"] = 999; break;
+            case "missing-settlement": prep["settledAt"] = prep["time"]!.DeepClone(); break;
+            case "after-offer": prep["settledAt"] = 25; break;
+            case "mutated-donor-temperature": prep["donorAfterSplitK"] = 333; break;
+            case "wrong-applied-temperature": prep["includedAppliedK"] = 301; break;
+            case "settled-out-of-range": prep["excludedAfterK"] = 301; break;
+            case "reserved-parcel": prep["includedReserved"] = 1; break;
+            case "wrong-donor-tag": prep["donorElement"] = "Dirt"; break;
+            case "candidate-not-settled": prep.Remove("settledAt"); break;
+            case "foreign-glass": choice["element"] = "Ceramic"; choice["excluded"]!["element"] = "Ceramic"; prep["donorElement"] = "Ceramic"; break;
+            case "old-pair-kind": choice["pairKind"] = "natural"; break;
+        }
+        var facts = JsonSerializer.SerializeToElement(f);
+        PersistenceResults Evaluate() => SaveReloadEvidence.Evaluate(plan, facts, disk, 764961,
+            trial == "old-version" ? SaveReloadEvidence.FilterEvaluationVersion : SaveReloadEvidence.EvaluationVersion(plan));
+        if (expected == "invalid") { await Assert.That(() => Evaluate()).Throws<InvalidDataException>(); return; }
+        var result = Evaluate();
+        await Assert.That(result.ReloadedFilter!.Status).IsEqualTo(expected).Because(result.ReloadedFilter.Reason);
+        if (trial.StartsWith("donor-overdraw", StringComparison.Ordinal))
+            await Assert.That(result.ReloadedFilter.Reason).Contains("exceed their measured source mass");
+        if (expected == "passed")
+        {
+            await Assert.That(result.ReloadedFilter.Reason).Contains("bin from the included parcel");
+            await Assert.That(result.ReloadedFilter.Reason).Contains(trial == "complete" ? "tile from the included parcel" : "tile from the donor after native refusal");
+            var record = JsonSerializer.SerializeToElement(new { savePlan = plan, saveReload = facts, checkpoint = disk, gameBuild = 764961 }, StorageBinDelivery.Wire);
+            await Assert.That(SaveReloadEvidence.Reassess(record).VerifiedTileWorkers!).Contains(14);
+        }
+    }
+
+    internal static (SaveReloadPlan Plan, JsonElement Facts, JsonElement Checkpoint) CreateStagedPersistenceCase(string kind,
+        string? sourceHash = null, string? sentinelHash = null)
+    {
+        var (original, observed, disk) = CreatePersistenceCase("filter-controls-" + kind, sourceHash, sentinelHash);
+        var plan = original with { PrepareRefusalPiles = true, StageRefusalPiles = true };
+        var facts = JsonNode.Parse(observed.GetRawText())!.AsObject();
+        facts["boarding"]!["stagingGuardCleanup"] = JsonSerializer.SerializeToNode(new { applied = 4, released = 4, gone = 0, remaining = 0 });
+        for (int i = 0; i < 2; i++)
+        {
+            bool tile = i == 1;
+            var choice = facts["boarding"]![tile ? "tileSource" : "binSource"]!.AsObject();
+            var target = facts["reloaded"]![tile ? "tile" : "bin"]!.AsObject();
+            int cell = target["cell"]!.GetValue<int>(), low = target["lowK"]!.GetValue<int>(), high = target["highK"]!.GetValue<int>();
+            int included = choice["source"]!.GetValue<int>(), excluded = choice["excluded"]!["source"]!.GetValue<int>();
+            string element = tile ? "Glass" : "Ceramic";
+            int includedK = low + (high - low) / 2, excludedK = high + 8;
+            choice["element"] = element; choice["lowK"] = low; choice["highK"] = high;
+            choice["pairKind"] = "staged"; choice["cell"] = cell + 1; choice["kelvin"] = includedK + 0.1; choice["availableKg"] = 5;
+            if (!tile) choice["sweepOnly"] = false;
+            choice["excluded"]!["cell"] = cell + 2; choice["excluded"]!["kelvin"] = excludedK - 0.1; choice["excluded"]!["element"] = element;
+            choice["preparation"] = JsonSerializer.SerializeToNode(new { status = "applied", source = 100 + i, cell = cell + 10, donorAfterCell = cell + 10,
+                donorElement = element, donorRegistered = true, donorLoose = true, donorUnreservedKg = 2149,
+                donorWorld = choice["world"]!.GetValue<int>(), donorAfterWorld = choice["world"]!.GetValue<int>(),
+                world = choice["world"]!.GetValue<int>(), gridWidth = 100, localWorker = 14,
+                competingEligibleKg = 10, time = 23.0, settledAt = 23.5, beforeKg = 2159, afterKg = 2149, reservedBefore = 0, reservedAfter = 0,
+                beforeK = 295, donorAfterSplitK = 295, afterK = 295.1, included, excluded, includedCell = cell + 1, excludedCell = cell + 2,
+                includedNativeCell = cell + 1, excludedNativeCell = cell + 2, includedBeforeK = 295, excludedBeforeK = 295,
+                includedAppliedK = includedK, excludedAppliedK = excludedK, includedAfterK = includedK + 0.1, excludedAfterK = excludedK - 0.1, includedKg = 5, excludedKg = 5,
+                includedReserved = 0, excludedReserved = 0, includedSupported = true, excludedSupported = true,
+                includedReachable = true, excludedReachable = true, includedMarked = false, excludedMarked = false });
+            var refusal = facts["supply"]!["filterDecisions"]![i]!.AsObject();
+            refusal["element"] = element; refusal["kelvin"] = excludedK - 0.1; refusal["eligibilityRoute"] = "fetch-manager"; refusal["filterEventSequence"] = i + 1;
+            var deposit = facts["supply"]!["transfers"]![i]!.AsObject();
+            deposit["element"] = element; deposit["kelvin"] = includedK; deposit["kg"] = 5; deposit["afterKg"] = 105; deposit["filterEventSequence"] = i + 3;
+        }
+        return (plan, JsonSerializer.SerializeToElement(facts), disk);
     }
 
     [Test]

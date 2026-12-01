@@ -120,7 +120,7 @@ internal sealed class RetailAcceptanceEvidence
                 return "side-screen";
             case SaveReloadEvidence.Scenario:
                 var plan = Plan<SaveReloadPlan>(record, "savePlan");
-                if (!plan.VerifyReloadedFilter || record.GetProperty("saveEvaluationVersion").GetInt32() != SaveReloadEvidence.FilterEvaluationVersion)
+                if (!plan.VerifyReloadedFilter || record.GetProperty("saveEvaluationVersion").GetInt32() != SaveReloadEvidence.EvaluationVersion(plan))
                     throw new InvalidDataException("Qualification needs post-reload in-range supply and product-attributed refusals at both targets.");
                 var facts = record.GetProperty("saveReload");
                 var persistence = SaveReloadEvidence.Evaluate(plan, facts, record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(),

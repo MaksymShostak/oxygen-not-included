@@ -111,6 +111,8 @@ public sealed class RetailAcceptanceEvidenceTests
     [Arguments("reused-process")]
     [Arguments("no-tile-refusal")]
     [Arguments("old-save-evaluation")]
+    [Arguments("staged-saves")]
+    [Arguments("staged-donor-before-refusal")]
     [Arguments("overlapping-ui")]
     [Arguments("changed-log")]
     [Arguments("bound-log-failure")]
@@ -122,7 +124,7 @@ public sealed class RetailAcceptanceEvidenceTests
         await using var release = await CandidateFixture.CreateMixedAsync();
         using var root = new TemporaryDirectory();
         var (candidate, output, outcome) = await InvokeSyntheticBuilderAsync(release, root.Path, trial);
-        if (trial is not ("complete" or "v2-direct-construction" or "v3-mixed-construction" or "v4-subset-construction"))
+        if (trial is not ("complete" or "v2-direct-construction" or "v3-mixed-construction" or "v4-subset-construction" or "staged-saves"))
         {
             await Assert.That(outcome.ExitCode).IsNotEqualTo(0);
             if (trial == "v3-subset-inconclusive") await Assert.That(outcome.StandardError).Contains("recorded a passing verdict");
@@ -245,8 +247,18 @@ public sealed class RetailAcceptanceEvidenceTests
             scenario = SaveReloadEvidence.Scenario; progress = "wrote native checkpoint "; completion = "observed save round trip ";
             string kind = role == "save-current" ? "current" : "legacy";
             fixtureSha = Hash(kind + " source");
-            var sample = SaveReloadEvidenceTests.CreatePersistenceCase("filter-controls-" + kind, fixtureSha, Hash("intervening source"));
+            var sample = trial is "staged-saves" or "staged-donor-before-refusal"
+                ? SaveReloadEvidenceTests.CreateStagedPersistenceCase(kind, fixtureSha, Hash("intervening source"))
+                : SaveReloadEvidenceTests.CreatePersistenceCase("filter-controls-" + kind, fixtureSha, Hash("intervening source"));
             var facts = sample.Facts;
+            if (trial == "staged-donor-before-refusal" && kind == "legacy")
+            {
+                var invalid = JsonNode.Parse(facts.GetRawText())!.AsObject();
+                var positive = invalid["supply"]!["transfers"]![1]!;
+                positive["source"] = invalid["boarding"]!["tileSource"]!["preparation"]!["source"]!.DeepClone();
+                positive["time"] = 27;
+                facts = JsonSerializer.SerializeToElement(invalid);
+            }
             if (trial == "no-tile-refusal" && kind == "legacy")
             {
                 var altered = JsonNode.Parse(facts.GetRawText())!.AsObject();

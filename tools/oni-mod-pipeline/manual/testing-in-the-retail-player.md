@@ -341,6 +341,10 @@ Add `--verify-reloaded-filter` to `save-reload --prepare-rocket-supply --tile-id
 The private colony must offer each restored target an ordinary eligible source and an out-of-range source of the same selected material.
 The host needs the actual native eligibility outcome before and after the product decision, and a real in-range deposit at each target.
 If explicitly authorized, `--prepare-refusal-piles` can prepare a small excluded split in the private working colony and records its starting, remaining and final mass and temperature.
+For the committed Proto saves, add `--stage-refusal-piles` to that command to place two 5 kg controls on different reachable floor cells near each restored target.
+The companion waits for ONI to register both locations before offering the material.
+This keeps a newly split pile from immediately merging back into its donor.
+Only the later native pickup refusal and physical in-range delivery earn credit.
 Use both `proto-current` and `proto-legacy` with `blueprints-intervening` as the different colony.
 Earlier positive-only save records remain readable under their original contract.
 

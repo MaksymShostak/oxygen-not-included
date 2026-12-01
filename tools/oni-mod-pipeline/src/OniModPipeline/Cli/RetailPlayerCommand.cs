@@ -347,7 +347,17 @@ internal static class RetailPlayerCommand
         var board = new Option<bool>("--prepare-rocket-supply") { Description = "Prepare the specified restored tile and bin in this private copy using existing materials and one ordinary Duplicant boarding order. Requires --tile-id." };
         var verifyFilter = new Option<bool>("--verify-reloaded-filter") { Description = "Require product-attributed out-of-range refusal and in-range Duplicant supply at both restored storage targets. Requires --prepare-rocket-supply and --tile-id." };
         var preparePiles = new Option<bool>("--prepare-refusal-piles") { Description = "Allow a small unreserved same-material split to be warmed in the private trial copy when a natural refusal control is missing. Enables --verify-reloaded-filter." };
-        if (save) foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board, verifyFilter, preparePiles }) smoke.Options.Add(option);
+        var stagePiles = new Option<bool>("--stage-refusal-piles") { Description = "Allow two separate 5 kg controls from one donor to be temperature-set and positioned for ordinary fetching within each private restored target's world." };
+        if (save)
+        {
+            foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board, verifyFilter, preparePiles, stagePiles })
+                smoke.Options.Add(option);
+            smoke.Validators.Add(result =>
+            {
+                if (result.GetValue(stagePiles) && (!result.GetValue(preparePiles) || !result.GetValue(board) || result.GetValue(tileId) == null))
+                    result.AddError("--stage-refusal-piles requires --prepare-refusal-piles, --prepare-rocket-supply and an explicit --tile-id.");
+            });
+        }
         smoke.SetAction(async (result, token) =>
         {
             if (!OperatingSystem.IsWindows())
@@ -366,7 +376,7 @@ internal static class RetailPlayerCommand
                     result.GetValue(basis)!, result.GetValue(cell), result.GetValue(seconds)) : null;
                 var persistence = save ? new SaveReloadSelection(result.GetValue(fixtureKind)!, result.GetValue(binId), result.GetValue(tileId),
                     result.GetValue(sentinel)!, result.GetValue(sentinelHash)!, result.GetValue(seconds), result.GetValue(savedNotice), result.GetValue(board),
-                    result.GetValue(verifyFilter) || result.GetValue(preparePiles), result.GetValue(preparePiles)) : null;
+                    result.GetValue(verifyFilter) || result.GetValue(preparePiles), result.GetValue(preparePiles), result.GetValue(stagePiles)) : null;
                 return await RetailSmokeRunner.RunAsync(verified, result.GetValue(game)!, result.GetValue(runtimeSha), result.GetValue(companion)!,
                     result.GetValue(companionSha)!, result.GetValue(results)!, result.GetValue(shared), result.GetValue(isolated),
                     result.GetValue(mode)!, result.GetValue(timeout), result.GetValue(recovery), result.InvocationConfiguration.Output,

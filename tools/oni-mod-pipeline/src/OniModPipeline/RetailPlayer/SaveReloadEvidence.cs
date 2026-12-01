@@ -11,7 +11,8 @@ internal sealed record SavedRole(int Id, float X, float Y, bool Stored, int? Low
 internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string SourceHash, string Colony, string SentinelColony, string SentinelHash,
     SavedRole Bin, SavedRole[] Tiles, SavedRole? DisabledBin, int ObservationSeconds, bool AllowSavedModNotice = false, int HistoryProtocol = 0, bool BoardForSupply = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool VerifyReloadedFilter = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PrepareRefusalPiles = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PrepareRefusalPiles = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StageRefusalPiles = false)
 {
     internal string? ProducerBuildMismatch(int gameBuild) => Kind == "current" && SourceBuild != gameBuild
         ? $"The current fixture was produced by ONI build {SourceBuild}, but the running player is build {gameBuild}."
@@ -20,7 +21,7 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
     internal void Validate()
     {
         bool Hash(string s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
-        if ((PrepareRefusalPiles && !VerifyReloadedFilter) || (VerifyReloadedFilter && !BoardForSupply) ||
+        if ((StageRefusalPiles && !PrepareRefusalPiles) || (PrepareRefusalPiles && !VerifyReloadedFilter) || (VerifyReloadedFilter && !BoardForSupply) ||
             (BoardForSupply && (HistoryProtocol != 2 || Tiles?.Length != 1)) || HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
             !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
             Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
@@ -34,11 +35,11 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
 }
 
 internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, string SentinelPath, string SentinelHash, int Seconds, bool AllowSavedModNotice = false, bool BoardForSupply = false,
-    bool VerifyReloadedFilter = false, bool PrepareRefusalPiles = false)
+    bool VerifyReloadedFilter = false, bool PrepareRefusalPiles = false, bool StageRefusalPiles = false)
 {
     internal SaveReloadPlan Read(RetailPlayerInputs inputs, CancellationToken token)
     {
-        if (VerifyReloadedFilter && !BoardForSupply || PrepareRefusalPiles && !VerifyReloadedFilter)
+        if (VerifyReloadedFilter && !BoardForSupply || PrepareRefusalPiles && !VerifyReloadedFilter || StageRefusalPiles && !PrepareRefusalPiles)
             throw new InvalidDataException("Reloaded filtering requires private boarding and explicit approval for any prepared refusal pile.");
         if (BoardForSupply && TileId == null) throw new InvalidDataException("A private boarding order requires an explicitly selected --tile-id.");
         SmokeWorkspace.CheckPath(SentinelPath);
@@ -52,7 +53,7 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
         var disabled = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != BinId && r.LowK != null && r.HighK == 0);
         var plan = new SaveReloadPlan(Kind, source.Build, source.Sha256, source.ColonyIdentitySha256, sentinel.ColonyIdentitySha256, sentinel.Sha256,
             SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2, BoardForSupply,
-            VerifyReloadedFilter, PrepareRefusalPiles);
+            VerifyReloadedFilter, PrepareRefusalPiles, StageRefusalPiles);
         plan.Validate();
         return plan;
     }
@@ -61,6 +62,7 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
 internal sealed record PersistenceResults(SmokeVerdict FirstLoad, SmokeVerdict RoundTrip, SmokeVerdict Deliveries,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SmokeVerdict? ReloadedFilter = null)
 {
+    internal int[]? StagedTileWorkers { get; init; }
     internal SmokeVerdict Combined => new[] { FirstLoad, RoundTrip, Deliveries }.FirstOrDefault(v => v.Status == "failed") ??
         (ReloadedFilter is { Status: "failed" } ? ReloadedFilter : null) ??
         new[] { FirstLoad, RoundTrip, Deliveries }.FirstOrDefault(v => v.Status != "passed") ??
@@ -73,7 +75,9 @@ internal static class SaveReloadEvidence
     internal const string Scenario = "save-load-temperature-limits";
     internal const int CurrentEvaluationVersion = 3;
     internal const int FilterEvaluationVersion = 4;
-    internal static int EvaluationVersion(SaveReloadPlan plan) => plan.VerifyReloadedFilter ? FilterEvaluationVersion : CurrentEvaluationVersion;
+    internal const int StagedFilterEvaluationVersion = 5;
+    internal static int EvaluationVersion(SaveReloadPlan plan) => plan.StageRefusalPiles ? StagedFilterEvaluationVersion :
+        plan.VerifyReloadedFilter ? FilterEvaluationVersion : CurrentEvaluationVersion;
 
     internal static JsonElement Checkpoint(SaveReloadPlan p, string file, JsonElement facts, CancellationToken token)
     {
@@ -93,8 +97,8 @@ internal static class SaveReloadEvidence
 
     internal static PersistenceResults Evaluate(SaveReloadPlan p, JsonElement f, JsonElement? checkpoint, int gameBuild, int version = 1)
     {
-        if (version is not (1 or 2 or CurrentEvaluationVersion or FilterEvaluationVersion) ||
-            p.VerifyReloadedFilter != (version == FilterEvaluationVersion))
+        if (version is < 1 or > StagedFilterEvaluationVersion || p.VerifyReloadedFilter != (version >= FilterEvaluationVersion) ||
+            p.StageRefusalPiles != (version == StagedFilterEvaluationVersion))
             throw new InvalidDataException("The save qualification evidence version differs from the requested controls.");
         p.Validate();
         SmokeVerdict Missing(string step) => new("inconclusive", "Missing " + step + ". " + SmokeEvidence.Text(f, "issue"));
@@ -153,12 +157,13 @@ internal static class SaveReloadEvidence
                 delivery = CheckBoarding(boarding, reload, f, delivery, version);
         }
         SmokeVerdict? filtering = null;
+        var stagedWorkers = p.StageRefusalPiles ? new HashSet<int>() : null;
         if (p.VerifyReloadedFilter)
             filtering = f.TryGetProperty("boarding", out var filterBoarding) && filterBoarding.ValueKind == JsonValueKind.Object &&
                 filterBoarding.TryGetProperty("enteredAt", out _) &&
                 f.TryGetProperty("supply", out var filterSupply)
-                ? CheckRestoredFilter(p, filterBoarding, reload, filterSupply) : Missing("restored filter controls");
-        return new(first, trip, delivery, filtering);
+                ? CheckRestoredFilter(p, filterBoarding, reload, filterSupply, stagedWorkers) : Missing("restored filter controls");
+        return new(first, trip, delivery, filtering) { StagedTileWorkers = stagedWorkers?.Order().ToArray() };
 
         static long Generation(JsonElement s) => s.GetProperty("generation").GetInt64();
         bool DiskRole(SavedRole r, string type, int minimum, int maximum) => checkpoint.Value.GetProperty("targets").EnumerateArray().Any(x =>
@@ -188,7 +193,7 @@ internal static class SaveReloadEvidence
         int selected = board.GetProperty("worker").GetInt32();
         if (gameplay.Deliveries.Status != "passed") return new(gameplay, selected, null, null);
         var chosenTile = board.GetProperty("tileSource");
-        int[] workers = facts.GetProperty("supply").GetProperty("transfers").EnumerateArray()
+        int[] workers = gameplay.StagedTileWorkers ?? facts.GetProperty("supply").GetProperty("transfers").EnumerateArray()
             .Where(t => SelectedTileDelivery(t, chosenTile, selected, entered.GetDouble(), EvaluationVersion(plan)) &&
                 (!plan.VerifyReloadedFilter || t.GetProperty("source").GetInt32() == chosenTile.GetProperty("source").GetInt32()))
             .Select(t => t.GetProperty("worker").GetInt32()).Distinct().Order().ToArray();
@@ -247,16 +252,34 @@ internal static class SaveReloadEvidence
             hasEnd && at.ValueKind == JsonValueKind.Number && at.TryGetInt32(out int atWorld) && atWorld == targetWorld;
     }
 
-    internal static SmokeVerdict CheckRestoredFilter(SaveReloadPlan plan, JsonElement boarding, JsonElement reloaded, JsonElement supply)
+    internal static SmokeVerdict CheckRestoredFilter(SaveReloadPlan plan, JsonElement boarding, JsonElement reloaded, JsonElement supply,
+        HashSet<int>? stagedTileWorkers = null)
     {
         if (!supply.TryGetProperty("filterDecisions", out var decisions) || decisions.ValueKind != JsonValueKind.Array)
             return new("inconclusive", "The observer did not report native restored-filter decisions.");
+        if (plan.StageRefusalPiles && decisions.EnumerateArray().Any(d => !d.TryGetProperty("eligibilityRoute", out _)))
+            throw new InvalidDataException("Staged post-reload refusals require their recorded native eligibility route.");
         var nativeDecisions = decisions.EnumerateArray().Where(HasNativeEligibility).ToArray();
+        var transfers = supply.GetProperty("transfers");
+        var sequences = plan.StageRefusalPiles ? StagedRefusalEvidence.UniqueEventSequences(decisions, transfers) : null;
+        var claimedStagedSources = new HashSet<int>();
+        var positiveControls = new List<string>();
         double start = supply.GetProperty("startTime").GetDouble(), end = supply.GetProperty("endTime").GetDouble();
         double entered = boarding.GetProperty("enteredAt").GetDouble();
         var tile = reloaded.GetProperty("tile");
         int craft = tile.GetProperty("craftId").GetInt32();
         SmokeVerdict? incomplete = null;
+        int guardedParcels = 0;
+        if (plan.StageRefusalPiles)
+        {
+            if (!boarding.TryGetProperty("stagingGuardCleanup", out var cleanup) || cleanup.ValueKind != JsonValueKind.Object)
+                return new("inconclusive", "The private parcel cleanup was not recorded.");
+            guardedParcels = StagedRefusalEvidence.Integer(cleanup, "applied");
+            int released = StagedRefusalEvidence.Integer(cleanup, "released"), gone = StagedRefusalEvidence.Integer(cleanup, "gone");
+            if (guardedParcels is < 0 or > 4 || released is < 0 or > 4 || gone is < 0 or > 4 ||
+                guardedParcels != released + gone || StagedRefusalEvidence.Integer(cleanup, "remaining") != 0)
+                return new("failed", "The temporary absorb guards for the private parcels did not reconcile at cleanup.");
+        }
         foreach (var (name, target, earliest) in new[] { ("bin", reloaded.GetProperty("bin"), start), ("tile", tile, entered) })
         {
             if (!boarding.TryGetProperty(name + "Source", out var chosen) || !chosen.TryGetProperty("excluded", out var excluded) ||
@@ -282,9 +305,11 @@ internal static class SaveReloadEvidence
             bool hasPreparation = chosen.TryGetProperty("preparation", out var prepared);
             bool preparationMatches = SmokeEvidence.Text(chosen, "pairKind") switch
             {
-                "natural" => !hasPreparation,
-                "prepared" => hasPreparation && prepared.ValueKind == JsonValueKind.Object &&
+                "natural" => !plan.StageRefusalPiles && !hasPreparation,
+                "prepared" => !plan.StageRefusalPiles && hasPreparation && prepared.ValueKind == JsonValueKind.Object &&
                     ValidRefusalPreparation(plan, role, chosen, excluded, prepared, earliest, offeredAt),
+                "staged" => plan.StageRefusalPiles && plan.PrepareRefusalPiles && hasPreparation && prepared.ValueKind == JsonValueKind.Object &&
+                    StagedRefusalEvidence.ValidPreparation(role, name == "tile", chosen, excluded, prepared, earliest, offeredAt, claimedStagedSources),
                 _ => false
             };
             if (!preparationMatches)
@@ -308,16 +333,62 @@ internal static class SaveReloadEvidence
                 !StorageBinDelivery.Allows(role, kelvin) && True(d, "originalRan") && True(d, "beforeProduct")).ToArray();
             if (qualified.Any(d => True(d, "afterProduct") || True(d, "allowed")))
                 return new("failed", $"An out-of-range eligible pickup was allowed for the restored {name}.");
-            bool refused = qualified.Any(d => d.GetProperty("afterProduct").ValueKind == JsonValueKind.False &&
-                d.GetProperty("allowed").ValueKind == JsonValueKind.False);
-            bool supplied = supply.GetProperty("transfers").EnumerateArray().Any(d =>
-                Matches(d, source) && StorageBinDelivery.IsPhysicalDeposit(role, d, "bounded", offeredAt, end, offeredAt) &&
+            var refusals = qualified.Where(d => d.GetProperty("afterProduct").ValueKind == JsonValueKind.False &&
+                d.GetProperty("allowed").ValueKind == JsonValueKind.False &&
+                (sequences == null || sequences.Contains(StagedRefusalEvidence.Integer(d, "filterEventSequence")))).ToArray();
+            bool refused = refusals.Length != 0;
+            bool PhysicalPositive(JsonElement d) => StorageBinDelivery.IsPhysicalDeposit(role, d, "bounded", offeredAt, end, offeredAt) &&
                 SmokeEvidence.Text(d, "assignmentPhase") == "bounded" && WorkerReachedTarget(d, world, 1) &&
-                StorageBinDelivery.Allows(role, d.GetProperty("kelvin").GetDouble()));
+                StorageBinDelivery.Allows(role, d.GetProperty("kelvin").GetDouble());
+            bool supplied;
+            if (sequences == null)
+                supplied = transfers.EnumerateArray().Any(d => Matches(d, source) && PhysicalPositive(d));
+            else
+            {
+                int donor = StagedRefusalEvidence.Integer(prepared, "source");
+                double consumedParcelKg = 0, consumedDonorKg = 0;
+                bool parcelSupplied = false, donorSupplied = false;
+                var deliveredItems = new HashSet<int>();
+                foreach (var deposit in transfers.EnumerateArray())
+                {
+                    bool parcel = Matches(deposit, source);
+                    if (!parcel && !(True(prepared, "donorRegistered") && Matches(deposit, donor))) continue;
+                    if (!PhysicalPositive(deposit)) continue;
+                    double time = deposit.GetProperty("time").GetDouble(), kg = deposit.GetProperty("kg").GetDouble();
+                    if (kg > StagedRefusalEvidence.Number(deposit.GetProperty("filterState"), "freeKg") + 0.01 ||
+                        !deliveredItems.Add(deposit.GetProperty("item").GetInt32()))
+                        return new("failed", $"The staged {name} transfer exceeds measured headroom or repeats a deposited item.");
+                    if (parcel) consumedParcelKg += kg; else consumedDonorKg += kg;
+                    int sequence = StagedRefusalEvidence.Integer(deposit, "filterEventSequence");
+                    if (!sequences.Contains(sequence)) continue;
+                    if (parcel) parcelSupplied = true;
+                    else
+                    {
+                        if (!refusals.Any(r => r.GetProperty("time").GetDouble() <= time &&
+                                StagedRefusalEvidence.Integer(r, "filterEventSequence") < sequence)) continue;
+                        donorSupplied = true;
+                    }
+                    if (name == "tile") stagedTileWorkers?.Add(deposit.GetProperty("worker").GetInt32());
+                }
+                if (consumedParcelKg > 5.01 || consumedDonorKg > StagedRefusalEvidence.Number(prepared, "afterKg") + 0.01)
+                    return new("failed", $"The staged {name} transfers exceed their measured source mass.");
+                supplied = parcelSupplied || donorSupplied;
+                positiveControls.Add(name + " from " + (parcelSupplied && donorSupplied ? "the included parcel and the donor" :
+                    parcelSupplied ? "the included parcel" : donorSupplied ? "the donor after native refusal" : "no verified positive source"));
+            }
             if (!refused || !supplied)
                 incomplete ??= new("inconclusive", $"Restored {name} controls observed: attributed refusal={refused}, traced in-range delivery={supplied}.");
         }
-        return incomplete ?? new("passed", "Both restored destinations rejected otherwise eligible out-of-range material and received a traced in-range Duplicant delivery.");
+        if (incomplete != null)
+            return plan.StageRefusalPiles && positiveControls.Count != 0
+                ? new(incomplete.Status, incomplete.Reason + " In-range supplies observed for the " + string.Join(" and the ", positiveControls) + ".") : incomplete;
+        if (plan.StageRefusalPiles)
+        {
+            if (guardedParcels != 4) return new("inconclusive", "The guard receipt did not cover all four staged private parcels.");
+            return new("passed", "Both restored destinations rejected the staged out-of-range parcel. In-range Duplicant supplies reached the " +
+                string.Join(" and the ", positiveControls) + ".");
+        }
+        return new("passed", "Both restored destinations rejected otherwise eligible out-of-range material and received a traced in-range Duplicant delivery.");
     }
 
     private static bool HasNativeEligibility(JsonElement decision)
