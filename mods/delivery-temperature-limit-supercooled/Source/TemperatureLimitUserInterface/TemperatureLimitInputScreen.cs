@@ -36,7 +36,7 @@ namespace DeliveryTemperatureLimit
             }
             catch (Exception exception)
             {
-                isEditing = false;
+                SetEditing(false);
                 RuntimeFailureReporting.DisableUserInterface(nameof(OnSpawn), exception);
             }
         }
@@ -49,7 +49,7 @@ namespace DeliveryTemperatureLimit
                 CancelPendingRelease();
                 // TMP invokes onFocus before isFocused becomes true. Use the focus
                 // notification so the screen stack is ordered before key dispatch.
-                isEditing = true;
+                SetEditing(true);
             }
             catch (Exception exception)
             {
@@ -63,13 +63,14 @@ namespace DeliveryTemperatureLimit
             try
             {
                 CancelPendingRelease();
+                if (!CanChangeEditing(false)) return;
                 if (isActiveAndEnabled && gameObject.activeInHierarchy)
                 {
                     pendingRelease = StartCoroutine(ReleaseAfterEditFrame());
                 }
                 else
                 {
-                    ReleaseInputCapture();
+                    SetEditing(false);
                 }
             }
             catch (Exception exception)
@@ -85,7 +86,7 @@ namespace DeliveryTemperatureLimit
             try
             {
                 pendingRelease = null;
-                isEditing = false;
+                SetEditing(false);
             }
             catch (Exception exception)
             {
@@ -105,8 +106,17 @@ namespace DeliveryTemperatureLimit
 
         private void ReleaseInputCapture()
         {
-            isEditing = false;
             CancelPendingRelease();
+            SetEditing(false);
+        }
+
+        // KScreen's setter always refreshes the singleton's stack, even for an unchanged value.
+        private bool CanChangeEditing(bool editing) =>
+            isEditing != editing && !App.IsExiting && !Game.IsQuitting() && KScreenManager.Instance != null;
+
+        private void SetEditing(bool editing)
+        {
+            if (CanChangeEditing(editing)) isEditing = editing;
         }
 
         public override void OnKeyDown(KButtonEvent e)

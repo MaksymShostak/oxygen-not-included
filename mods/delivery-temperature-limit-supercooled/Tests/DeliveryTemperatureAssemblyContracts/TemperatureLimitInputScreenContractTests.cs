@@ -67,18 +67,78 @@ public sealed class TemperatureLimitInputScreenContractTests
         await Assert.That(cleanup).Contains("System.Delegate.Remove");
         await Assert.That(cleanup).Contains("RemoveListener");
         await Assert.That(cleanup).Contains("TemperatureLimitInputScreen.ReleaseInputCapture");
+        await Assert.That(cleanup).Contains("KScreen.OnCleanUp");
     }
 
     [Test]
     public async Task InputOwner_DisablingOrRefocusingCancelsPendingRelease()
     {
         string path = BuildPath();
-        await Assert.That(Body(path, "OnDisable").FormatInstructions()).Contains("TemperatureLimitInputScreen.ReleaseInputCapture");
+        string disable = Body(path, "OnDisable").FormatInstructions();
+        await Assert.That(disable).Contains("TemperatureLimitInputScreen.ReleaseInputCapture");
+        await Assert.That(disable).Contains("KMonoBehaviour.OnDisable");
         await Assert.That(Body(path, "OnInputFocus").FormatInstructions()).Contains("TemperatureLimitInputScreen.CancelPendingRelease");
         await Assert.That(Body(path, "ReleaseInputCapture").FormatInstructions()).Contains("TemperatureLimitInputScreen.CancelPendingRelease");
         await Assert.That(Body(path, "CancelPendingRelease").FormatInstructions()).Contains("UnityEngine.MonoBehaviour.StopCoroutine");
         await AssertEditingAssignment(Body(path, "OnInputFocus"), "ldc.i4.1");
         await AssertEditingAssignment(Body(path, "ReleaseInputCapture"), "ldc.i4.0");
+        await AssertEditingAssignment(Body(path, "OnSpawn"), "ldc.i4.0");
+    }
+
+    [Test]
+    public async Task FocusTransition_RefreshesTheLiveStackOnlyForAnActualChange()
+    {
+        string path = BuildPath();
+        var transition = Body(path, "SetEditing").Instructions.ToList();
+        int guard = transition.FindIndex(i => i.ResolvedOperand == ScreenType + ".CanChangeEditing");
+        int write = transition.FindIndex(i => i.ResolvedOperand == "KScreen.set_isEditing");
+        await Assert.That(guard >= 0 && write > guard).IsTrue();
+        var branch = transition[guard + 1];
+        await Assert.That(branch.Operation.StartsWith("brfalse", StringComparison.Ordinal)).IsTrue();
+        await Assert.That(transition[guard + 2].Offset + Convert.ToInt32(branch.Operand) > transition[write].Offset).IsTrue();
+
+        var code = Body(path, "CanChangeEditing").Instructions;
+        foreach (bool editing in new[] { false, true })
+        foreach (bool desired in new[] { false, true })
+        foreach (bool appExiting in new[] { false, true })
+        foreach (bool gameQuitting in new[] { false, true })
+        foreach (bool liveManager in new[] { false, true })
+            await Assert.That(EvaluateTransitionGuard(code, editing, desired, appExiting, gameQuitting, liveManager))
+                .IsEqualTo(editing != desired && !appExiting && !gameQuitting && liveManager)
+                .Because($"editing={editing}, requested={desired}, app exiting={appExiting}, game quitting={gameQuitting}, live manager={liveManager}");
+    }
+
+    private static bool EvaluateTransitionGuard(IReadOnlyList<AssemblyInstructionContract> code, bool editing, bool desired,
+        bool appExiting, bool gameQuitting, bool liveManager)
+    {
+        var stack = new Stack<bool>();
+        for (int i = 0; i < code.Count; i++)
+        {
+            var op = code[i];
+            bool jump;
+            switch (op.Operation)
+            {
+                case "ldarg.0": case "ldnull": case "ldc.i4.0": stack.Push(false); continue;
+                case "ldarg.1": stack.Push(desired); continue;
+                case "ldsfld" when op.ResolvedOperand == "App.IsExiting": stack.Push(appExiting); continue;
+                case "call" when op.ResolvedOperand == "KScreen.get_isEditing": stack.Pop(); stack.Push(editing); continue;
+                case "call" when op.ResolvedOperand == "Game.IsQuitting": stack.Push(gameQuitting); continue;
+                case "call" when op.ResolvedOperand == "KScreenManager.get_Instance": stack.Push(liveManager); continue;
+                case "call" when op.ResolvedOperand == "UnityEngine.Object.op_Inequality": stack.Push(stack.Pop() != stack.Pop()); continue;
+                case "beq": case "beq.s": jump = stack.Pop() == stack.Pop(); break;
+                case "brtrue": case "brtrue.s": jump = stack.Pop(); break;
+                case "brfalse": case "brfalse.s": jump = !stack.Pop(); break;
+                case "ret": return stack.Pop();
+                default: throw new InvalidDataException("Unexpected instruction in the focus lifetime guard: " + op);
+            }
+            if (jump)
+            {
+                int target = code[i + 1].Offset + Convert.ToInt32(op.Operand);
+                i = code.ToList().FindIndex(ins => ins.Offset == target) - 1;
+                if (i < 0) throw new InvalidDataException("Invalid branch in the focus lifetime guard.");
+            }
+        }
+        throw new InvalidDataException("Focus lifetime guard did not return.");
     }
 
     [Test]
@@ -88,6 +148,7 @@ public sealed class TemperatureLimitInputScreenContractTests
         string endEdit = Body(path, "OnInputEndEdit").FormatInstructions();
         await Assert.That(endEdit).Contains("UnityEngine.MonoBehaviour.StartCoroutine");
         await Assert.That(endEdit).Contains("TemperatureLimitInputScreen.ReleaseAfterEditFrame");
+        await Assert.That(endEdit).Contains("TemperatureLimitInputScreen.CanChangeEditing");
         using var stream = File.OpenRead(path);
         using var pe = new PEReader(stream);
         MetadataReader metadata = pe.GetMetadataReader();
@@ -170,7 +231,7 @@ public sealed class TemperatureLimitInputScreenContractTests
     private static async Task AssertEditingAssignment(AssemblyMethodBodyContract body, string expectedValue)
     {
         int setter = body.Instructions.ToList().FindIndex(instruction =>
-            instruction.ResolvedOperand == "KScreen.set_isEditing");
+            instruction.ResolvedOperand == ScreenType + ".SetEditing");
         await Assert.That(setter > 0).IsTrue().Because(body.FormatInstructions());
         await Assert.That(body.Instructions[setter - 1].Operation).IsEqualTo(expectedValue).Because(body.MethodName);
     }
