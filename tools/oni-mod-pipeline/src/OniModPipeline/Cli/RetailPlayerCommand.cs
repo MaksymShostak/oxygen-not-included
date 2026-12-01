@@ -347,7 +347,7 @@ internal static class RetailPlayerCommand
         var board = new Option<bool>("--prepare-rocket-supply") { Description = "Prepare the specified restored tile and bin in this private copy using existing materials and one ordinary Duplicant boarding order. Requires --tile-id." };
         var verifyFilter = new Option<bool>("--verify-reloaded-filter") { Description = "Require product-attributed out-of-range refusal and in-range Duplicant supply at both restored storage targets. Requires --prepare-rocket-supply and --tile-id." };
         var preparePiles = new Option<bool>("--prepare-refusal-piles") { Description = "Allow a small unreserved same-material split to be warmed in the private trial copy when a natural refusal control is missing. Enables --verify-reloaded-filter." };
-        var stagePiles = new Option<bool>("--stage-refusal-piles") { Description = "Allow two separate 5 kg controls from one donor to be temperature-set and positioned for ordinary fetching within each private restored target's world." };
+        var stagePiles = new Option<bool>("--stage-refusal-piles") { Description = "Allow two new 5 kg controls per restored target to be temperature-set, positioned for ordinary fetching, and guarded against merging until native pickup, storage or cleanup in the private trial." };
         if (save)
         {
             foreach (Option option in new Option[] { fixtureKind, binId, tileId, sentinel, sentinelHash, seconds, savedNotice, board, verifyFilter, preparePiles, stagePiles })
