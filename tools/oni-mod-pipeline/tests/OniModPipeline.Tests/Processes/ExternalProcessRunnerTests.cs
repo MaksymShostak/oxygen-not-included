@@ -13,6 +13,7 @@ public sealed class ExternalProcessRunnerTests
     [Before(HookType.Class)]
     public static async Task Initialize()    {
         fixtureDirectory = new TemporaryDirectory();
+        PipelineTestSdk.CopyConfigurationTo(fixtureDirectory.Path);
         var projectPath = fixtureDirectory.GetPath("ProcessFixture.csproj");
         File.WriteAllText(projectPath, FixtureProject);
         File.WriteAllText(fixtureDirectory.GetPath("Program.cs"), FixtureProgram);
@@ -55,7 +56,7 @@ public sealed class ExternalProcessRunnerTests
         fixtureAssemblyPath = fixtureDirectory.GetPath(
             "bin",
             "Release",
-            "net10.0",
+            PipelineTestSdk.TargetFramework,
             "ProcessFixture.dll");
         await Assert.That(File.Exists(fixtureAssemblyPath)).IsTrue();
     }
@@ -292,7 +293,7 @@ public sealed class ExternalProcessRunnerTests
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
             <OutputType>Exe</OutputType>
-            <TargetFramework>net10.0</TargetFramework>
+            <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
             <ImplicitUsings>enable</ImplicitUsings>
             <Nullable>enable</Nullable>
             <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

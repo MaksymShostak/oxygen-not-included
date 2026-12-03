@@ -448,7 +448,7 @@ internal sealed class PreparationFixture : IDisposable
             Path.Combine(userDataDirectory, "mods", "Dev"),
             Path.Combine(userDataDirectory, "mods", "Local"),
             ArtifactsDirectory,
-            "10.0.400",
+            DotnetSdkPolicy.MinimumVersion.ToString(),
             "Windows 11",
             "X64");
         PipelineExecutablePath = Path.Combine(WorktreeRoot, "pipeline", "oni-mod-pipeline.dll");

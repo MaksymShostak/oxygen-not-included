@@ -167,6 +167,8 @@ class GameReferenceIntegrityTests(unittest.TestCase):
         self.assertNotIn("fixture-secret", " ".join(arguments))
         self.assertIn("Password=fixture-secret", run.call_args.kwargs["env"]["NuGetPackageSourceCredentials_OniReferences"])
         project = ET.parse(work / "References.csproj")
+        self.assertEqual(project.findtext(".//TargetFramework"),
+                         "net$(BundledNETCoreAppTargetFrameworkVersion)")
         self.assertEqual(project.find(".//PackageDownload").attrib,
                          {"Include": references.PACKAGE_ID, "Version": "[1.2.3]"})
         self.assertIsNone(project.find(".//PackageReference"))

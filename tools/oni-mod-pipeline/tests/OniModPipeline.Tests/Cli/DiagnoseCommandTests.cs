@@ -34,7 +34,7 @@ public sealed class DiagnoseCommandTests
         await Assert.That(invocation.StandardOutput).Contains(fixture.ManagedDirectory);
         await Assert.That(invocation.StandardOutput).Contains(fixture.UserDataDirectory);
         await Assert.That(invocation.StandardOutput).Contains(fixture.ArtifactsDirectory);
-        await Assert.That(invocation.StandardOutput).Contains("10.0.400");
+        await Assert.That(invocation.StandardOutput).Contains(DotnetSdkPolicy.MinimumVersion.ToString());
         await Assert.That(invocation.StandardOutput).Contains("123456");
         await Assert.That(invocation.StandardOutput).Contains("Uploader present: true");
         await Assert.That(Directory.Exists(fixture.ArtifactsDirectory)).IsFalse();
@@ -277,6 +277,6 @@ internal sealed class CliProcessRunner : IExternalProcessRunner
         Requests.Add(request);
         await Assert.That(request.FileName).IsEqualTo("dotnet");
         await Assert.That(request.Arguments.ToArray()).IsEquivalentTo(new[] { "--version" }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        return new ProcessResult(0, $"10.0.400{Environment.NewLine}", string.Empty);
+        return new ProcessResult(0, $"{DotnetSdkPolicy.MinimumVersion}{Environment.NewLine}", string.Empty);
     }
 }

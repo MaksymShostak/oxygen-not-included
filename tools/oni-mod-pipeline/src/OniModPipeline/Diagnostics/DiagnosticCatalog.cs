@@ -400,7 +400,7 @@ internal static class DiagnosticCatalog
             DiagnosticSeverity.Error,
             "The required .NET SDK is unavailable.",
             reason,
-            "Install the pinned stable .NET 10.0.4xx SDK; oni-mod-pipeline never installs SDKs automatically.");
+            "Install a stable SDK that satisfies the feature band and minimum version in global.json.");
     }
 
     internal static Diagnostic AmbiguousGameInstallation(

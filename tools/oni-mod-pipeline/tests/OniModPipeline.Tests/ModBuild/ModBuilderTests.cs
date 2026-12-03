@@ -6,6 +6,7 @@ using MaksymShostak.OniModPipeline.Processes;
 using MaksymShostak.OniModPipeline.Serialization;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
 using System.Reflection;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -285,7 +286,7 @@ public sealed class ModBuilderTests
         await Assert.That(buildResultJson.RootElement.TryGetProperty(
                 "primaryAssemblyTargetFrameworkMoniker",
                 out var targetFrameworkMoniker)).IsTrue().Because("The build result must carry target-framework evidence read from the exact primary assembly.");
-        await Assert.That(targetFrameworkMoniker.GetString()).IsEqualTo("net10.0");
+        await Assert.That(targetFrameworkMoniker.GetString()).IsEqualTo(PipelineTestSdk.TargetFramework);
     }
 
     [Test]
@@ -304,7 +305,7 @@ public sealed class ModBuilderTests
             File.Copy(assembly.Location, destination);
             ReplaceUniqueEqualLengthUtf8Sequence(
                 destination,
-                ".NETCoreApp,Version=v10.0",
+                assembly.GetCustomAttribute<TargetFrameworkAttribute>()!.FrameworkName,
                 ".NETStandard,Version=v2.1");
         };
         var builder = new ModBuilder(fixture.ProcessRunner, new Utf8ArtifactWriter());
@@ -359,6 +360,7 @@ public sealed class ModBuilderTests
         Directory.CreateDirectory(Path.Combine(worktreeRoot, ".git"));
         Directory.CreateDirectory(sourceDirectory);
         Directory.CreateDirectory(managedDirectory);
+        PipelineTestSdk.CopyConfigurationTo(worktreeRoot);
         WriteCommonProfileInputs(modRoot);
         var projectPath = Path.Combine(sourceDirectory, "Fixture.csproj");
         var sourcePath = Path.Combine(sourceDirectory, "Program.cs");
@@ -368,7 +370,7 @@ public sealed class ModBuilderTests
             """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
                 <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
               </PropertyGroup>
               <Target Name="WritePipelineOutput" AfterTargets="Build">
@@ -379,11 +381,11 @@ public sealed class ModBuilderTests
         File.WriteAllText(sourcePath, "public static class FixtureType { }\n");
         File.WriteAllText(
             lockPath,
-            """
+            $$"""
             {
               "version": 1,
               "dependencies": {
-                "net10.0": {}
+                "{{PipelineTestSdk.TargetFramework}}": {}
               }
             }
             """);
@@ -476,7 +478,7 @@ public sealed class ModBuilderTests
             temporaryDirectory.GetPath("user-data", "mods", "Dev"),
             temporaryDirectory.GetPath("user-data", "mods", "Local"),
             temporaryDirectory.GetPath("artifacts"),
-            "10.0.400",
+            DotnetSdkPolicy.MinimumVersion.ToString(),
             "Windows",
             "X64");
 

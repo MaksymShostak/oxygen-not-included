@@ -8,7 +8,7 @@ Set up a repository checkout so ONI Mod Pipeline can discover one mod profile, r
 
 For a local gameplay build, prepare:
 
-- the stable `.NET 10 SDK` selected by `global.json`;
+- the stable `.NET` SDK selected by `global.json`;
 - `oni-mod-pipeline` built from the mod's repository revision, or the [repository-local invocation](#choose-an-invocation-form);
 - a local ONI installation with `Assembly-CSharp.dll` and `0Harmony.dll` in its managed-assembly directory;
 - an existing ONI per-user data directory with a `mods` directory.
@@ -24,6 +24,8 @@ The account holder uses Windows Notepad and the authenticated ONI Uploader for t
 An earlier candidate that declares a human paste-and-cancel check also requires those tools during acceptance.
 
 ONI Mod Pipeline does not download the SDK, install or update ONI, create the ONI user-data hierarchy, install the Uploader, or authenticate a Steam account.
+
+The SDK includes the runtime required by the installed `oni-mod-pipeline` tool.
 
 ### If the mod declares translation catalogs
 

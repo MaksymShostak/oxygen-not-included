@@ -77,7 +77,7 @@ Pass the profile path explicitly when location, rather than content, is ambiguou
 ### The .NET SDK is unavailable or unsupported
 
 Run `dotnet --version` and compare it with the repository's `global.json`.
-The supported toolchain is a stable `10.0.4xx` SDK.
+The checkout allows stable SDK patches in the feature band selected by `global.json`.
 ONI Mod Pipeline does not download or select an SDK automatically.
 
 Install or select the intended SDK outside the pipeline, then rerun `diagnose`.

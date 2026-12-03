@@ -9,7 +9,7 @@ Each dependency has one authored version authority:
 | npm toolchain            | `package.json` → `packageManager` | Both Node CI jobs install this selection before `npm ci`                                   |
 | Node CI runtime          | `.node-version`                   | CI uses the exact reference.                                                               |
 | Python runtime           | `.python-version`                 | The shared Python setup action                                                             |
-| .NET SDK                 | `global.json`                     | All four .NET projects                                                                     |
+| .NET SDK                 | `global.json`                     | All five .NET projects and the CI reference downloader                                     |
 | NuGet packages           | `Directory.Packages.props`        | Versionless project package references and NuGet-generated locks                           |
 | ONI analysis references  | `tools/ci/oni-references.json`    | Private, hash-pinned copies of the actual supported game DLLs                              |
 | GitHub Actions           | `tools/ci/action-versions.json`   | Literal workflow and composite-action references                                           |
@@ -79,9 +79,18 @@ The ONI selection job checks the projection before it selects dependent jobs.
 C# CodeQL analysis builds all authored projects with the actual ONI/Unity reference assemblies.
 See [CodeQL reference preparation and private CI access](codeql-analysis.md) for package ownership, acquisition, and local verification.
 
+## Restore .NET dependencies
+
+Edit [`global.json`](../global.json) to change the SDK version.
+The SDK resolver and GitHub Actions use this file to select a stable SDK with patch roll-forward within the pinned feature band.
+The pipeline CLI, both test projects, and the temporary CI reference downloader take their target framework from the selected SDK's `BundledNETCoreAppTargetFrameworkVersion` property.
+The SDK supplies the default C# language version, and the installed CLI reads the embedded copy of `global.json` for its SDK check.
+The Delivery Temperature Limit mod and retail-player companion target `netstandard2.1` with C# 8 for Unity's Mono runtime.
+When an SDK upgrade changes the tooling target framework, regenerate the affected NuGet lockfiles with `dotnet restore --force-evaluate`, then verify locked restore.
+
 NuGet uses native central version resolution.
 Dependabot includes the repository root to discover these declarations.
-Both test projects use `Microsoft.NET.Sdk` on `net10.0`, with explicit references to `TUnit.Engine`, `TUnit.Assertions`, `Microsoft.Testing.Extensions.TrxReport`, and `Microsoft.Testing.Extensions.CodeCoverage`.
+Both test projects use `Microsoft.NET.Sdk` with explicit references to `TUnit.Engine`, `TUnit.Assertions`, `Microsoft.Testing.Extensions.TrxReport`, and `Microsoft.Testing.Extensions.CodeCoverage`.
 `tests/TUnitProject.props` owns those shared references and retains the SDK's target-framework-derived C# language version.
 `Directory.Packages.props` owns these versions; its `TUnitVersion` property keeps the engine and assertions on the same release.
 Central transitive pins keep coverage's DiaSymReader and DependencyModel dependencies current; the former MSTest-only TestPlatform ObjectModel pin is removed.

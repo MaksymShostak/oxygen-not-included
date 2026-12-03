@@ -8,8 +8,13 @@ namespace MaksymShostak.OniModPipeline.Tests.EnvironmentDiscovery;
 public sealed class EnvironmentDiscoveryServiceTests
 {
     [Test]
-    public async Task DiscoverAsync_WhenCliGameDirectoryIsValid_UsesItBeforeEnvironmentAndDiscovery()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DiscoverAsync_WhenCliGameDirectoryIsValid_UsesItBeforeEnvironmentAndDiscovery(bool useLatestPatch)
     {
+        var minimum = DotnetSdkPolicy.MinimumVersion;
+        var latestPatch = minimum.Build / 100 * 100 + 99;
+        var sdkVersion = (useLatestPatch ? new Version(minimum.Major, minimum.Minor, latestPatch) : minimum).ToString();
         using var temporaryDirectory = new TemporaryDirectory();
         var cliGameDirectory = CreateValidGame(
             temporaryDirectory.GetPath("cli-game"),
@@ -30,7 +35,8 @@ public sealed class EnvironmentDiscoveryServiceTests
             {
                 [EnvironmentVariableSource.GameDirectoryVariable] = environmentGameDirectory
             },
-            [automaticSteamRoot]);
+            [automaticSteamRoot],
+            sdkVersion: sdkVersion);
 
         var result = await service.DiscoverAsync(
             profile,
@@ -41,6 +47,7 @@ public sealed class EnvironmentDiscoveryServiceTests
             CancellationToken.None);
 
         await Assert.That(result.IsSuccess).IsTrue();
+        await Assert.That(result.Value?.DotnetSdkVersion).IsEqualTo(sdkVersion);
         await Assert.That(result.Value?.GameDirectory).IsEqualTo(Path.GetFullPath(cliGameDirectory));
     }
 
@@ -424,12 +431,16 @@ public sealed class EnvironmentDiscoveryServiceTests
     }
 
     [Test]
-    [Arguments("10.0.399")]
-    [Arguments("10.0.500")]
-    [Arguments("10.0.400-preview.1")]
-    public async Task DiscoverAsync_WhenDotnetSdkIsNotStableTenPointZeroFourHundred_ReturnsOnip2001(
-        string sdkVersion)
+    [Arguments(-1, 0, false)]
+    [Arguments(0, -1, false)]
+    [Arguments(0, 100, false)]
+    [Arguments(0, 0, true)]
+    public async Task DiscoverAsync_WhenDotnetSdkIsOutsidePinnedStableFeatureBand_ReturnsOnip2001(
+        int majorDifference, int buildDifference, bool isPrerelease)
     {
+        var minimum = DotnetSdkPolicy.MinimumVersion;
+        var sdkVersion = new Version(minimum.Major + majorDifference, minimum.Minor, minimum.Build + buildDifference).ToString();
+        if (isPrerelease) sdkVersion += "-preview.1";
         using var temporaryDirectory = new TemporaryDirectory();
         var profile = CreateProfile(temporaryDirectory.GetPath("repository", "mods", "example"));
         var service = CreateService(
@@ -531,7 +542,7 @@ public sealed class EnvironmentDiscoveryServiceTests
         IReadOnlyDictionary<string, string?>? environment = null,
         IReadOnlyList<string>? steamRoots = null,
         string? gitWorktreeRoot = null,
-        string sdkVersion = "10.0.400")
+        string? sdkVersion = null)
     {
         var candidateSource = new GameInstallationCandidateSource(
             operatingSystem,
@@ -542,7 +553,7 @@ public sealed class EnvironmentDiscoveryServiceTests
         var environmentSource = new EnvironmentVariableSource(
             environment ?? new Dictionary<string, string?>());
         return new EnvironmentDiscoveryService(
-            new DiscoveryProcessRunner(sdkVersion),
+            new DiscoveryProcessRunner(sdkVersion ?? DotnetSdkPolicy.MinimumVersion.ToString()),
             environmentSource,
             candidateSource,
             new SteamLibraryCatalog());

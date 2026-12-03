@@ -61,6 +61,9 @@ public sealed class ProjectTargetFrameworkContractTests
     {
         var repositoryRoot = await RequiredEnvironmentVariable(
             "ONI_MOD_PIPELINE_REPOSITORY_ROOT");
+        using var configuration = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repositoryRoot, "global.json")),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        var sdkVersion = Version.Parse(configuration.RootElement.GetProperty("sdk").GetProperty("version").GetString()!);
         var projectPath = TestProjectPath(repositoryRoot);
 
         var properties = await EvaluatePropertiesAsync(
@@ -68,11 +71,13 @@ public sealed class ProjectTargetFrameworkContractTests
             projectPath,
             "TargetFramework",
             "LangVersion",
+            "MaxSupportedLangVersion",
             "Nullable",
             "TreatWarningsAsErrors");
 
-        await Assert.That(properties["TargetFramework"]).IsEqualTo("net10.0");
-        await Assert.That(properties["LangVersion"]).IsEqualTo("14.0");
+        await Assert.That(properties["TargetFramework"]).IsEqualTo($"net{sdkVersion.ToString(2)}");
+        await Assert.That(properties["MaxSupportedLangVersion"]).IsNotEmpty();
+        await Assert.That(properties["LangVersion"]).IsEqualTo(properties["MaxSupportedLangVersion"]);
         await Assert.That(properties["Nullable"]).IsEqualTo("enable");
         await Assert.That(properties["TreatWarningsAsErrors"]).IsEqualTo("true");
     }
@@ -92,10 +97,10 @@ public sealed class ProjectTargetFrameworkContractTests
         await Assert.That(productionProperties.ContainsKey("LangVersion")).IsFalse().Because("Production must derive C# 8 from netstandard2.1; do not override LangVersion.");
         await Assert.That(productionProperties["Nullable"]).IsEqualTo("enable");
 
-        await Assert.That(testProperties["TargetFramework"]).IsEqualTo("net10.0");
+        await Assert.That(testProperties["TargetFramework"]).IsEqualTo("net$(BundledNETCoreAppTargetFrameworkVersion)");
         await Assert.That(testProperties["Nullable"]).IsEqualTo("enable");
         await Assert.That(testProperties["TreatWarningsAsErrors"]).IsEqualTo("true");
-        await Assert.That(testProperties.ContainsKey("LangVersion")).IsFalse().Because("Test-only C# 14 must remain the net10.0 SDK default.");
+        await Assert.That(testProperties.ContainsKey("LangVersion")).IsFalse().Because("The SDK supplies the language version for the selected target framework.");
     }
 
     [Test]

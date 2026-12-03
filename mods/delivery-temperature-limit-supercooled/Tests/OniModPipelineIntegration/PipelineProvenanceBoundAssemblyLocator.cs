@@ -2554,7 +2554,7 @@ public sealed class PipelineProvenanceBoundAssemblyLocatorTests
                     gameReferences = Array.Empty<object>(),
                     sourceCommit = ExpectedRepositoryCommit,
                     releaseVersion = FixtureReleaseVersion,
-                    dotnetSdkVersion = "10.0.400",
+                    dotnetSdkVersion = "8.0.123",
                     structuredBuildArguments = Array.Empty<string>(),
                     primaryAssemblyVersion = new
                     {

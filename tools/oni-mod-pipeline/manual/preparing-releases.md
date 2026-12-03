@@ -80,6 +80,8 @@ oni-mod-pipeline test --mod mods/delivery-temperature-limit-supercooled
 
 This gives developers a direct failure path before the all-or-nothing preparation operation.
 `prepare-release` runs the required locked build and automated tests again and captures its own exact evidence; it does not import an arbitrary earlier development results directory.
+The candidate records the exact SDK version used to build it.
+After an SDK upgrade, prepare a fresh candidate and collect acceptance evidence for its own run and content digest.
 
 ## Prepare one immutable candidate
 

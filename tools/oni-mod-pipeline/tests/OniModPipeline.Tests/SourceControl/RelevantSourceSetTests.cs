@@ -79,14 +79,8 @@ public sealed class RelevantSourceSetTests
         // A content-only mod still relies on the in-worktree pipeline sources.
         var profile = CreateProfileFixture(temporaryDirectory) with { Build = null, TestProjects = [] };
         var toolRoot = temporaryDirectory.GetPath("tools", "oni-mod-pipeline");
-        var executablePath = Path.Combine(
-            toolRoot,
-            "src",
-            "OniModPipeline",
-            "bin",
-            "Debug",
-            "net10.0",
-            "oni-mod-pipeline.dll");
+        const string executableRelativePath = "tools/oni-mod-pipeline/src/OniModPipeline/bin/Debug/oni-mod-pipeline.dll";
+        var executablePath = temporaryDirectory.GetPath(executableRelativePath);
         WriteFile(temporaryDirectory.GetPath("global.json"));
         WriteFile(Path.Combine(toolRoot, "OniModPipeline.slnx"));
         WriteFile(Path.Combine(toolRoot, "src", "OniModPipeline", "OniModPipeline.csproj"));
@@ -112,7 +106,7 @@ public sealed class RelevantSourceSetTests
         await Assert.That(result.Value.WorktreeRelativePaths.ToArray()).Contains("tools/oni-mod-pipeline/src/OniModPipeline/Program.cs");
         await Assert.That(result.Value.WorktreeRelativePaths.ToArray()).Contains("tools/oni-mod-pipeline/tests/OniModPipeline.Tests/SmokeTests.cs");
         await Assert.That(result.Value.WorktreeRelativePaths.Contains(
-            "tools/oni-mod-pipeline/src/OniModPipeline/bin/Debug/net10.0/oni-mod-pipeline.dll",
+            executableRelativePath,
             StringComparer.Ordinal)).IsFalse();
     }
 

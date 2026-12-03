@@ -4,11 +4,10 @@ using MaksymShostak.OniModPipeline.Processes;
 using MaksymShostak.OniModPipeline.SourceControl;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
 
 namespace MaksymShostak.OniModPipeline.EnvironmentDiscovery;
 
-internal sealed partial class EnvironmentDiscoveryService(
+internal sealed class EnvironmentDiscoveryService(
     IExternalProcessRunner processRunner,
     EnvironmentVariableSource environmentVariables,
     GameInstallationCandidateSource candidateSource,
@@ -367,7 +366,7 @@ internal sealed partial class EnvironmentDiscoveryService(
         }
 
         var version = result.StandardOutput.Trim();
-        if (result.ExitCode != 0 || !StableDotnetSdkVersion().IsMatch(version))
+        if (result.ExitCode != 0 || !DotnetSdkPolicy.SupportsSelectedVersion(version))
         {
             var evidence = result.ExitCode == 0
                 ? $"dotnet --version returned '{version}'."
@@ -449,9 +448,6 @@ internal sealed partial class EnvironmentDiscoveryService(
         Failure<string>(
             DiagnosticCatalog.UnsafeArtifactsDirectory(path, reason),
             PipelineExitCode.InvalidInput);
-
-    [GeneratedRegex(@"\A10\.0\.4[0-9]{2}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex StableDotnetSdkVersion();
 
     private sealed record SelectedGame(
         string GameDirectory,

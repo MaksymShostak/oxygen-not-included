@@ -1,5 +1,6 @@
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.Diagnostics;
+using MaksymShostak.OniModPipeline.EnvironmentDiscovery;
 using MaksymShostak.OniModPipeline.ModBuild;
 using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
@@ -303,7 +304,7 @@ public sealed class WorkshopContentAssemblerTests
                 [],
                 "0123456789abcdef0123456789abcdef01234567",
                 "1.0.0",
-                "10.0.400",
+                DotnetSdkPolicy.MinimumVersion.ToString(),
                 [],
                 null,
                 true,

@@ -135,7 +135,7 @@ def snapshot(managed: Path, version: str, destination: Path, catalog_path: Path)
 def package_download_project(catalog: dict) -> bytes:
     project = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
     properties = ET.SubElement(project, "PropertyGroup")
-    ET.SubElement(properties, "TargetFramework").text = "net10.0"
+    ET.SubElement(properties, "TargetFramework").text = "net$(BundledNETCoreAppTargetFrameworkVersion)"
     items = ET.SubElement(project, "ItemGroup")
     package = catalog["package"]
     ET.SubElement(items, "PackageDownload", Include=package["id"], Version=f'[{package["version"]}]')

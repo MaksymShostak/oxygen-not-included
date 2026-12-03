@@ -244,7 +244,7 @@ internal sealed class PipelineCommandProcessRunner : IExternalProcessRunner
     {
         if (request.Arguments.SequenceEqual(["--version"]))
         {
-            return new ProcessResult(0, $"10.0.400{Environment.NewLine}", string.Empty);
+            return new ProcessResult(0, $"{DotnetSdkPolicy.MinimumVersion}{Environment.NewLine}", string.Empty);
         }
 
         if (request.Arguments[0] == "restore")
