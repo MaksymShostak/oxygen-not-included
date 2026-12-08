@@ -22,7 +22,7 @@
     "mdast-util-gfm": ">=3.1.0",
     "mdast-util-to-markdown": ">=2.2.3",
     "micromark-extension-gfm": ">=3.0.0",
-    "steam-community-bbcode": ">=1.0.0-rc.1"
+    "steam-community-bbcode": ">=1.0.0"
   },
   "overrides": {
     "micromark-extension-math@3.1.0": {

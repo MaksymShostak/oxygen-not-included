@@ -162,7 +162,7 @@ Synchronization does not need an installed game and never installs packages.
 Normal discovery uses `node_modules/steam-community-bbcode` at the worktree root.
 For qualification, `--converter-package <installed-package-directory>` selects a package installed from an exact retained tarball.
 It does not accept a tarball or download URL.
-The root graph pins the public registry package `steam-community-bbcode@1.0.0-rc.1`; keep qualification overrides out of the lockfile.
+The root graph pins the public registry package `steam-community-bbcode@1.0.0`; keep qualification overrides out of the lockfile.
 
 Release validation and preparation use the normal installation and check freshness without rewriting source.
 The configured README, root npm manifests, isolated Markdown manifests and archives, document transport, shared Markdown policy, execution profile, and runtime declarations become contributing release inputs.
