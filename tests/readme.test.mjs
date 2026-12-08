@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { validateQualityResult } from "@hadden-industries/markdown-quality";
 import { labelCompatibilityImages } from "../tools/readme/compatibility-badges.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -11,10 +10,13 @@ const bridge = fileURLToPath(
   new URL("../tools/readme/canonicalize.mjs", import.meta.url),
 );
 const readme = new URL("../README.md", import.meta.url);
-function canonicalize(content, requestId = "oni-readme") {
+function canonicalize(
+  content,
+  { path = "README.md", requestId = "oni-readme" } = {},
+) {
   const original = readFileSync(readme);
   const document = {
-    path: "README.md",
+    path,
     requestId,
     contentBase64: Buffer.from(content).toString("base64"),
   };
@@ -25,14 +27,8 @@ function canonicalize(content, requestId = "oni-readme") {
     maxBuffer: 8_388_608,
   });
   assert.ifError(response.error);
-  const result = JSON.parse(response.stdout);
-  validateQualityResult(result);
-  assert.equal(result.exitCode, response.status);
-  assert.equal(result.document.path, document.path);
-  assert.equal(result.document.requestId, requestId);
-  assert.deepEqual(result.writtenPaths, []);
   assert.deepEqual(readFileSync(readme), original);
-  return result;
+  return response;
 }
 
 test("domain badge labels affect actual images while preserving literal code and unknown labels", () => {
@@ -67,37 +63,40 @@ test("domain badge labels affect actual images while preserving literal code and
   assert.equal(labelCompatibilityImages(unknown), unknown);
 });
 
-test("README bridge formats and checks supplied bytes without replacing the physical README", () => {
-  const result = canonicalize("#  Owner\n\nText.\n");
-  assert.equal(result.exitCode, 0);
-  assert.equal(result.operation, "format");
-  assert.equal(result.operationStatus, "completed");
-  assert.equal(
-    Buffer.from(result.document.contentBase64, "base64").toString("utf8"),
-    "# Owner\n\nText.\n",
-  );
+test("README bridge returns only the versioned response for a checked format", () => {
+  const requestId = "oni-readme-format";
+  const response = canonicalize("#  Owner\n\nText.\n", { requestId });
+  assert.equal(response.status, 0, response.stderr);
+  assert.deepEqual(JSON.parse(response.stdout), {
+    protocolVersion: 1,
+    path: "README.md",
+    requestId,
+    contentBase64: Buffer.from("# Owner\n\nText.\n").toString("base64"),
+  });
 });
 
 test("README bridge refuses missing image alternatives before replacement", () => {
   const input = "# Owner\n\n![](https://example.org/unknown.png)\n";
-  const result = canonicalize(input);
-  assert.equal(result.exitCode, 1);
-  assert.equal(
-    Buffer.from(result.document.contentBase64, "base64").toString("utf8"),
-    input,
+  const response = canonicalize(input);
+  assert.equal(response.status, 1, response.stderr);
+  assert.equal(response.stdout, "");
+  assert.match(
+    response.stderr,
+    /README format failed.*markdown\/require-alt-text/,
   );
 });
 
 test("README bridge does not mistake a completed format for a passing NFC check", () => {
   const input = "# Owner\n\nCafe\u0301.\n";
-  const result = canonicalize(input);
-  assert.equal(result.exitCode, 1);
-  assert.equal(result.operation, "check");
-  assert.ok(
-    result.diagnostics.some((item) => item.rule === "quality/non-nfc-prose"),
-  );
-  assert.equal(
-    Buffer.from(result.document.contentBase64, "base64").toString("utf8"),
-    input,
-  );
+  const response = canonicalize(input);
+  assert.equal(response.status, 1, response.stderr);
+  assert.equal(response.stdout, "");
+  assert.match(response.stderr, /README check failed.*quality\/non-nfc-prose/);
+});
+
+test("README bridge reports a formatter error before the document was admitted", () => {
+  const response = canonicalize("# Owner\n", { path: "" });
+  assert.equal(response.status, 2, response.stderr);
+  assert.equal(response.stdout, "");
+  assert.match(response.stderr, /README format failed.*UNSAFE_PATH/);
 });

@@ -8,15 +8,13 @@ namespace MaksymShostak.OniModPipeline.Tests.Readme;
 public sealed class InstalledMarkdownCanonicalizerTests
 {
     [Test]
-    [Arguments("not JSON", 0)]
-    [Arguments("{}", 0)]
-    [Arguments("[]", 0)]
-    [Arguments("{}", 2)]
-    public async Task Canonicalize_RejectsMalformedOrRefusedOutputWithoutWritingMarkdown(string output, int exitCode)
+    [Arguments("not JSON")]
+    [Arguments("{}")]
+    [Arguments("[]")]
+    public async Task Canonicalize_RejectsMalformedBridgeResponse(string output)
     {
         using var fixture = new Fixture();
         fixture.Runner.Output = output;
-        fixture.Runner.ExitCode = exitCode;
         await Assert.That(async () => { await fixture.Run(); }).Throws<InvalidDataException>();
         await fixture.AssertOriginalAndNoTemporaryFiles();
     }
@@ -27,7 +25,6 @@ public sealed class InstalledMarkdownCanonicalizerTests
     public async Task Canonicalize_RejectsResponseForAnotherDocumentOrRequest(string mismatch)
     {
         using var fixture = new Fixture();
-        fixture.Runner.ResultVersion = "3.0.0";
         fixture.Runner.Mismatch = mismatch;
         await Assert.That(async () => { await fixture.Run(); }).Throws<InvalidDataException>();
         await Assert.That(fixture.Runner.CheckerCalls).IsEqualTo(1);
@@ -46,11 +43,12 @@ public sealed class InstalledMarkdownCanonicalizerTests
     }
 
     [Test]
-    public async Task Canonicalize_AcceptsMatchingPublicDocumentResult()
+    public async Task Canonicalize_AcceptsMatchingBridgeResponse()
     {
         using var fixture = new Fixture();
-        fixture.Runner.ResultVersion = "3.0.1";
-        await Assert.That(await fixture.Run()).IsEquivalentTo(Encoding.UTF8.GetBytes(Fixture.Original), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        var formatted = Encoding.UTF8.GetBytes("# Formatted\n");
+        fixture.Runner.ContentBase64 = Convert.ToBase64String(formatted);
+        await Assert.That(await fixture.Run()).IsEquivalentTo(formatted, TUnit.Assertions.Enums.CollectionOrdering.Matching);
         await Assert.That(fixture.Runner.CheckerCalls).IsEqualTo(1);
         await fixture.AssertOriginalAndNoTemporaryFiles();
     }
@@ -66,26 +64,43 @@ public sealed class InstalledMarkdownCanonicalizerTests
     }
 
     [Test]
-    public async Task Canonicalize_RejectsPublicResultFromDifferentPackage()
+    public async Task Canonicalize_RejectsUnknownBridgeVersion()
     {
         using var fixture = new Fixture();
-        fixture.Runner.ResultVersion = "3.0.0";
-        fixture.Runner.ResultPackage = "other-package";
+        fixture.Runner.ProtocolVersion = 2;
         await Assert.That(async () => { await fixture.Run(); }).Throws<InvalidDataException>();
         await fixture.AssertOriginalAndNoTemporaryFiles();
     }
 
     [Test]
-    [Arguments("previewed", false)]
-    [Arguments("refused", false)]
-    [Arguments("completed", true)]
-    public async Task Canonicalize_RejectsPreviewRefusalOrCheckoutWriteClaims(string status, bool wroteFile)
+    [Arguments(null)]
+    [Arguments("not base64!")]
+    [Arguments("Zh==")]
+    public async Task Canonicalize_RejectsMissingMalformedOrNoncanonicalBase64(string? contentBase64)
     {
         using var fixture = new Fixture();
-        fixture.Runner.ResultVersion = "3.0.0";
-        fixture.Runner.OperationStatus = status;
-        fixture.Runner.WroteFile = wroteFile;
+        fixture.Runner.ContentBase64 = contentBase64;
         await Assert.That(async () => { await fixture.Run(); }).Throws<InvalidDataException>();
+        await fixture.AssertOriginalAndNoTemporaryFiles();
+    }
+
+    [Test]
+    public async Task Canonicalize_RejectsDecodedContentOverTheDocumentLimit()
+    {
+        using var fixture = new Fixture();
+        fixture.Runner.ContentBase64 = Convert.ToBase64String(new byte[2_097_153]);
+        await Assert.That(async () => { await fixture.Run(); }).Throws<InvalidDataException>();
+        await fixture.AssertOriginalAndNoTemporaryFiles();
+    }
+
+    [Test]
+    public async Task Canonicalize_ReportsBridgeDiagnosticEvenWhenFailureIncludesAValidPayload()
+    {
+        using var fixture = new Fixture();
+        fixture.Runner.ExitCode = 1;
+        fixture.Runner.StandardError = "README check failed. Reported issue quality/non-nfc-prose.\n";
+        var exception = await Assert.That(async () => { await fixture.Run(); }).Throws<InvalidDataException>();
+        await Assert.That(exception!.Message).Contains("quality/non-nfc-prose");
         await fixture.AssertOriginalAndNoTemporaryFiles();
     }
 
@@ -112,7 +127,7 @@ public sealed class InstalledMarkdownCanonicalizerTests
         internal async Task AssertOriginalAndNoTemporaryFiles()
         {
             await Assert.That(File.ReadAllText(ReadmePath)).IsEqualTo(Original);
-            await Assert.That(Directory.GetFiles(directory.Path, "*.md")).IsEquivalentTo(new[] { ReadmePath }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+            await Assert.That(Directory.GetFiles(directory.Path)).IsEquivalentTo(new[] { ReadmePath }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
         }
 
         public void Dispose() => directory.Dispose();
@@ -120,13 +135,12 @@ public sealed class InstalledMarkdownCanonicalizerTests
 
     private sealed class Runner : IExternalProcessRunner
     {
-        internal string ResultPackage { get; set; } = "@hadden-industries/markdown-quality";
-        internal string OperationStatus { get; set; } = "completed";
-        internal bool WroteFile { get; set; }
+        internal int ProtocolVersion { get; set; } = 1;
+        internal string? ContentBase64 { get; set; } = Convert.ToBase64String(Encoding.UTF8.GetBytes(Fixture.Original));
         internal string? Mismatch { get; set; }
-        internal string Output { get; set; } = "{}";
-        internal string? ResultVersion { get; set; }
+        internal string? Output { get; set; }
         internal int ExitCode { get; set; }
+        internal string StandardError { get; set; } = "";
         internal int CheckerCalls { get; private set; }
         internal Action? DuringChecker { get; set; }
 
@@ -135,19 +149,21 @@ public sealed class InstalledMarkdownCanonicalizerTests
             CheckerCalls++;
             DuringChecker?.Invoke();
             token.ThrowIfCancellationRequested();
-            if (ResultVersion is not null)
+            if (Output is { } output)
             {
-                using var input = JsonDocument.Parse(request.StandardInput!);
-                var value = input.RootElement;
-                return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(new { schemaVersion = 5, operation = "format", operationStatus = OperationStatus, writtenPaths = WroteFile ? new[] { "README.md" } : Array.Empty<string>(),
-                    package = new { name = ResultPackage, version = ResultVersion },
-                    exitCode = 0, outcome = "findings", document = new {
-                        path = Mismatch == "path" ? "other.md" : value.GetProperty("path").GetString(),
-                        requestId = Mismatch == "requestId" ? "other-request" : value.GetProperty("requestId").GetString(),
-                        contentBase64 = value.GetProperty("contentBase64").GetString()
-                    } }), ""));
+                return Task.FromResult(new ProcessResult(ExitCode, output, StandardError));
             }
-            return Task.FromResult(new ProcessResult(ExitCode, Output, ""));
+
+            using var input = JsonDocument.Parse(request.StandardInput!);
+            var value = input.RootElement;
+            var response = JsonSerializer.Serialize(new
+            {
+                protocolVersion = ProtocolVersion,
+                path = Mismatch == "path" ? "other.md" : value.GetProperty("path").GetString(),
+                requestId = Mismatch == "requestId" ? "other-request" : value.GetProperty("requestId").GetString(),
+                contentBase64 = ContentBase64
+            });
+            return Task.FromResult(new ProcessResult(ExitCode, response, StandardError));
         }
     }
 }

@@ -18,14 +18,9 @@ public sealed class ValidateCommandTests
         Directory.CreateDirectory(package);
         File.WriteAllText(Path.Combine(package, "package.json"), "{\"name\":\"steam-community-bbcode\",\"bin\":\"cli.js\"}");
         File.WriteAllText(Path.Combine(package, "cli.js"), "// controlled process fixture");
-        var markdownPackage = Path.Combine(fixture.WorktreeRoot, "node_modules", "@hadden-industries", "markdown-quality");
-        Directory.CreateDirectory(markdownPackage);
-        File.WriteAllText(Path.Combine(markdownPackage, "package.json"), "{\"name\":\"@hadden-industries/markdown-quality\",\"version\":\"3.0.0\",\"bin\":{\"markdown-quality\":\"cli.js\"}}");
-        File.WriteAllText(Path.Combine(markdownPackage, "cli.js"), "// controlled checker fixture");
         Directory.CreateDirectory(Path.Combine(fixture.WorktreeRoot, "tools/readme"));
         foreach (var input in new[] { ".node-version", ".python-version", "tools/readme/canonicalize.mjs", "tools/readme/render-description.mjs", "tools/readme/compatibility-badges.mjs" })
             File.WriteAllText(Path.Combine(fixture.WorktreeRoot, input), "{}");
-        File.WriteAllText(Path.Combine(fixture.WorktreeRoot, "package-lock.json"), JsonSerializer.Serialize(new { packages = new Dictionary<string, object> { ["node_modules/@hadden-industries/markdown-quality"] = new { version = "3.0.0" } } }));
         TestGitRepository.CommitAll(fixture.WorktreeRoot);
         var runner = new ReadmeValidationRunner(fixture.ProcessRunner);
         var services = fixture.Services with { ProcessRunner = runner };
@@ -49,13 +44,14 @@ public sealed class ValidateCommandTests
                 {
                     using var input = JsonDocument.Parse(request.StandardInput);
                     var document = input.RootElement;
-                    return new(0, JsonSerializer.Serialize(new { schemaVersion = 5, operation = "format", operationStatus = "completed", writtenPaths = Array.Empty<string>(),
-                        package = new { name = "@hadden-industries/markdown-quality", version = "3.0.0" },
-                        exitCode = 0, document = new {
-                            path = document.GetProperty("path").GetString(),
-                            requestId = document.GetProperty("requestId").GetString(),
-                            contentBase64 = document.GetProperty("contentBase64").GetString()
-                        } }), "");
+                    var response = JsonSerializer.Serialize(new
+                    {
+                        protocolVersion = 1,
+                        path = document.GetProperty("path").GetString(),
+                        requestId = document.GetProperty("requestId").GetString(),
+                        contentBase64 = document.GetProperty("contentBase64").GetString()
+                    });
+                    return new(0, response, "");
                 }
                 return new(0, "{\"value\":\"# Updated\\n\",\"diagnostics\":[]}", "");
             }
