@@ -20,6 +20,7 @@ namespace DeliveryTemperatureLimit
             if (DeliveryTemperatureGameSessionHost.RuntimeFailure.HasFailed) return;
             try
             {
+                RuntimeFailureNotification.EnsureInstalled();
                 base.OnLoad(harmony);
                 DeliveryTemperatureSupportReporter.Initialize(mod, assembly);
                 PUtil.InitLibrary(false);
@@ -36,10 +37,10 @@ namespace DeliveryTemperatureLimit
             }
             catch (Exception exception)
             {
+                RuntimeFailureReporting.DisableGameplay(nameof(OnLoad), exception);
                 DeliveryTemperatureSupportReporter.Record(
                     "DTL-PATCH-TOPOLOGY-INDEPENDENT-FAILED",
                     SupportDiagnosticSeverity.Error, "Mod initialization failed.", exception);
-                RuntimeFailureReporting.DisableGameplay(nameof(OnLoad), exception);
             }
         }
 
@@ -62,10 +63,10 @@ namespace DeliveryTemperatureLimit
             }
             catch (Exception exception)
             {
+                RuntimeFailureReporting.DisableGameplay(nameof(OnAllModsLoaded), exception);
                 DeliveryTemperatureSupportReporter.Record(
                     "DTL-PATCH-TOPOLOGY-DEPENDENT-FAILED",
                     SupportDiagnosticSeverity.Error, "Loaded-mod integration initialization failed.", exception);
-                RuntimeFailureReporting.DisableGameplay(nameof(OnAllModsLoaded), exception);
             }
         }
     }

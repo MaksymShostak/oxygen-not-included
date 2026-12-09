@@ -169,6 +169,13 @@ namespace DeliveryTemperatureLimit
                 throw new ArgumentNullException(nameof(descriptor));
             }
 
+            return Match(descriptor.AcceptedStaticIds, descriptor.AcceptedAssemblySimpleNames);
+        }
+
+        internal DeclaredLoadedModMatch Match(
+            IReadOnlyList<string> acceptedStaticIds,
+            IReadOnlyList<string> acceptedAssemblySimpleNames)
+        {
             var matchingCandidates = new List<LoadedModCandidate>();
             for (int candidateIndex = 0;
                  candidateIndex < LoadedModCandidates.Count;
@@ -178,7 +185,7 @@ namespace DeliveryTemperatureLimit
                     LoadedModCandidates[candidateIndex];
                 if (candidate.IsActive &&
                     ContainsExact(
-                        descriptor.AcceptedStaticIds,
+                        acceptedStaticIds,
                         candidate.StaticId))
                 {
                     matchingCandidates.Add(candidate);
@@ -210,7 +217,7 @@ namespace DeliveryTemperatureLimit
                     string? simpleName = assembly.GetName().Name;
                     if (simpleName != null &&
                         ContainsExact(
-                            descriptor.AcceptedAssemblySimpleNames,
+                            acceptedAssemblySimpleNames,
                             simpleName))
                     {
                         matchingAssemblies.Add(assembly);

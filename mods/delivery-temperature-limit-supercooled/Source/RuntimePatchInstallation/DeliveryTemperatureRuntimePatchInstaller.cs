@@ -167,7 +167,7 @@ namespace DeliveryTemperatureLimit
                                     IAdditiveInteroperabilityInspector>());
                     IReadOnlyList<RuntimeCapabilityDefinition>
                         runtimeCapabilityDefinitions =
-                            CreateRuntimeCapabilityDefinitions();
+                            CreateRuntimeCapabilityDefinitions(loadedModInspectionContext);
                     RuntimePatchCapabilitySelection capabilitySelection =
                         RuntimePatchCapabilitySelector.Select(
                             runtimeCapabilityDefinitions,
@@ -350,7 +350,7 @@ namespace DeliveryTemperatureLimit
         }
 
         private static IReadOnlyList<RuntimeCapabilityDefinition>
-            CreateRuntimeCapabilityDefinitions()
+            CreateRuntimeCapabilityDefinitions(LoadedModInspectionContext loadedModInspectionContext)
         {
             var definitions = new List<RuntimeCapabilityDefinition>(7)
             {
@@ -389,7 +389,8 @@ namespace DeliveryTemperatureLimit
                     RuntimeCapabilityId.DirectDeliveryEligibility,
                     RuntimeCapabilityCriticality.Required,
                     KleiDirectDeliveryEligibilityPatchGroupId,
-                    PrepareKleiDirectDeliveryEligibilityPatches)
+                    PrepareKleiDirectDeliveryEligibilityPatches,
+                    loadedModInspectionContext)
             };
             return definitions.AsReadOnly();
         }
@@ -400,14 +401,16 @@ namespace DeliveryTemperatureLimit
                 RuntimeCapabilityCriticality criticality,
                 RuntimePatchGroupId patchGroupId,
                 Action<ICollection<HarmonyPatchContractBinding>>
-                    preparePatchBindings) =>
+                    preparePatchBindings,
+                LoadedModInspectionContext? loadedModInspectionContext = null) =>
             new RuntimeCapabilityDefinition(
                 capabilityId,
                 criticality,
                 () => PrepareKleiBaselineContribution(
                         capabilityId,
                         patchGroupId,
-                        preparePatchBindings),
+                        preparePatchBindings,
+                        loadedModInspectionContext),
                 atomicBundleId: null);
 
         private static PreparedRuntimeAuthorityContribution
@@ -415,7 +418,8 @@ namespace DeliveryTemperatureLimit
                 RuntimeCapabilityId capabilityId,
                 RuntimePatchGroupId patchGroupId,
                 Action<ICollection<HarmonyPatchContractBinding>>
-                    preparePatchBindings)
+                    preparePatchBindings,
+                LoadedModInspectionContext? loadedModInspectionContext)
         {
             if (preparePatchBindings == null)
             {
@@ -427,13 +431,17 @@ namespace DeliveryTemperatureLimit
             HarmonyPatchContractBindingVerifier.VerifiedBindings
                 verifiedBindings =
                     HarmonyPatchContractBindingVerifier.VerifyAll(bindings);
+            ActiveHarmonyPrefixDescriptor? verifiedVeto =
+                loadedModInspectionContext == null
+                    ? null
+                    : GripNowIncludedFetchCompatibility.FindVerifiedVeto(loadedModInspectionContext);
             return new PreparedRuntimeAuthorityContribution(
                 RuntimeAuthorityImplementationIdentity.KleiBaseline,
                 capabilityId,
                 new[] { patchGroupId },
                 RuntimeAuthorityObservation.OwnsCompatible,
                 verifiedBindings,
-                CreateKleiOriginalAuthorityRequirements(capabilityId, verifiedBindings),
+                CreateKleiOriginalAuthorityRequirements(capabilityId, verifiedBindings, verifiedVeto),
                 diagnosticCode: null,
                 diagnosticMessage: null);
         }
@@ -441,7 +449,8 @@ namespace DeliveryTemperatureLimit
         private static IReadOnlyList<RuntimeAuthorityRequirement>
             CreateKleiOriginalAuthorityRequirements(
                 RuntimeCapabilityId capabilityId,
-                IReadOnlyList<HarmonyPatchContractBinding> bindings)
+                IReadOnlyList<HarmonyPatchContractBinding> bindings,
+                ActiveHarmonyPrefixDescriptor? verifiedVeto)
         {
             var requirements = new List<RuntimeAuthorityRequirement>(
                 bindings.Count);
@@ -461,7 +470,8 @@ namespace DeliveryTemperatureLimit
                     RuntimeAuthorityRequirementKind.KleiOriginal,
                     requiredHarmonyOwner: null,
                     requiredPrefixMethod: null,
-                    Array.Empty<string>()));
+                    Array.Empty<string>(),
+                    Equals(targetMethod, verifiedVeto?.TargetMethod) ? verifiedVeto : null));
             }
 
             if (capabilityId.Equals(RuntimeCapabilityId.DirectDeliveryEligibility))

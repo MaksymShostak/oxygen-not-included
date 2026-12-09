@@ -44,7 +44,7 @@ namespace DeliveryTemperatureLimit
             {
                 try
                 {
-                    Debug.LogError(
+                    Debug.LogWarning(
                         "Delivery Temperature Limit support reporter initialization failed. " +
                         exception);
                 }
@@ -101,7 +101,7 @@ namespace DeliveryTemperatureLimit
             {
                 try
                 {
-                    Debug.LogError(
+                    Debug.LogWarning(
                         "Delivery Temperature Limit could not retain support diagnostic '" +
                         code +
                         "': " +
@@ -190,13 +190,13 @@ namespace DeliveryTemperatureLimit
                         Debug.Log(logMessage);
                         break;
                     case SupportDiagnosticSeverity.Warning:
+                    case SupportDiagnosticSeverity.Error:
+                        // KCrashReporter opens the game's crash dialog on a Unity error.
+                        // The support report retains the original severity and exception.
                         Debug.LogWarning(logMessage);
                         break;
-                    case SupportDiagnosticSeverity.Error:
-                        Debug.LogError(logMessage);
-                        break;
                     default:
-                        Debug.LogError(
+                        Debug.LogWarning(
                             "Delivery Temperature Limit received an unknown support diagnostic severity for " +
                             code +
                             ".");

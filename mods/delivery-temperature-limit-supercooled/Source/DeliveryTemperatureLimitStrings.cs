@@ -9,7 +9,9 @@ namespace STRINGS
     /// </summary>
     public static class DELIVERY_TEMPERATURE_LIMIT
     {
-        public static LocString GAMEPLAY_FAILURE = "Delivery Temperature Limit encountered an error. Temperature limits are no longer enforced until you restart the game. Your saved limits have been retained. See Player.log for details.";
+        public static LocString GAMEPLAY_FAILURE_TITLE = "Delivery temperature limits are off";
+        public static LocString GAMEPLAY_FAILURE = "Make a copy of your colony save before you continue. Saving over the original could erase the temperature limits you set on buildings.";
+        public static LocString BUTTON_BACK_TO_MAIN_MENU = "Back to main menu";
         public static LocString USER_INTERFACE_FAILURE = "Delivery Temperature Limit controls are unavailable until you restart the game. Existing temperature limits have not been changed. See Player.log for details.";
 
         public static class SIDESCREEN

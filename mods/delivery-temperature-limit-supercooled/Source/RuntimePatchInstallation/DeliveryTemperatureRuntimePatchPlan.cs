@@ -353,23 +353,20 @@ namespace DeliveryTemperatureLimit
             RuntimeAuthorityRequirement requirement,
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes)
         {
-            if (HarmonyPatchContractVerifier.VerifyKleiAuthority(
+            ActiveHarmonyPrefixDescriptor? conflictingPrefix =
+                HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
                     requirement.TargetMethod,
                     activePrefixes,
-                    requirement.PermittedSkippingPrefixOwners))
+                    requirement.PermittedSkippingPrefixOwners,
+                    requirement.VerifiedVeto);
+            if (conflictingPrefix != null)
             {
-                return;
+                throw ChangedAuthority(
+                    contributionDisplayName,
+                    requirement.TargetMethod,
+                    conflictingPrefix,
+                    "Klei's original method is no longer the proved authority");
             }
-
-            ActiveHarmonyPrefixDescriptor conflictingPrefix =
-                RequireConflictingSkippingPrefix(
-                    requirement,
-                    activePrefixes);
-            throw ChangedAuthority(
-                contributionDisplayName,
-                requirement.TargetMethod,
-                conflictingPrefix,
-                "Klei's original method is no longer the proved authority");
         }
 
         private static void VerifyExactOwnedReplacementAuthority(
@@ -422,52 +419,20 @@ namespace DeliveryTemperatureLimit
                     "'. No fallback was selected.");
             }
 
-            if (HarmonyPatchContractVerifier.VerifyKleiAuthority(
+            ActiveHarmonyPrefixDescriptor? conflictingPrefix =
+                HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
                     requirement.TargetMethod,
                     activePrefixes,
-                    requirement.PermittedSkippingPrefixOwners))
+                    requirement.PermittedSkippingPrefixOwners);
+            if (conflictingPrefix != null)
             {
-                return;
+                throw ChangedAuthority(
+                    contributionDisplayName,
+                    requirement.TargetMethod,
+                    conflictingPrefix,
+                    "an unpermitted skipping prefix can supersede the selected " +
+                    "exact replacement");
             }
-
-            ActiveHarmonyPrefixDescriptor conflictingPrefix =
-                RequireConflictingSkippingPrefix(
-                    requirement,
-                    activePrefixes);
-            throw ChangedAuthority(
-                contributionDisplayName,
-                requirement.TargetMethod,
-                conflictingPrefix,
-                "an unpermitted skipping prefix can supersede the selected " +
-                "exact replacement");
-        }
-
-        private static ActiveHarmonyPrefixDescriptor
-            RequireConflictingSkippingPrefix(
-                RuntimeAuthorityRequirement requirement,
-                IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes)
-        {
-            for (int prefixIndex = 0;
-                 prefixIndex < activePrefixes.Count;
-                 prefixIndex++)
-            {
-                ActiveHarmonyPrefixDescriptor activePrefix =
-                    activePrefixes[prefixIndex];
-                if (Equals(
-                        activePrefix.TargetMethod,
-                        requirement.TargetMethod) &&
-                    activePrefix.PrefixMethod.ReturnType == typeof(bool) &&
-                    !ContainsExactOwner(
-                        requirement.PermittedSkippingPrefixOwners,
-                        activePrefix.HarmonyOwner))
-                {
-                    return activePrefix;
-                }
-            }
-
-            throw new InvalidOperationException(
-                "Runtime authority verification reported a conflict without an " +
-                "identifiable unpermitted skipping prefix.");
         }
 
         private static HarmonyPatchContractViolationException ChangedAuthority(
@@ -502,26 +467,6 @@ namespace DeliveryTemperatureLimit
             return patchGroupIds.Length == 0
                 ? contribution.CapabilityId.Value
                 : string.Join(", ", patchGroupIds);
-        }
-
-        private static bool ContainsExactOwner(
-            IReadOnlyList<string> permittedOwners,
-            string candidateOwner)
-        {
-            for (int ownerIndex = 0;
-                 ownerIndex < permittedOwners.Count;
-                 ownerIndex++)
-            {
-                if (string.Equals(
-                        permittedOwners[ownerIndex],
-                        candidateOwner,
-                        StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static string GetMethodDisplayName(MethodBase method) =>

@@ -351,8 +351,10 @@ public sealed class IntentionalRuntimeContractTests
             source,
             @"public\s+static\s+LocString\s+[A-Za-z0-9_]+\s*=",
             RegexOptions.CultureInvariant).Count;
-        await Assert.That(totalLocStrings).IsEqualTo(83).Because("The approved strings include both runtime failure warnings and the saved shortened-log status.");
+        await Assert.That(totalLocStrings).IsEqualTo(85).Because("The startup warning has its own title, body and dismissal button.");
+        await Assert.That(source).Contains("public static LocString GAMEPLAY_FAILURE_TITLE =");
         await Assert.That(source).Contains("public static LocString GAMEPLAY_FAILURE =");
+        await Assert.That(source).Contains("public static LocString BUTTON_BACK_TO_MAIN_MENU =");
         await Assert.That(source).Contains("public static LocString USER_INTERFACE_FAILURE =");
 
         await AssertClassContainsLocStrings(source, "SIDESCREEN", IntentionalSideScreenFieldNames);
@@ -509,7 +511,7 @@ public sealed class IntentionalRuntimeContractTests
         await AssertPublicMemberNamesAreIntentional(
             publicSurface,
             "STRINGS.DELIVERY_TEMPERATURE_LIMIT",
-            ["GAMEPLAY_FAILURE", "USER_INTERFACE_FAILURE"]);
+            ["BUTTON_BACK_TO_MAIN_MENU", "GAMEPLAY_FAILURE", "GAMEPLAY_FAILURE_TITLE", "USER_INTERFACE_FAILURE"]);
         await AssertPublicMemberNamesAreIntentional(
             publicSurface,
             "STRINGS.DELIVERY_TEMPERATURE_LIMIT+SIDESCREEN",

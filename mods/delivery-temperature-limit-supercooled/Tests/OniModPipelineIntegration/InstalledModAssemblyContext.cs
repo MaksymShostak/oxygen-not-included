@@ -8,9 +8,9 @@ internal sealed class InstalledModAssemblyContext : AssemblyLoadContext, IDispos
 {
     private readonly string managed = Environment.GetEnvironmentVariable("ONI_MANAGED_ASSEMBLY_DIRECTORY")!;
     internal Assembly Candidate { get; }
-    internal InstalledModAssemblyContext() : this(FindBuild()) { }
+    internal InstalledModAssemblyContext(bool isCollectible = true) : this(FindBuild(), isCollectible) { }
 
-    internal InstalledModAssemblyContext(string path) : base("InstalledModContracts", isCollectible: true) =>
+    internal InstalledModAssemblyContext(string path, bool isCollectible = true) : base("InstalledModContracts", isCollectible) =>
         Candidate = LoadFromAssemblyPath(path);
 
     private static string FindBuild()
@@ -28,5 +28,9 @@ internal sealed class InstalledModAssemblyContext : AssemblyLoadContext, IDispos
         return File.Exists(path) ? LoadFromAssemblyPath(path) : null;
     }
 
-    public void Dispose() => Unload();
+    public void Dispose()
+    {
+        if (IsCollectible)
+            Unload();
+    }
 }

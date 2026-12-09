@@ -23,16 +23,7 @@ namespace DeliveryTemperatureLimit
         internal static void GameOnPrefabInitPrefix(Game __instance)
         {
             if (__instance == null) return;
-            try
-            {
-                if (__instance.gameObject.AddOrGet<RuntimeFailureNotification>() == null)
-                    throw new InvalidOperationException("Runtime warning component could not be created.");
-            }
-            catch (Exception exception)
-            {
-                DeliveryTemperatureSupportReporter.Record("DTL-WARNING-UNAVAILABLE",
-                    SupportDiagnosticSeverity.Error, "Runtime warnings are unavailable; failures will be logged.", exception);
-            }
+            RuntimeFailureNotification.EnsureInstalled(__instance);
             try
             {
                 if (DeliveryTemperatureGameSessionHost.RuntimeFailure.HasFailed) return;

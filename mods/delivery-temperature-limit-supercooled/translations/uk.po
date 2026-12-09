@@ -14,12 +14,26 @@ msgstr ""
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 "X-Review-Status: Native-speaker and in-game review pending\n"
 
+#. STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE
+#. TRANSLATORS: Warning title shown when delivery temperature limits are disabled for the current launch.
+#. Translation review: AI-generated; native-speaker and in-game review pending.
+msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE"
+msgid "Delivery temperature limits are off"
+msgstr "Обмеження температури для доставки вимкнено"
+
 #. STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE
-#. TRANSLATORS: Delivery filtering has stopped; saved settings remain intact. Keep Player.log unchanged.
+#. TRANSLATORS: Make a safe copy of the colony save before continuing. Overwriting the original may erase temperature limits configured on buildings.
 #. Translation review: AI-generated; native-speaker and in-game review pending.
 msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE"
-msgid "Delivery Temperature Limit encountered an error. Temperature limits are no longer enforced until you restart the game. Your saved limits have been retained. See Player.log for details."
-msgstr "У Delivery Temperature Limit сталася помилка. Обмеження температури не застосовуватимуться до перезапуску гри. Ваші збережені обмеження збережено. Докладні відомості дивіться у файлі Player.log."
+msgid "Make a copy of your colony save before you continue. Saving over the original could erase the temperature limits you set on buildings."
+msgstr "Перш ніж продовжити, зробіть копію збереження своєї колонії. Якщо перезаписати початкове збереження, може бути втрачено обмеження температури, задані для будівель."
+
+#. STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU
+#. TRANSLATORS: This button dismisses the warning and reveals the existing main menu.
+#. Translation review: AI-generated; native-speaker and in-game review pending.
+msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU"
+msgid "Back to main menu"
+msgstr "Повернутися до головного меню"
 
 #. STRINGS.DELIVERY_TEMPERATURE_LIMIT.USER_INTERFACE_FAILURE
 #. TRANSLATORS: UI controls are unavailable; existing limits are unchanged. Keep Player.log unchanged.

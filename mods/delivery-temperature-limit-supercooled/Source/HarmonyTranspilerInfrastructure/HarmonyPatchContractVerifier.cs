@@ -216,10 +216,11 @@ namespace DeliveryTemperatureLimit
             return candidates[matchingCandidateIndex];
         }
 
-        internal static bool VerifyKleiAuthority(
+        internal static ActiveHarmonyPrefixDescriptor? FindUnpermittedSkippingPrefix(
             MethodBase targetMethod,
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePatches,
-            IReadOnlyCollection<string> permittedSkippingPrefixOwners)
+            IReadOnlyCollection<string> permittedSkippingPrefixOwners,
+            ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
         {
             if (targetMethod == null)
             {
@@ -260,15 +261,20 @@ namespace DeliveryTemperatureLimit
                     continue;
                 }
 
-                if (!ContainsExactOwner(
+                bool matchesVerifiedVeto = verifiedVeto != null &&
+                    Equals(activePatch.TargetMethod, verifiedVeto.TargetMethod) &&
+                    Equals(activePatch.PrefixMethod, verifiedVeto.PrefixMethod) &&
+                    string.Equals(activePatch.HarmonyOwner, verifiedVeto.HarmonyOwner,
+                        StringComparison.Ordinal);
+                if (!matchesVerifiedVeto && !ContainsExactOwner(
                         permittedSkippingPrefixOwners,
                         activePatch.HarmonyOwner))
                 {
-                    return false;
+                    return activePatch;
                 }
             }
 
-            return true;
+            return null;
         }
 
         private static MethodInfo RequireMethod(

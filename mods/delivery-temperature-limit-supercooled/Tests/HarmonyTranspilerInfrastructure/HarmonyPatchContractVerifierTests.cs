@@ -667,18 +667,18 @@ public sealed class HarmonyPatchContractVerifierTests
     }
 
     [Test]
-    public async Task VerifyKleiAuthority_WhenNoSkippingPrefixExists_ReturnsTrue()
+    public async Task FindUnpermittedSkippingPrefix_WhenNoSkippingPrefixExists_ReturnsNull()
     {
-        var result = HarmonyPatchContractVerifier.VerifyKleiAuthority(
+        var result = HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
             (await RequireFixtureMethod(nameof(HarmonyAuthorityFixture.KleiTarget))),
             Array.Empty<ActiveHarmonyPrefixDescriptor>(),
             Array.Empty<string>());
 
-        await Assert.That(result).IsTrue();
+        await Assert.That(result).IsNull();
     }
 
     [Test]
-    public async Task VerifyKleiAuthority_WhenOnlyPermittedSkippingOwnerExists_ReturnsTrue()
+    public async Task FindUnpermittedSkippingPrefix_WhenOnlyPermittedSkippingOwnerExists_ReturnsNull()
     {
         var targetMethod = await RequireFixtureMethod(
             nameof(HarmonyAuthorityFixture.KleiTarget));
@@ -691,16 +691,16 @@ public sealed class HarmonyPatchContractVerifierTests
                 priority: 400)),
         };
 
-        var result = HarmonyPatchContractVerifier.VerifyKleiAuthority(
+        var result = HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
             targetMethod,
             activePatches,
             new[] { "permitted.owner" });
 
-        await Assert.That(result).IsTrue();
+        await Assert.That(result).IsNull();
     }
 
     [Test]
-    public async Task VerifyKleiAuthority_WhenForeignSkippingPrefixExists_ReturnsFalse()
+    public async Task FindUnpermittedSkippingPrefix_WhenForeignSkippingPrefixExists_ReturnsIt()
     {
         var targetMethod = await RequireFixtureMethod(
             nameof(HarmonyAuthorityFixture.KleiTarget));
@@ -713,16 +713,16 @@ public sealed class HarmonyPatchContractVerifierTests
                 priority: 0)),
         };
 
-        var result = HarmonyPatchContractVerifier.VerifyKleiAuthority(
+        var result = HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
             targetMethod,
             activePatches,
             new[] { "permitted.owner" });
 
-        await Assert.That(result).IsFalse();
+        await Assert.That(result).IsSameReferenceAs(activePatches[0]);
     }
 
     [Test]
-    public async Task VerifyKleiAuthority_WhenForeignNonSkippingPrefixExists_ReturnsTrue()
+    public async Task FindUnpermittedSkippingPrefix_WhenForeignNonSkippingPrefixExists_ReturnsNull()
     {
         var targetMethod = await RequireFixtureMethod(
             nameof(HarmonyAuthorityFixture.KleiTarget));
@@ -735,16 +735,16 @@ public sealed class HarmonyPatchContractVerifierTests
                 priority: 0)),
         };
 
-        var result = HarmonyPatchContractVerifier.VerifyKleiAuthority(
+        var result = HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
             targetMethod,
             activePatches,
             Array.Empty<string>());
 
-        await Assert.That(result).IsTrue();
+        await Assert.That(result).IsNull();
     }
 
     [Test]
-    public async Task VerifyKleiAuthority_WhenSkippingPrefixTargetsAnotherMethod_ReturnsTrue()
+    public async Task FindUnpermittedSkippingPrefix_WhenSkippingPrefixTargetsAnotherMethod_ReturnsNull()
     {
         var activePatches = new[]
         {
@@ -756,16 +756,16 @@ public sealed class HarmonyPatchContractVerifierTests
                 priority: 0)),
         };
 
-        var result = HarmonyPatchContractVerifier.VerifyKleiAuthority(
+        var result = HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
             (await RequireFixtureMethod(nameof(HarmonyAuthorityFixture.KleiTarget))),
             activePatches,
             Array.Empty<string>());
 
-        await Assert.That(result).IsTrue();
+        await Assert.That(result).IsNull();
     }
 
     [Test]
-    public async Task VerifyKleiAuthority_WhenSeveralPrioritiesExist_DoesNotInferAuthorityFromOrder()
+    public async Task FindUnpermittedSkippingPrefix_WhenSeveralPrioritiesExist_FindsTheUnpermittedOwner()
     {
         var targetMethod = await RequireFixtureMethod(
             nameof(HarmonyAuthorityFixture.KleiTarget));
@@ -788,16 +788,16 @@ public sealed class HarmonyPatchContractVerifierTests
                 priority: int.MinValue)),
         };
 
-        var result = HarmonyPatchContractVerifier.VerifyKleiAuthority(
+        var result = HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
             targetMethod,
             activePatches,
             new[] { "permitted.owner" });
 
-        await Assert.That(result).IsFalse();
+        await Assert.That(result).IsSameReferenceAs(activePatches[2]);
     }
 
     [Test]
-    public async Task VerifyKleiAuthority_WhenOwnerDiffersOnlyByCase_ReturnsFalse()
+    public async Task FindUnpermittedSkippingPrefix_WhenOwnerDiffersOnlyByCase_ReturnsIt()
     {
         var targetMethod = await RequireFixtureMethod(
             nameof(HarmonyAuthorityFixture.KleiTarget));
@@ -810,12 +810,12 @@ public sealed class HarmonyPatchContractVerifierTests
                 priority: 0)),
         };
 
-        var result = HarmonyPatchContractVerifier.VerifyKleiAuthority(
+        var result = HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
             targetMethod,
             activePatches,
             new[] { "permitted.owner" });
 
-        await Assert.That(result).IsFalse();
+        await Assert.That(result).IsSameReferenceAs(activePatches[0]);
     }
 
     [Test]

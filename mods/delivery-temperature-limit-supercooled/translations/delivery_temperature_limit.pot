@@ -11,10 +11,22 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "X-Generator: Poedit\n"
 
+#. STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE
+#. TRANSLATORS: Warning title shown when delivery temperature limits are disabled for the current launch.
+msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE"
+msgid "Delivery temperature limits are off"
+msgstr ""
+
 #. STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE
-#. TRANSLATORS: Delivery filtering has stopped; saved settings remain intact. Keep Player.log unchanged.
+#. TRANSLATORS: Make a safe copy of the colony save before continuing. Overwriting the original may erase temperature limits configured on buildings.
 msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE"
-msgid "Delivery Temperature Limit encountered an error. Temperature limits are no longer enforced until you restart the game. Your saved limits have been retained. See Player.log for details."
+msgid "Make a copy of your colony save before you continue. Saving over the original could erase the temperature limits you set on buildings."
+msgstr ""
+
+#. STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU
+#. TRANSLATORS: This button dismisses the warning and reveals the existing main menu.
+msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU"
+msgid "Back to main menu"
 msgstr ""
 
 #. STRINGS.DELIVERY_TEMPERATURE_LIMIT.USER_INTERFACE_FAILURE

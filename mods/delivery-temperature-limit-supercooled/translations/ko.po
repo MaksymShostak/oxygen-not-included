@@ -14,12 +14,26 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "POT Version: 2.0\n"
 
+#. STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE
+#. TRANSLATORS: Warning title shown when delivery temperature limits are disabled for the current launch.
+#. Translation review: AI-generated; native-speaker and in-game review pending.
+msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE"
+msgid "Delivery temperature limits are off"
+msgstr "배송 온도 제한이 비활성화되었습니다"
+
 #. STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE
-#. TRANSLATORS: Delivery filtering has stopped; saved settings remain intact. Keep Player.log unchanged.
+#. TRANSLATORS: Make a safe copy of the colony save before continuing. Overwriting the original may erase temperature limits configured on buildings.
 #. Translation review: AI-generated; native-speaker and in-game review pending.
 msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE"
-msgid "Delivery Temperature Limit encountered an error. Temperature limits are no longer enforced until you restart the game. Your saved limits have been retained. See Player.log for details."
-msgstr "Delivery Temperature Limit에서 오류가 발생했습니다. 게임을 다시 시작할 때까지 온도 제한이 적용되지 않습니다. 저장된 제한은 유지됩니다. 자세한 내용은 Player.log를 확인하세요."
+msgid "Make a copy of your colony save before you continue. Saving over the original could erase the temperature limits you set on buildings."
+msgstr "계속하기 전에 식민지 저장 파일의 사본을 만드세요. 원본에 덮어쓰면 건물에 설정한 온도 제한이 사라질 수 있습니다."
+
+#. STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU
+#. TRANSLATORS: This button dismisses the warning and reveals the existing main menu.
+#. Translation review: AI-generated; native-speaker and in-game review pending.
+msgctxt "STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU"
+msgid "Back to main menu"
+msgstr "메인 메뉴로 돌아가기"
 
 #. STRINGS.DELIVERY_TEMPERATURE_LIMIT.USER_INTERFACE_FAILURE
 #. TRANSLATORS: UI controls are unavailable; existing limits are unchanged. Keep Player.log unchanged.

@@ -162,8 +162,7 @@ namespace DeliveryTemperatureLimit
         {
             if (!__result)
             {
-                // A temperature check may only narrow Klei's decision; it must
-                // never resurrect a candidate rejected by the original method.
+                // Preserve both Klei's rejection and a compatible prefix's veto.
                 return;
             }
 

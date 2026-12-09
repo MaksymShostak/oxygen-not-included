@@ -24,7 +24,8 @@ namespace DeliveryTemperatureLimit
             RuntimeAuthorityRequirementKind kind,
             string? requiredHarmonyOwner,
             MethodInfo? requiredPrefixMethod,
-            IEnumerable<string> permittedSkippingPrefixOwners)
+            IEnumerable<string> permittedSkippingPrefixOwners,
+            ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
         {
             TargetMethod = targetMethod ??
                 throw new ArgumentNullException(nameof(targetMethod));
@@ -41,6 +42,17 @@ namespace DeliveryTemperatureLimit
             RequiredPrefixMethod = requiredPrefixMethod;
             PermittedSkippingPrefixOwners = CopyDistinctOwners(
                 permittedSkippingPrefixOwners);
+            if (verifiedVeto != null &&
+                (kind != RuntimeAuthorityRequirementKind.KleiOriginal ||
+                    !Equals(targetMethod, verifiedVeto.TargetMethod) ||
+                    verifiedVeto.PrefixMethod.ReturnType != typeof(bool)))
+            {
+                throw new ArgumentException(
+                    "A verified veto must be a bool prefix on this exact Klei target.",
+                    nameof(verifiedVeto));
+            }
+
+            VerifiedVeto = verifiedVeto;
             ValidateReplacementEvidence();
         }
 
@@ -53,6 +65,8 @@ namespace DeliveryTemperatureLimit
         internal MethodInfo? RequiredPrefixMethod { get; }
 
         internal IReadOnlyList<string> PermittedSkippingPrefixOwners { get; }
+
+        internal ActiveHarmonyPrefixDescriptor? VerifiedVeto { get; }
 
         private static IReadOnlyList<string> CopyDistinctOwners(
             IEnumerable<string> owners)
