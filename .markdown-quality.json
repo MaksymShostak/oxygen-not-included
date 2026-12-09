@@ -8,6 +8,21 @@
     "**/[Bb]in/**",
     "**/[Oo]bj/**",
     "packages/**",
-    "lib/**"
+    "lib/**",
+    "docs/plans/2026-08-27-oni-mod-pipeline-implementation.md",
+    "docs/plans/2026-08-29-delivery-temperature-limit-performance-rewrite.md",
+    "docs/plans/2026-08-31-temperature-limit-support-reporting-and-community.md",
+    "docs/plans/2026-09-01-temperature-limit-activation-failure-response.md",
+    "docs/plans/2026-09-01-temperature-limit-harmony-lifecycle-integration.md",
+    "docs/plans/2026-09-01-temperature-limit-pure-activation-core.md",
+    "docs/plans/2026-10-05-python-performance-improvements.md",
+    "docs/plans/2026-10-06-proportionate-github-actions.md",
+    "docs/plans/2026-10-08-github-actions-artifact-retention.md",
+    "docs/plans/2026-11-30-oni-retail-player-automation.md",
+    "docs/reviews/delivery-temperature-limit-steam-copy-review.md",
+    "docs/specs/2026-08-27-oni-mod-pipeline-design.md",
+    "docs/specs/2026-08-29-delivery-temperature-limit-performance-rewrite-design.md",
+    "docs/specs/2026-08-31-temperature-limit-lifecycle-contained-activation-design.md",
+    "docs/specs/2026-09-11-bbcode-readme-consumer.md"
   ]
 }
