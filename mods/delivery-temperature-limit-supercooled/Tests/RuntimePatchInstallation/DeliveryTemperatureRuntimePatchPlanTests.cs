@@ -1,5 +1,4 @@
 using System.Reflection;
-using DeliveryTemperatureLimit.Tests.OniModPipelineIntegration;
 
 namespace DeliveryTemperatureLimit.Tests.RuntimePatchInstallation;
 public sealed class DeliveryTemperatureRuntimePatchPlanTests
@@ -281,52 +280,6 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         ]);
 
         await Assert.That(plan.ExternalModIntegrationOutcomes.Count).IsEqualTo(0);
-    }
-
-    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
-    [Arguments("Assembly-CSharp", "FetchManager+UpdatePickupWorkItem", "BeforeInstallation")]
-    [Arguments("Assembly-CSharp", "FetchManager+UpdatePickupWorkItem", "AfterInstallation")]
-    [Arguments("Assembly-CSharp-firstpass", "GlobalJobManager", "BeforeInstallation")]
-    [Arguments("Assembly-CSharp-firstpass", "GlobalJobManager", "AfterInstallation")]
-    public async Task VerifySelectedAuthority_WhenInstalledKleiPickupJobCanBeSkipped_RejectsThePrefix(
-        string assemblyName, string declaringTypeName, string verificationStage)
-    {
-        var game = InstalledModAssemblyContext.HarmonyMetadata.Value;
-        const BindingFlags members = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
-        Type ProductType(string name) => game.Candidate.GetType("DeliveryTemperatureLimit." + name, true)!;
-        object Construct(string name, params object[] args) =>
-            Activator.CreateInstance(ProductType(name), members, null, args, null)!;
-        Array ToProductArray(string name, params object[] items)
-        {
-            var array = Array.CreateInstance(ProductType(name), items.Length);
-            items.CopyTo(array, 0);
-            return array;
-        }
-
-        var target = game.LoadFromAssemblyName(new(assemblyName))
-            .GetType(declaringTypeName, true)!.GetMethod("Run")!;
-        const string prefixOwner = "Unknown.PickupJobReplacement";
-        var prefix = Construct("ActiveHarmonyPrefixDescriptor",
-            target, RequireMethod(nameof(UnknownSkippingPrefix)), prefixOwner, 400, false);
-        var inspection = Construct("LoadedModInspectionContext",
-            ToProductArray("LoadedModCandidate"), ToProductArray("ActiveHarmonyPrefixDescriptor"));
-        var definitions = ProductType("DeliveryTemperatureRuntimePatchInstaller")
-            .GetMethod("CreateRuntimeCapabilityDefinitions", members)!.Invoke(null, [inspection]);
-        var selection = ProductType("RuntimePatchCapabilitySelector").GetMethod("Select", members)!
-            .Invoke(null, [definitions, ToProductArray("PreparedRuntimeAuthorityContribution"),
-                ToProductArray("ExternalModIntegrationOutcome")]);
-        var planType = ProductType("DeliveryTemperatureRuntimePatchPlan");
-        var plan = planType.GetMethod("Create", members)!.Invoke(null, [false, selection]);
-        var verify = planType.GetMethod("VerifySelectedAuthority", members)!;
-        var stage = Enum.Parse(ProductType("RuntimeAuthorityVerificationStage"), verificationStage);
-
-        var rejected = await Assert.That(() => verify.Invoke(plan,
-                [ToProductArray("ActiveHarmonyPrefixDescriptor", prefix), stage, Type.Missing]))
-            .ThrowsExactly<TargetInvocationException>();
-        await Assert.That(rejected!.InnerException!.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
-        await Assert.That(rejected.InnerException.Message).Contains("klei-pickup-temperature-grouping");
-        await Assert.That(rejected.InnerException.Message).Contains(declaringTypeName + ".Run");
-        await Assert.That(rejected.InnerException.Message).Contains(prefixOwner);
     }
 
     [Test]

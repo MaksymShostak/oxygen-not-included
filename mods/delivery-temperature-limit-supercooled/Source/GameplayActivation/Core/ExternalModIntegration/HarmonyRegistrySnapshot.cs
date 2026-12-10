@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 
 namespace DeliveryTemperatureLimit
@@ -14,25 +13,17 @@ namespace DeliveryTemperatureLimit
     internal sealed class HarmonyRegistrySnapshot
     {
         private readonly IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget;
-        private readonly Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper;
-        private readonly IEnumerable<MethodBase> targets;
 
         internal HarmonyRegistrySnapshot(
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget,
-            Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper = null,
-            IEnumerable<MethodBase>? wrapperTargets = null)
+            IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget)
         {
             ActivePrefixes = activePrefixes;
             this.byTarget = byTarget;
-            this.verifyPickupWrapper = verifyPickupWrapper;
-            targets = wrapperTargets == null ? byTarget.Keys : byTarget.Keys.Union(wrapperTargets);
         }
 
         internal IReadOnlyList<ActiveHarmonyPrefixDescriptor> ActivePrefixes { get; }
-        internal IEnumerable<MethodBase> Targets => targets;
-        internal bool VerifyPickupWrapper(MethodBase target, IReadOnlyList<HarmonyPatchContractBinding> bindings,
-            MethodInfo? offsetTranspiler = null) => verifyPickupWrapper?.Invoke(target, bindings, offsetTranspiler) == true;
+        internal IEnumerable<MethodBase> Targets => byTarget.Keys;
 
 
         internal IReadOnlyList<HarmonyRegistration> Read(MethodBase target) =>

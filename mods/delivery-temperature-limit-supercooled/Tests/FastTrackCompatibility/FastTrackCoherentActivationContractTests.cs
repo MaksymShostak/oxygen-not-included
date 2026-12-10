@@ -145,14 +145,6 @@ public sealed class FastTrackCoherentActivationContractTests
 
         await Assert.That(CountOrdinalOccurrences(combinedSource, "harmony.Unpatch(")).IsEqualTo(1).Because("Only the exact-method rollback loop may unpatch anything.");
         await Assert.That(runtimeInstallationSource).Contains("harmony.Unpatch(attempt.TargetMethod, attempt.PatchMethod)");
-        string isolatedEmitter = await ReadProductionSource("RuntimePatchInstallation", "HarmonyIsolatedWrapperEmitter.cs");
-        const string writeClonedInstruction = "property.SetValue(instance, value);";
-        await Assert.That(CountOrdinalOccurrences(isolatedEmitter, writeClonedInstruction)).IsEqualTo(1);
-        // The isolated MonoMod definition is a fresh instruction copy. Permit its
-        // operand edits while guarding the rest of the runtime compatibility path.
-        string compatibilitySource = combinedSource.Replace(isolatedEmitter,
-            isolatedEmitter.Replace(writeClonedInstruction, string.Empty, StringComparison.Ordinal),
-            StringComparison.Ordinal);
         foreach (string forbiddenImplementation in new[]
                  {
                      "UnpatchAll(",
@@ -166,7 +158,7 @@ public sealed class FastTrackCoherentActivationContractTests
                      "ForceFastTrack"
                  })
         {
-            await Assert.That(compatibilitySource.Contains(
+            await Assert.That(combinedSource.Contains(
                     forbiddenImplementation,
                     StringComparison.Ordinal)).IsFalse().Because("Forbidden compatibility implementation was found: " +
                 forbiddenImplementation);

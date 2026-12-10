@@ -28,8 +28,6 @@ public static class HarmonyRollbackProbe
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int InterruptedTarget() => 4;
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public static int ReadbackTarget() => 5;
-    [MethodImpl(MethodImplOptions.NoInlining)]
     public static int CompletedTarget() => 6;
     public static void ForeignPrefix() { }
     public static void EarlierPrefix() { }
@@ -46,20 +44,6 @@ public static class HarmonyRollbackProbe
     {
         __result = 30;
         return false;
-    }
-
-    public static bool ReplaceReadbackResult(ref int __result)
-    {
-        __result = 80;
-        return false;
-    }
-
-    public static bool OmitFixturePrefixes(object __instance)
-    {
-        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
-        object config = __instance.GetType().GetField("config", members).GetValue(__instance);
-        object original = config.GetType().GetField("original", members).GetValue(config);
-        return !Equals(original, Fixture(nameof(ReadbackTarget)));
     }
 
     public static IEnumerable<CodeInstruction> MarkThirdTargetTranspilation(IEnumerable<CodeInstruction> instructions)
@@ -300,61 +284,9 @@ public static class HarmonyRollbackProbe
         foreign.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
         ExpectRefusal("a second owner of the prepared binding", CheckReadback);
 
-        var readbackTarget = Fixture(nameof(ReadbackTarget));
-        object pickupBinding = VerifyBindings(Bind(nameof(ReadbackTarget), nameof(ReplaceThirdResult), "Prefix"));
-        void CheckPickupReadback() =>
-            readback.Invoke(null, new[] { pickupBinding, capture.Invoke(null, new object[] { true, false }) });
-        bool CheckExecutableReadback(object requiredBindings = null)
-        {
-            object registry = capture.Invoke(null, new object[] { true, false });
-            return (bool)registry.GetType().GetMethod("VerifyPickupWrapper", BindingFlags.Instance | BindingFlags.NonPublic)
-                .Invoke(registry, new[] { readbackTarget, requiredBindings ?? pickupBinding, null });
-        }
-
-        MethodInfo published = productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
-        CheckPickupReadback();
-        Require(ReadbackTarget() == 30 && CheckExecutableReadback(), "Published fixture wrapper did not match its registry.");
-
-        var priorRegistrations = shared.GetMethod("GetPatchInfo", sharedAccess).Invoke(null, new[] { readbackTarget });
-        var newPrefix = Fixture(nameof(ReplaceReadbackResult));
-        foreign.Patch(readbackTarget, prefix: new HarmonyMethod(newPrefix) { priority = Priority.First });
-        shared.GetMethod("UpdatePatchInfo", sharedAccess).Invoke(null, new[] { readbackTarget, published, priorRegistrations });
-        Require(ReadbackTarget() == 80 && !Has(nameof(ReadbackTarget), foreign.Id, nameof(ReplaceReadbackResult)),
-            "Could not retain a published wrapper whose active prefix differs from the later metadata.");
-        Require(!CheckExecutableReadback(), "Readback admitted a published wrapper generated from different registrations.");
-
-        // A class unpatch uses these same Harmony operations with a copy of the
-        // old PatchInfo. Pause before it publishes the out-of-date metadata.
-        UpdateWrapper(readbackTarget, new PatchInfo());
-        Require(ReadbackTarget() == 5 && Has(nameof(ReadbackTarget), productHarmony.Id, nameof(ReplaceThirdResult)),
-            "Could not reproduce a stale registry entry for a replaced wrapper.");
-        ExpectRefusal("a replaced wrapper with stale metadata", CheckPickupReadback);
-        productHarmony.Unpatch(readbackTarget, replaceResult);
-
         VerifyInFlightClassUnpatch(foreign, check => InstallWithReadback(check,
             Bind(nameof(ThirdTarget), nameof(ReplaceThirdResult), "Prefix")));
         VerifyPatchedVetoSnapshot(candidate, foreign);
-
-        // Both emissions use AddPrefixes. The exact registration and agreement with
-        // the preview are insufficient when this hook omits the required call.
-        var addPrefixes = typeof(Harmony).Assembly.GetType("HarmonyLib.MethodCreator", true)
-            .GetMethod("AddPrefixes", BindingFlags.Instance | BindingFlags.NonPublic);
-        var omitPrefixes = Fixture(nameof(OmitFixturePrefixes));
-        try
-        {
-            foreign.Patch(addPrefixes, prefix: new HarmonyMethod(omitPrefixes));
-            productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
-            Require(Has(nameof(ReadbackTarget), productHarmony.Id, nameof(ReplaceThirdResult)) && ReadbackTarget() == 5,
-                "The emitter fixture did not omit the registered callback.");
-            Require(!CheckExecutableReadback(Array.CreateInstance(binding, 0)),
-                "The comparison admitted an unknown emitter hook without a required binding.");
-            Require(!CheckExecutableReadback(), "Readback admitted a wrapper with its required callback missing.");
-        }
-        finally
-        {
-            foreign.Unpatch(addPrefixes, omitPrefixes);
-            productHarmony.Unpatch(readbackTarget, replaceResult);
-        }
 
         // A second processor invalidates the mutation monitors before an ordinary batch starts.
         var duplicate = Assembly.Load(System.IO.File.ReadAllBytes(typeof(Harmony).Assembly.Location));

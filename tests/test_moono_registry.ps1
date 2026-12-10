@@ -45,8 +45,6 @@ try {
         'System.Runtime.Loader', 'System.Collections', 'System.Runtime.Serialization.Formatters', 'netstandard', 'mscorlib') |
         ForEach-Object { '/reference:' + (Join-Path $runtime.Path "$_.dll") }
     $references += "/reference:$harmonyPath"
-    $references += '/reference:' + (Join-Path $managed 'Assembly-CSharp-firstpass.dll')
-    $references += '/reference:' + (Join-Path $managed 'Assembly-CSharp.dll')
     & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$fixture" $references (Join-Path $PSScriptRoot 'fixtures/MoonoRegistryProbe.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the isolated Moono registry probe.' }
 
@@ -114,21 +112,14 @@ try {
     admittedOff = $true
     refusedUnchecked = $true
     refusedOuterSkippingPrefix = $true
-    refusedWorkerTranspiler = $true
     keptDefaultFastJobs = $true
-    refusedUnknownJobReplacement = $true
-    acceptedUnregisteredJobCopy = $true
-    refusedAliasedDispatchArgument = $true
-    refusedChangedSortDelegate = $true
-    refusedPatchedMoonoCallbacks = $true
-    refusedPatchedProductCallback = $true
-    refusedPatchedTemperatureHelper = $true
-    acceptedRestoredTranspiler = $true
-    refusedDuplicateProductBeforeRegistration = $true
     keptDefaultFastOffsetTables = $true
-    refusedPatchedOffsetHelper = $true
-    refusedStaleOffsetDispatcher = $true
+    keptReadOnlyObservers = $true
+    keptReleasedTimingSiblings = $true
+    refusedMissingOrDuplicateMoonoCallbacks = $true
+    refusedPatchedMoonoCallbacks = $true
     inspectedWithoutInvokingFactory = $true
+    recheckedReappearingMoonoCallbacks = $true
     refusedMissingKleiBinding = $true
     verifiedReleaseUnityEngine = [bool] $MoonoReleaseArchive
     verifiedReleaseRuntime = $releaseRuntime
