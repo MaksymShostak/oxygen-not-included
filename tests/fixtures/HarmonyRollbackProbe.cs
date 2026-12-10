@@ -44,6 +44,9 @@ public static class HarmonyRollbackProbe
         var mutationLock = typeof(PatchProcessor).GetField("locker",
             BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
         Require(Monitor.IsEntered(mutationLock), "The batch did not take Harmony's own mutation lock.");
+        var stateLock = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState")
+            .GetField("state", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        Require(Monitor.IsEntered(stateLock), "The batch permits a concurrent class unpatch to read attempted registrations.");
         harmony.Patch(target, prefix: new HarmonyMethod(method));
         if (!Equals(target, Fixture(nameof(SecondTarget))))
             return;
@@ -156,7 +159,7 @@ public static class HarmonyRollbackProbe
             .GetMethod("VerifyInstalledBindings", flags);
         var capture = installer.GetMethod("CaptureHarmonyRegistry", flags);
         object oneBinding = VerifyBindings(Bind(nameof(SecondTarget), nameof(EarlierPrefix), "Prefix"));
-        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true }) });
+        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false }) });
         var earlier = new HarmonyMethod(Fixture(nameof(EarlierPrefix)));
         productHarmony.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
         CheckReadback();
@@ -177,7 +180,7 @@ public static class HarmonyRollbackProbe
 
         bool IsVetoPatched()
         {
-            var registry = collect.Invoke(null, new object[] { false });
+            var registry = collect.Invoke(null, new object[] { false, false });
             var snapshot = (System.Collections.IEnumerable)registry.GetType()
                 .GetProperty("ActivePrefixes", BindingFlags.Instance | hidden).GetValue(registry);
             var registration = snapshot.Cast<object>().Single(descriptor =>

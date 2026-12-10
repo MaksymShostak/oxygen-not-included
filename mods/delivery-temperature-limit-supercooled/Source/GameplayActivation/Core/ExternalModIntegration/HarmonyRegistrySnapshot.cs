@@ -28,8 +28,6 @@ namespace DeliveryTemperatureLimit
         internal IReadOnlyList<HarmonyRegistration> Read(MethodBase target) =>
             byTarget.TryGetValue(target, out IReadOnlyList<HarmonyRegistration>? registrations) && registrations != null
                 ? registrations : Array.Empty<HarmonyRegistration>();
-
-        internal bool IsPatched(MethodBase method) => byTarget.ContainsKey(method);
     }
 
     internal readonly struct HarmonyRegistration

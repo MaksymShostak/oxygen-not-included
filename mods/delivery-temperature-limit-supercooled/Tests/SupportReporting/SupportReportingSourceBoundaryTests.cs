@@ -217,7 +217,7 @@ public sealed class SupportReportingSourceBoundaryTests
         await Assert.That(source).Contains("installedPatchPlan");
         await Assert.That(source).Contains("CreateSupportReportSnapshot");
         await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("FastTrackCompatibilityInspector");
-        await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("CollectActiveHarmonyPrefixDescriptors");
+        await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("CaptureHarmonyRegistry");
     }
 
     [Test]

@@ -30,7 +30,7 @@ namespace DeliveryTemperatureLimit
         private readonly FieldInfo state;
         private readonly FieldInfo active;
         private readonly int off;
-        private readonly HashSet<MethodBase> proofMethods;
+        private readonly HashSet<int> proofMethodTokens;
 
         private MoonoFetchByCellCompatibility(
             ActiveHarmonyPrefixDescriptor registration, MethodInfo managerPrefix, MethodInfo managerPostfix,
@@ -45,7 +45,7 @@ namespace DeliveryTemperatureLimit
             this.state = state;
             this.active = active;
             this.off = off;
-            this.proofMethods = proofMethods;
+            proofMethodTokens = new HashSet<int>(proofMethods.Select(method => method.MetadataToken));
         }
 
         internal static VerifiedYieldingPrefix? Prepare(
@@ -56,10 +56,7 @@ namespace DeliveryTemperatureLimit
             ActiveHarmonyPrefixDescriptor? candidate = null;
             foreach (ActiveHarmonyPrefixDescriptor prefix in activePrefixes)
             {
-                if (!Equals(prefix.TargetMethod, groupTarget) ||
-                    !string.Equals(prefix.HarmonyOwner, Owner, StringComparison.Ordinal) ||
-                    prefix.PrefixMethod.DeclaringType?.FullName != FetchByCellTypeName ||
-                    prefix.PrefixMethod.Name != "GroupPre")
+                if (!Equals(prefix.TargetMethod, groupTarget) || !IsGroupingRegistration(prefix))
                     continue;
 
                 if (candidate != null)
@@ -72,6 +69,19 @@ namespace DeliveryTemperatureLimit
             MoonoFetchByCellCompatibility? proof = TryInspect(candidate);
             return proof == null ? null : new VerifiedYieldingPrefix(candidate,
                 (stage, prefixPresent, registry) => proof.VerifyLive(stage, prefixPresent, registry, bindings));
+        }
+
+        internal static bool IsGroupingRegistration(ActiveHarmonyPrefixDescriptor registration)
+        {
+            if (registration.TargetMethod.DeclaringType != typeof(FetchManager.FetchablesByPrefabId) ||
+                registration.TargetMethod.Name != "UpdatePickups" || registration.HarmonyOwner != Owner ||
+                registration.PrefixMethod.DeclaringType?.FullName != FetchByCellTypeName ||
+                registration.PrefixMethod.Name != "GroupPre")
+                return false;
+
+            ParameterInfo[] parameters = registration.TargetMethod.GetParameters();
+            return parameters.Length == 2 && parameters[0].ParameterType == typeof(Navigator) &&
+                parameters[1].ParameterType == typeof(int);
         }
 
         /// <summary>
@@ -154,10 +164,10 @@ namespace DeliveryTemperatureLimit
             if (!callbacksRemain)
                 return;
 
-            foreach (MethodBase method in proofMethods)
+            foreach (MethodBase target in registry.Targets)
             {
-                if (registry.IsPatched(method))
-                    throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + method.Name);
+                if (IsProofMethod(target))
+                    throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + target.Name);
             }
 
             try
@@ -179,15 +189,19 @@ namespace DeliveryTemperatureLimit
             // A duplicate elsewhere can execute before the approved outer callback.
             int managerPrefixes = 0, managerPostfixes = 0, groupPrefixes = 0, groupPostfixes = 0;
             bool callbacksRemain = false;
+            MethodBase? potentiallySkippedTarget = null;
             foreach (MethodBase target in registry.Targets)
             {
                 foreach (HarmonyRegistration patch in registry.Read(target))
                 {
-                    if (Equals(target, outer) && patch.Kind == HarmonyPatchContractKind.Prefix &&
-                        patch.Method.ReturnType == typeof(bool))
-                        throw Refused(target, "a skipping Harmony prefix can bypass the pickup dispatcher");
+                    // A non-void prefix may also be a factory that returns the effective
+                    // Boolean prefix. Harmony's registration exposes the factory method.
+                    if ((Equals(target, outer) || Equals(target, registration.TargetMethod)) &&
+                        patch.Kind == HarmonyPatchContractKind.Prefix && patch.Method.ReturnType != typeof(void) &&
+                        !Equals(patch.Method, registration.PrefixMethod))
+                        potentiallySkippedTarget = target;
 
-                    callbacksRemain |= proofMethods.Contains(patch.Method);
+                    callbacksRemain |= IsProofMethod(patch.Method);
                     if (!IsDecisionMethod(patch.Method))
                         continue;
 
@@ -224,12 +238,21 @@ namespace DeliveryTemperatureLimit
                 (prefixPresent && (managerPrefixes != 1 || managerPostfixes != 1 || groupPostfixes != 1)))
                 throw Refused(registration.TargetMethod, "Moono's pickup callback registrations are incomplete or duplicated");
 
+            if (callbacksRemain && potentiallySkippedTarget != null)
+                throw Refused(potentiallySkippedTarget, "a skipping Harmony prefix or factory can bypass the pickup path");
+
             return callbacksRemain;
         }
 
         private bool IsDecisionMethod(MethodInfo method) =>
             Equals(method, check) || Equals(method, managerPrefix) || Equals(method, managerPostfix) ||
             Equals(method, groupPostfix) || Equals(method, registration.PrefixMethod);
+
+        // A constructed generic method or declaring type shares its definition's metadata
+        // token. Check both using the actual loaded module that supplied the proof.
+        private bool IsProofMethod(MethodBase method) =>
+            !(method is DynamicMethod) && method.Module.Equals(registration.PrefixMethod.Module) &&
+            proofMethodTokens.Contains(method.MetadataToken);
 
         private static void VerifyInstalledBindings(
             IReadOnlyList<HarmonyPatchContractBinding> bindings, HarmonyRegistrySnapshot registry)

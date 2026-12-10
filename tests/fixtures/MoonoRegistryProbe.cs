@@ -54,7 +54,7 @@ internal static class MoonoRegistryProbe
         InvokeStatic(installer, "PrepareKleiPickupTemperatureGroupingPatches", bindings);
         Require(bindings.Count == 5, "Expected five actual Klei bindings.");
 
-        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true);
+        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false);
         object startupRegistry = CaptureRegistry();
         object prefixes = startupRegistry.GetType().GetProperty("ActivePrefixes", HiddenInstance).GetValue(startupRegistry);
         Type compatibility = ProductType(product, "MoonoFetchByCellCompatibility");
@@ -111,6 +111,12 @@ internal static class MoonoRegistryProbe
         foreign.Unpatch(outer, skipDispatcher);
         Check(after, true);
 
+        MethodInfo skipFactory = typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcherFactory), HiddenStatic);
+        foreign.Patch(outer, new HarmonyMethod(skipFactory));
+        RequireRefusal(after, true, "skipping Harmony prefix or factory");
+        foreign.Unpatch(outer, skipFactory);
+        Check(after, true);
+
         MethodInfo observe = typeof(MoonoRegistryProbe).GetMethod(nameof(Observe), HiddenStatic);
         foreign.Patch(managerPrefix, new HarmonyMethod(observe));
         RequireRefusal(after, true, "Harmony changed Moono proof method");
@@ -130,6 +136,13 @@ internal static class MoonoRegistryProbe
         foreign.Unpatch(managerPostfix, observe);
         Check(after, false);
 
+        moonoHarmony.Unpatch(target, groupPostfix);
+        moonoHarmony.Unpatch(outer, managerPrefix);
+        moonoHarmony.Unpatch(outer, managerPostfix);
+        foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
+        Check(after, false);
+        foreign.Unpatch(outer, skipDispatcher);
+
         object last = bindings[bindings.Count - 1];
         var lastTarget = (MethodBase)bindingType.GetProperty("TargetMethod", HiddenInstance).GetValue(last);
         var lastPatch = (MethodInfo)bindingType.GetProperty("PatchMethod", HiddenInstance).GetValue(last);
@@ -139,6 +152,9 @@ internal static class MoonoRegistryProbe
     }
 
     private static bool SkipDispatcher() => false;
+
+    private static MethodInfo SkipDispatcherFactory(MethodBase original) =>
+        typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcher), HiddenStatic);
 
     private static void Observe() { }
 

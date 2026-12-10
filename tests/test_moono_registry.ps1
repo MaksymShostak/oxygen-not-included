@@ -13,10 +13,12 @@ $managed = (Resolve-Path -LiteralPath $ManagedDirectory).Path
 $moonoPath = (Resolve-Path -LiteralPath $MoonoAssembly).Path
 $harmonyPath = Join-Path $managed '0Harmony.dll'
 $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
-$fixture = Join-Path ([IO.Path]::GetTempPath()) ("oni-moono-registry-" + [guid]::NewGuid().ToString('N') + '.dll')
+$fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) ("oni-moono-registry-" + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path $fixtureDirectory 'MoonoRegistryProbe.dll'
 $oldToolsPath = $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH
 $oldCertificate = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE
 try {
+    [void] [IO.Directory]::CreateDirectory($fixtureDirectory)
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
     $sdk = & $dotnet --version
@@ -45,6 +47,9 @@ try {
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = $oldToolsPath
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = $oldCertificate
     [IO.File]::Delete($fixture)
+    if ([IO.Directory]::Exists($fixtureDirectory)) {
+        [IO.Directory]::Delete($fixtureDirectory)
+    }
 }
 
 [pscustomobject]@{

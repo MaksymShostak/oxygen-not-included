@@ -223,7 +223,9 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Pre-existing registrations sharing a target method with distinct `PatchMethod`s are preserved safely by exact `(TargetMethod, PatchMethod)` rollback, whereas a pre-existing registration already sharing the exact `(TargetMethod, PatchMethod)` pair would be removed by `Unpatch`.
    Detect exact pre-existing `(TargetMethod, PatchMethod)` collisions before patching or treat them as ambiguous ownership: never call `Unpatch` on a pre-existing identical pair, report the residual and withhold the installed plan.
    For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
-   Use the loaded Harmony mutation monitor for the known direct-add path.
+   Hold Harmony’s mutation monitor and then its shared registry monitor for the known installer path.
+   A class unpatch reads the same registry.
+   Holding the shared monitor from preflight through compensation keeps it from copying registrations that exist only during a failed attempt.
    If multiple Harmony copies or an unavailable monitor make exact ownership uncertain, withhold the plan and retain the unresolved registrations for restart.
    Isolate each entry in the rollback loop with its own `try`/`catch` so an unpatch error on one entry never leaks earlier entries or masks the original installation or readback cause; record any residual or rollback error alongside the original cause.
    Keep `FastTrackCoherentActivationContractTests` and `HarmonyRollbackProbe` aligned if `ApplyPreparedPatchesWithExactRollback`’s signature, single-unpatch-site structure or `TryStartAuthorizedGameSession` markers change.
