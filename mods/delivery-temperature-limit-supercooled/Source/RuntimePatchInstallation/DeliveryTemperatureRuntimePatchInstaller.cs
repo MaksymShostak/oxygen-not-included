@@ -192,14 +192,14 @@ namespace DeliveryTemperatureLimit
                     {
                         // Selection may have taken time. Verify and install against
                         // a fresh snapshot while the same Harmony monitors are held.
-                        startupRegistry = ReadHarmonyRegistry(includeOtherKinds: false, discoverMoono: true, startupBoundary);
+                        VerifiedYieldingPrefix? yieldingPrefix = patchPlan.AuthorityRequirements
+                            .Select(requirement => requirement.VerifiedYieldingPrefix)
+                            .SingleOrDefault(prefix => prefix != null);
+                        startupRegistry = ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null, discoverMoono: true, startupBoundary);
                         startupActivePrefixes = startupRegistry.ActivePrefixes;
                         patchPlan.VerifySelectedAuthority(startupActivePrefixes, registry: startupRegistry);
                         HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches = PrepareSelectedRuntimePatches(patchPlan);
 
-                        VerifiedYieldingPrefix? yieldingPrefix = patchPlan.AuthorityRequirements
-                            .Select(requirement => requirement.VerifiedYieldingPrefix)
-                            .SingleOrDefault(prefix => prefix != null);
                         System.Action? verifyInstallation = null;
                         if (yieldingPrefix != null)
                         {
@@ -370,7 +370,6 @@ namespace DeliveryTemperatureLimit
             // Ordinary ONI uses the existing prefix evidence. Additional patch kinds
             // are needed only to prove the live Moono grouping exception.
             includeOtherKinds |= discoverMoono && prefixes.Any(MoonoFetchByCellCompatibility.IsGroupingRegistration);
-            HashSet<MethodBase>? unpublishedWrapperTargets = null;
             IEnumerable<MethodBase>? wrapperTargets = null;
             Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper = null;
             if (includeOtherKinds)
@@ -391,15 +390,13 @@ namespace DeliveryTemperatureLimit
                     registrations.Add(target.Key, targetRegistrations.AsReadOnly());
                 }
 
-                HashSet<MethodBase> unpublished = boundary.ReadUnpublishedWrapperTargets();
-                unpublishedWrapperTargets = unpublished;
-                Dictionary<MethodBase, MethodInfo> wrappers = boundary.ReadPublishedWrappers(unpublished);
+                // Moono can recompile an inlined caller without publishing a patch
+                // record. Compare the applied body even when Harmony has no metadata.
+                Dictionary<MethodBase, MethodInfo> wrappers = boundary.ReadAppliedWrappers();
                 var registryVersions = new Dictionary<MethodBase, byte[]>(boundary.State);
-                wrapperTargets = wrappers.Keys.Concat(unpublished);
+                wrapperTargets = boundary.Detours.Keys.Cast<MethodBase>().ToArray();
                 verifyPickupWrapper = (target, bindings, offsetTranspiler) =>
                 {
-                    if (unpublished.Contains(target))
-                        return false;
                     lock (boundary.Mutation)
                     lock (boundary.State)
                     lock (boundary.Detours)
@@ -414,7 +411,7 @@ namespace DeliveryTemperatureLimit
 
                         bool HasOriginalBody(MethodInfo method)
                         {
-                            if (observed.ContainsKey(method) || unpublished.Contains(method))
+                            if (observed.ContainsKey(method))
                                 return false;
                             registryVersions.TryGetValue(method, out byte[]? methodVersion);
                             wrappers.TryGetValue(method, out MethodInfo? methodWrapper);
@@ -426,8 +423,7 @@ namespace DeliveryTemperatureLimit
                 };
             }
 
-            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations, unpublishedWrapperTargets,
-                verifyPickupWrapper, wrapperTargets);
+            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations, verifyPickupWrapper, wrapperTargets);
         }
 
         private static void AddRegistrations(
@@ -633,6 +629,7 @@ namespace DeliveryTemperatureLimit
                     KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget(),
                     KleiPickupTemperatureGroupingPatches.ResolvePickupWorkerRunTarget(),
                     KleiPickupTemperatureGroupingPatches.ResolvePickupJobRunnerTarget(),
+                    KleiPickupTemperatureGroupingPatches.ResolvePickupNextWorkItemTarget(),
                     collection.Dispatch,
                     collection.Count,
                 })
@@ -1109,7 +1106,7 @@ namespace DeliveryTemperatureLimit
             System.Action<Harmony, HarmonyPatchContractBinding> register,
             System.Action? verifyInstallation)
         {
-            var attemptedPatches = new List<(HarmonyPatchContractBinding Binding, (object? Instance, bool IsApplied) PriorDetour)>(
+            var attemptedPatches = new List<(HarmonyPatchContractBinding Binding, Patch Expected, (object? Instance, bool IsApplied) PriorDetour)>(
                 preparedPatches.Count);
             HarmonyRegistryBoundary? boundary = ResolveRegistryBoundary();
             bool mutationLockTaken = false;
@@ -1146,7 +1143,8 @@ namespace DeliveryTemperatureLimit
 
                     // Registry removal alone cannot establish that the call's
                     // wrapper stopped executing. Retain each pre-call detour.
-                    attemptedPatches.Add((preparedPatch, boundary.ReadDetour(preparedPatch.TargetMethod)));
+                    attemptedPatches.Add((preparedPatch, DescribeExpectedBinding(harmony, preparedPatch),
+                        boundary.ReadDetour(preparedPatch.TargetMethod)));
                     register(harmony, preparedPatch);
                 }
                 verifyInstallation?.Invoke();
@@ -1299,7 +1297,7 @@ namespace DeliveryTemperatureLimit
 
         private static int RollBackExactInstalledMethods(
             Harmony harmony,
-            IReadOnlyList<(HarmonyPatchContractBinding Binding, (object? Instance, bool IsApplied) PriorDetour)> attemptedPatches,
+            IReadOnlyList<(HarmonyPatchContractBinding Binding, Patch Expected, (object? Instance, bool IsApplied) PriorDetour)> attemptedPatches,
             HarmonyRegistryBoundary? boundary)
         {
             int unresolved = 0;
@@ -1307,7 +1305,7 @@ namespace DeliveryTemperatureLimit
                  patchIndex >= 0;
                  patchIndex--)
             {
-                var (attempt, priorDetour) = attemptedPatches[patchIndex];
+                var (attempt, expected, priorDetour) = attemptedPatches[patchIndex];
                 try
                 {
                     if (!HasUniqueLoadedPatchModule(attempt.PatchMethod.Module))
@@ -1323,8 +1321,8 @@ namespace DeliveryTemperatureLimit
                             unresolved++;
                         continue;
                     }
-                    if (boundary == null || matches.Length != 1 || matches[0].Patch.owner != harmony.Id ||
-                        matches[0].Kind != attempt.PatchKind || !boundary.HasPublishedWrapper(attempt.TargetMethod))
+                    if (boundary == null || matches.Length != 1 || matches[0].Kind != attempt.PatchKind ||
+                        !MatchesAttempt(matches[0].Patch, expected) || !boundary.HasPublishedWrapper(attempt.TargetMethod))
                     {
                         unresolved++;
                         continue;
@@ -1342,6 +1340,26 @@ namespace DeliveryTemperatureLimit
             }
             return unresolved;
         }
+
+        private static Patch DescribeExpectedBinding(Harmony harmony, HarmonyPatchContractBinding binding)
+        {
+            Patches? current = Harmony.GetPatchInfo(binding.TargetMethod);
+            // Harmony appends a single patch using the current count for its kind.
+            int index = binding.PatchKind switch
+            {
+                HarmonyPatchContractKind.Prefix => current?.Prefixes.Count ?? 0,
+                HarmonyPatchContractKind.Postfix => current?.Postfixes.Count ?? 0,
+                HarmonyPatchContractKind.Transpiler => current?.Transpilers.Count ?? 0,
+                HarmonyPatchContractKind.Finalizer => current?.Finalizers.Count ?? 0,
+                _ => throw new HarmonyPatchContractViolationException("Unknown prepared Harmony patch kind.")
+            };
+            return new Patch(new HarmonyMethod(binding.PatchMethod), index, harmony.Id);
+        }
+
+        private static bool MatchesAttempt(Patch actual, Patch expected) =>
+            actual.owner == expected.owner && actual.index == expected.index && actual.priority == expected.priority &&
+            actual.debug == expected.debug && actual.before.SequenceEqual(expected.before, StringComparer.Ordinal) &&
+            actual.after.SequenceEqual(expected.after, StringComparer.Ordinal);
 
         private static IEnumerable<(Patch Patch, HarmonyPatchContractKind? Kind)> GetRegistrations(
             HarmonyPatchContractBinding binding)
@@ -1458,19 +1476,12 @@ namespace DeliveryTemperatureLimit
                     return publishedWrappers.TryGetValue(identifiable, out MethodBase original) && Equals(original, method);
             }
 
-            internal HashSet<MethodBase> ReadUnpublishedWrapperTargets()
-            {
-                lock (publishedWrappers)
-                    return new HashSet<MethodBase>(State.Keys.Concat(Detours.Keys.Cast<MethodBase>())
-                        .Where(method => !HasPublishedWrapper(method)));
-            }
-
-            internal Dictionary<MethodBase, MethodInfo> ReadPublishedWrappers(HashSet<MethodBase> unpublished)
+            internal Dictionary<MethodBase, MethodInfo> ReadAppliedWrappers()
             {
                 var result = new Dictionary<MethodBase, MethodInfo>();
                 foreach (DictionaryEntry entry in Detours)
                 {
-                    if (entry.Key is MethodBase method && !unpublished.Contains(method) &&
+                    if (entry.Key is MethodBase method && detourApplied.GetValue(entry.Value) is true &&
                         detourTarget.GetValue(entry.Value) is MethodInfo replacement)
                         result.Add(method, replacement);
                 }

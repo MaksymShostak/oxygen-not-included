@@ -185,6 +185,10 @@ internal static class MoonoRegistryProbe
         foreign.Patch(staticRunner, prefix: new HarmonyMethod(replaceInput));
         RequireRefusal(after, true, "replace a pickup dispatch argument");
         foreign.Unpatch(staticRunner, replaceInput);
+        MethodInfo aliasedInput = typeof(MoonoRegistryProbe).GetMethod(nameof(ReplaceAliasedJobInput), HiddenStatic);
+        foreign.Patch(staticRunner, prefix: new HarmonyMethod(aliasedInput));
+        RequireRefusal(after, true, "replace a pickup dispatch argument");
+        foreign.Unpatch(staticRunner, aliasedInput);
         MethodInfo observeInput = typeof(MoonoRegistryProbe).GetMethod(nameof(ObserveJobInput), HiddenStatic);
         foreign.Patch(staticRunner, prefix: new HarmonyMethod(observeInput));
         Check(after, true);
@@ -202,6 +206,14 @@ internal static class MoonoRegistryProbe
         foreign.Patch(collectionCount, prefix: new HarmonyMethod(skipDispatcher));
         RequireRefusal(after, true, "pickup collection dispatch");
         foreign.Unpatch(collectionCount, skipDispatcher);
+
+        var nextWork = (MethodInfo)InvokeStatic(grouping, "ResolvePickupNextWorkItemTarget");
+        // Moono can compile an unpatched caller without publishing a patch record.
+        typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions", true)
+            .GetMethod("UpdateWrapper", HiddenStatic | BindingFlags.Public)
+            .Invoke(null, new object[] { nextWork, new PatchInfo() });
+        Require(Harmony.GetPatchInfo(nextWork) == null, "The copied job runner unexpectedly has registry metadata.");
+        Check(after, true);
 
         // The metadata can say that the proof method is unpatched even while a
         // previously published replacement still intercepts its execution.
@@ -224,6 +236,29 @@ internal static class MoonoRegistryProbe
         foreign.Patch(equalityHelper, prefix: new HarmonyMethod(skipDispatcher));
         RequireRefusal(after, true, "Harmony changed Supercooled pickup helper", equalityHelper.Name);
         foreign.Unpatch(equalityHelper, skipDispatcher);
+        Check(after, true);
+
+        var sharedKeyResolver = (MethodInfo)InvokeStatic(grouping, "ResolveTemperatureEligibilityClassKeyTarget");
+        foreign.Patch(sharedKeyResolver, prefix: new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "Harmony changed Supercooled pickup helper", sharedKeyResolver.Name);
+        foreign.Unpatch(sharedKeyResolver, skipDispatcher);
+        Check(after, true);
+
+        var comparer = (MethodInfo)InvokeStatic(grouping, "ResolvePickupComparerIncludingPriorityCompareTarget");
+        var replaceResult = typeof(MoonoRegistryProbe).GetMethod(nameof(ReplaceComparison), HiddenStatic);
+        foreign.Patch(comparer, postfix: new HarmonyMethod(replaceResult));
+        RequireRefusal(after, true, "replace the pickup comparison result");
+        foreign.Unpatch(comparer, replaceResult);
+        Check(after, true);
+
+        FieldInfo compareInst = comparer.DeclaringType.GetField("CompareInst", BindingFlags.Public | BindingFlags.Static);
+        object stockComparison = compareInst.GetValue(null);
+        var changedSort = new DynamicMethod("FixtureComparison", typeof(int), comparer.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
+        changedSort.GetILGenerator().Emit(OpCodes.Ldc_I4_0);
+        changedSort.GetILGenerator().Emit(OpCodes.Ret);
+        compareInst.SetValue(null, changedSort.CreateDelegate(compareInst.FieldType));
+        RequireRefusal(after, true, "live pickup sort delegate has changed");
+        compareInst.SetValue(null, stockComparison);
         Check(after, true);
 
         var pickupWorker = (MethodInfo)InvokeStatic(grouping, "ResolvePickupWorkerRunTarget");
@@ -353,6 +388,10 @@ internal static class MoonoRegistryProbe
     private static void Observe() { }
 
     private static void ReplaceJobInput(ref IWorkItemCollection __0) => __0 = null;
+
+    private static void ReplaceAliasedJobInput([HarmonyArgument("__args")] object[] arguments) => arguments[0] = null;
+
+    private static void ReplaceComparison(ref int __result) => __result = 0;
 
     private static void ObserveJobInput(IWorkItemCollection __0) { }
 

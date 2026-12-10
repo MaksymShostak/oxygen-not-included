@@ -54,6 +54,14 @@ public static class HarmonyRollbackProbe
         return false;
     }
 
+    public static bool OmitFixturePrefixes(object __instance)
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        object config = __instance.GetType().GetField("config", members).GetValue(__instance);
+        object original = config.GetType().GetField("original", members).GetValue(config);
+        return !Equals(original, Fixture(nameof(ReadbackTarget)));
+    }
+
     public static IEnumerable<CodeInstruction> MarkThirdTargetTranspilation(IEnumerable<CodeInstruction> instructions)
     {
         markThirdTargetTranspilation?.Invoke();
@@ -99,6 +107,15 @@ public static class HarmonyRollbackProbe
         harmony.Unpatch(target, method);
         harmony.Patch(target, postfix: patch);
         throw new InvalidOperationException("A reentrant fixture changed the patch kind.");
+    }
+
+    public static void InstallPrefixWithDifferentPriority(Harmony harmony, object prepared)
+    {
+        var (target, method) = ReadBinding(prepared);
+        harmony.Patch(target, prefix: new HarmonyMethod(method));
+        harmony.Unpatch(target, method);
+        harmony.Patch(target, prefix: new HarmonyMethod(method) { priority = Priority.First });
+        throw new InvalidOperationException("A reentrant fixture changed the patch priority.");
     }
 
     public static void DetourAndThrowBeforePublication(Harmony harmony, object prepared)
@@ -229,6 +246,12 @@ public static class HarmonyRollbackProbe
             "Exact rollback removed a reentrant same-owner registration of a different kind.");
         own.Unpatch(secondTarget, current);
 
+        Exception reprioritized = InterruptRegistration("a changed registration priority", nameof(InstallPrefixWithDifferentPriority), secondAddition);
+        Require(reprioritized.Message.Contains("require a fresh process") && Harmony.GetPatchInfo(secondTarget)
+            .Prefixes.Any(patch => patch.owner == CandidateOwner && Equals(patch.PatchMethod, current) && patch.priority == Priority.First),
+            "Exact rollback removed a reentrant same-owner prefix with different ordering metadata.");
+        own.Unpatch(secondTarget, current);
+
         var interrupted = Fixture(nameof(InterruptedTarget));
         var replaceResult = Fixture(nameof(ReplaceThirdResult));
         Exception unfinished = InterruptRegistration("an unpublished detour", nameof(DetourAndThrowBeforePublication),
@@ -281,11 +304,11 @@ public static class HarmonyRollbackProbe
         object pickupBinding = VerifyBindings(Bind(nameof(ReadbackTarget), nameof(ReplaceThirdResult), "Prefix"));
         void CheckPickupReadback() =>
             readback.Invoke(null, new[] { pickupBinding, capture.Invoke(null, new object[] { true, false }) });
-        bool CheckExecutableReadback()
+        bool CheckExecutableReadback(object requiredBindings = null)
         {
             object registry = capture.Invoke(null, new object[] { true, false });
             return (bool)registry.GetType().GetMethod("VerifyPickupWrapper", BindingFlags.Instance | BindingFlags.NonPublic)
-                .Invoke(registry, new[] { readbackTarget, pickupBinding, null });
+                .Invoke(registry, new[] { readbackTarget, requiredBindings ?? pickupBinding, null });
         }
 
         MethodInfo published = productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
@@ -311,6 +334,27 @@ public static class HarmonyRollbackProbe
         VerifyInFlightClassUnpatch(foreign, check => InstallWithReadback(check,
             Bind(nameof(ThirdTarget), nameof(ReplaceThirdResult), "Prefix")));
         VerifyPatchedVetoSnapshot(candidate, foreign);
+
+        // Both emissions use AddPrefixes. The exact registration and agreement with
+        // the preview are insufficient when this hook omits the required call.
+        var addPrefixes = typeof(Harmony).Assembly.GetType("HarmonyLib.MethodCreator", true)
+            .GetMethod("AddPrefixes", BindingFlags.Instance | BindingFlags.NonPublic);
+        var omitPrefixes = Fixture(nameof(OmitFixturePrefixes));
+        try
+        {
+            foreign.Patch(addPrefixes, prefix: new HarmonyMethod(omitPrefixes));
+            productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
+            Require(Has(nameof(ReadbackTarget), productHarmony.Id, nameof(ReplaceThirdResult)) && ReadbackTarget() == 5,
+                "The emitter fixture did not omit the registered callback.");
+            Require(CheckExecutableReadback(Array.CreateInstance(binding, 0)),
+                "The comparison without a required binding did not reproduce the omitted callback.");
+            Require(!CheckExecutableReadback(), "Readback admitted a wrapper with its required callback missing.");
+        }
+        finally
+        {
+            foreign.Unpatch(addPrefixes, omitPrefixes);
+            productHarmony.Unpatch(readbackTarget, replaceResult);
+        }
 
         // A second processor invalidates the mutation monitors before an ordinary batch starts.
         var duplicate = Assembly.Load(System.IO.File.ReadAllBytes(typeof(Harmony).Assembly.Location));

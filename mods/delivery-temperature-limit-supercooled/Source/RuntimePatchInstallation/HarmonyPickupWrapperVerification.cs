@@ -46,6 +46,10 @@ namespace DeliveryTemperatureLimit
                 if (prefixes == null || postfixes == null || finalizers == null || transpilers == null)
                     return false;
 
+                if (patches != null && !HarmonyEmittedMethodComparison.HasDirectCalls(active,
+                    GetRequiredCalls(original, patches, bindings)))
+                    return false;
+
                 if (offsetTranspiler != null)
                 {
                     if (transpilers.Count != 1 || !Equals(transpilers[0], offsetTranspiler))
@@ -112,6 +116,44 @@ namespace DeliveryTemperatureLimit
             {
                 return false;
             }
+        }
+
+        private static IReadOnlyCollection<MethodInfo> GetRequiredCalls(MethodBase original, Patches patches,
+            IReadOnlyList<HarmonyPatchContractBinding> bindings)
+        {
+            var required = new HashSet<MethodInfo>();
+            foreach (HarmonyPatchContractBinding binding in bindings)
+            {
+                if (!Equals(binding.TargetMethod, original) || !GetPatches(binding.PatchKind).Any(patch =>
+                    patch.owner == DeliveryTemperatureRuntimePatchInstaller.HarmonyOwner &&
+                    Equals(patch.PatchMethod, binding.PatchMethod)))
+                    continue;
+
+                if (binding.PatchKind != HarmonyPatchContractKind.Transpiler)
+                {
+                    required.Add(binding.PatchMethod);
+                    continue;
+                }
+
+                if (binding.PatchMethod.DeclaringType != typeof(KleiPickupTemperatureGroupingPatches))
+                    continue;
+                if (binding.PatchMethod.Name == nameof(KleiPickupTemperatureGroupingPatches.UpdatePickupsTranspiler) &&
+                    Equals(original, KleiPickupTemperatureGroupingPatches.ResolveFetchablesByPrefabIdUpdatePickupsTarget()))
+                    required.Add(KleiPickupTemperatureGroupingPatches.ResolveHaveSameTemperatureEligibilityClassTarget());
+                if (binding.PatchMethod.Name == nameof(KleiPickupTemperatureGroupingPatches.PickupComparerTranspiler) &&
+                    Equals(original, KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget()))
+                    required.Add(KleiPickupTemperatureGroupingPatches.ResolveCompareTemperatureEligibilityClassesTarget());
+            }
+            return required;
+
+            IEnumerable<Patch> GetPatches(HarmonyPatchContractKind kind) => kind switch
+            {
+                HarmonyPatchContractKind.Prefix => patches.Prefixes,
+                HarmonyPatchContractKind.Postfix => patches.Postfixes,
+                HarmonyPatchContractKind.Transpiler => patches.Transpilers,
+                HarmonyPatchContractKind.Finalizer => patches.Finalizers,
+                _ => Array.Empty<Patch>(),
+            };
         }
 
         private static bool IsMoonoTailRewriter(Patch patch) => patch.owner == "OniMoono.Host.PatchFrames" &&

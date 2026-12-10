@@ -216,16 +216,17 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Preserve the other selected requirements and all existing binding and IL checks.
    Apply the exception only to the exact group update.
    The selected Klei pickup capability also requires the outer dispatcher, `GlobalJobManager.Run(IWorkItemCollection)` and the `UpdatePickupWorkItem.Run` worker that calls the grouping method.
-   Verify the concrete pickup collection’s dispatch and count access and the worker’s call to the exact selected grouping overload.
+   Verify Klei’s next-work-item method, the concrete pickup collection’s dispatch and count access, and the worker’s call to the exact selected grouping overload.
    Refuse unproved skipping prefixes and prefix factories on the selected pickup path even after Moono unregisters.
    FastTrack’s replacement path keeps its existing exact-owner check and therefore intentionally refuses an enabled Moono `fetch-by-cell` prefix until separately qualified.
 2. **Install and observe.**
    Use the current batch of Supercooled-owned patches.
    When Moono’s yielding prefix is observed/admitted at startup, before publishing the installed plan read back all five `klei-pickup-temperature-grouping` bindings (`UpdatePickupsPrefix`, `UpdatePickupsTranspiler`, `UpdatePickupsPostfix` and `UpdatePickupsFinalizer` on `FetchablesByPrefabId.UpdatePickups`, plus `PickupComparerTranspiler` on `PickupComparerIncludingPriority.Compare`) under `HarmonyOwner` from Harmony’s live patch lists, and verify that at least one read-back patch kind is counted by Moono’s verified `GuardedKinds` on a watched target.
    Scope the five-binding readback to launches that observed Moono’s yielding prefix at startup.
-   Verify publication of the active Harmony detours for the selected pickup path at readback and game load.
-   A class unpatch can change the executable wrapper before it publishes metadata or leave a published replacement whose instructions differ from the current registry.
+   Read the active Harmony detours for the selected pickup path at readback and game load.
+   A class unpatch can change the executable wrapper before publishing metadata, and Moono may recompile an unpatched caller without publishing a patch record.
    Compare the actual wrapper’s instructions, resolved operands, locals and exception handlers with an isolated preview built from the captured registry.
+   Independently verify the required Supercooled callbacks appear in the emitted body and that the live sort delegate still calls the selected comparer.
    The preview applies only inspected Supercooled transpilers and a local substitution for the verified offset-table change.
    Use isolated emission when the host hooks Harmony's emitter, preserving the audited tail-call marker and the host’s live dependency records.
    Reuse a successful comparison for the same live replacement and captured registry version.
@@ -243,7 +244,7 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Pre-existing registrations sharing a target method with distinct `PatchMethod`s are preserved safely by exact `(TargetMethod, PatchMethod)` rollback, whereas a pre-existing registration already sharing the exact `(TargetMethod, PatchMethod)` pair would be removed by `Unpatch`.
    Detect exact pre-existing `(TargetMethod, PatchMethod)` collisions before patching or treat them as ambiguous ownership: never call `Unpatch` on a pre-existing identical pair, report the residual and withhold the installed plan.
    For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
-   Match the registered patch kind as well as the method and owner.
+   Match the registered patch kind, method, owner, priority and ordering metadata.
    If metadata has no matching entry for an attempted binding, compare its executable detour with the pre-call observation and report any unproved rollback as requiring a restart.
    Hold Harmony’s mutation, shared registry and detour monitors in that order for the known installer path.
    Refuse to start a patch batch when those monitors are unavailable.
@@ -262,6 +263,7 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Capture one Harmony registry snapshot and run the plan verifier in post-install mode inside `TryStartAuthorizedGameSession`’s `try`/`catch (HarmonyPatchContractViolationException)` boundary so registry and Moono evidence refusals stay scoped to that `Game`.
    For Moono, hold the Harmony monitors from capture through verification and session authorization.
    Refresh live identity, relevant registrations, `active == false`, `state` and live `ignored`.
+   This check covers the listed pickup path and its Harmony entry points in the selected Klei implementation.
    For launches where Moono’s yielding prefix was observed/admitted at startup, accept a previously proved choice with all five Supercooled pickup-grouping bindings still present and either latched `Off` or still awaiting a guaranteed first check (keeping ordinary non-Moono launches on their existing prefix-only check).
    As a lifecycle boundary (matching Klei’s existing `Game.OnPrefabInit` check), Supercooled verifies visibility and owner policy at `Game.OnPrefabInit` and cannot observe foreign unpatching occurring afterward (such as in `Game.OnSpawn`) before the first `FetchManager.UpdatePickups`.
    If Moono’s prefix has gone away, the complete ordinary Klei check and all five Supercooled pickup-grouping readbacks must pass; if that exact startup-verified prefix later reappears on a subsequent distinct `Game`, it must pass the full live `Off` or `Unchecked` proof again.
@@ -409,6 +411,7 @@ Use the existing installed-assembly fixture pattern for synthetic branches and t
 Exercise the released default offset-table transpiler and worker scheduler alongside the yielded grouping callbacks from both inspected releases.
 Reproduce the Unity type forwarding from Moono’s release assemblies in a separate managed probe.
 Exercise duplicate module instances, callback inspection with a foreign transpiler factory, and a published executable wrapper whose pickup job differs from the verified registrations.
+Include an equivalent host copy with no patch metadata, a writable Harmony argument alias and a changed native comparer delegate.
 Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of Harmony and Klei references, and update all affected callers and source-contract tests: `FastTrackRuntimeAuthorityIntegrationInspectorTests`, `FastTrackCoherentActivationContractTests`, `InstalledGripFetchCompatibilityTests`, `DeliveryTemperatureRuntimePatchPlanTests`, `SupportReportingSourceBoundaryTests` and `HarmonyRollbackProbe`.
 [Authority tests](../../mods/delivery-temperature-limit-supercooled/Tests/RuntimePatchInstallation/DeliveryTemperatureRuntimePatchPlanTests.cs) · [Grip fixture](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledGripFetchCompatibilityTests.cs) · [Collector callers](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackRuntimeAuthorityIntegrationInspectorTests.cs) · [Activation source contracts](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackCoherentActivationContractTests.cs)
 

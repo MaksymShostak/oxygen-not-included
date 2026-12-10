@@ -324,12 +324,12 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         }
         var pickupWrapperVerifierType = ProductType("HarmonyRegistrySnapshot")
             .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single()
-            .GetParameters()[3].ParameterType;
+            .GetParameters()[2].ParameterType;
         var fixtureWrapperVerifier = Delegate.CreateDelegate(pickupWrapperVerifierType,
             typeof(InstalledMoonoFetchCompatibilityTests).GetMethod(nameof(AcceptFixtureWrapper), HiddenStatic)!);
         return Construct("HarmonyRegistrySnapshot",
             ProductArray("ActiveHarmonyPrefixDescriptor", includeCallbacks ? [Describe(groupTarget, fixture)] : []),
-            table, null!, fixtureWrapperVerifier, null!);
+            table, fixtureWrapperVerifier, null!);
     }
 
     private static bool AcceptFixtureWrapper(MethodBase target, object bindings, MethodInfo? offsetTranspiler) => true;

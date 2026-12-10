@@ -3,7 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Linq;
 using System.Reflection;
 
 namespace DeliveryTemperatureLimit
@@ -164,21 +163,14 @@ namespace DeliveryTemperatureLimit
                     SelectedContributions[contributionIndex];
                 string contributionDisplayName =
                     GetContributionDisplayName(contribution);
-                bool verifyExecutableWrappers = registry != null && contribution.AuthorityRequirements
-                    .Any(requirement => requirement.VerifiedYieldingPrefix != null);
                 for (int requirementIndex = 0;
                      requirementIndex <
                         contribution.AuthorityRequirements.Count;
                      requirementIndex++)
                 {
-                    RuntimeAuthorityRequirement requirement = contribution.AuthorityRequirements[requirementIndex];
-                    if (verifyExecutableWrappers && registry!.HasUnpublishedWrapper(requirement.TargetMethod))
-                        throw new HarmonyPatchContractViolationException(
-                            "Harmony has not published the executable pickup wrapper for " + requirement.TargetMethod.Name + ".");
-
                     VerifyAuthorityRequirement(
                         contributionDisplayName,
-                        requirement,
+                        contribution.AuthorityRequirements[requirementIndex],
                         activePrefixes,
                         stage,
                         registry);

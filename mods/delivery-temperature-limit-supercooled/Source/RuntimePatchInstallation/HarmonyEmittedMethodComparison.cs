@@ -50,15 +50,73 @@ namespace DeliveryTemperatureLimit
                     (kind, token) => ResolveMetadata(active, kind, token),
                     (kind, token) => ResolveMetadata(expected, kind, token));
             }
-            catch (Exception exception) when (exception is ArgumentException ||
-                exception is InvalidOperationException || exception is NotSupportedException ||
-                exception is MemberAccessException || exception is TargetInvocationException ||
-                exception is InvalidCastException || exception is TypeLoadException ||
-                exception is BadImageFormatException || exception is System.IO.IOException)
+            catch (Exception exception) when (EvidenceUnavailable(exception))
             {
                 return false;
             }
         }
+
+        internal static bool HasDirectCalls(MethodInfo active, IReadOnlyCollection<MethodInfo> requiredCalls)
+        {
+            if (requiredCalls.Count == 0)
+                return true;
+
+            try
+            {
+                if (!BitConverter.IsLittleEndian)
+                    return false;
+
+                byte[]? code;
+                Func<OperandType, int, object?> resolve;
+                if (active is DynamicMethod dynamicMethod)
+                {
+                    object? resolver = FindResolverField()?.GetValue(dynamicMethod);
+                    if (!IsSupportedResolver(resolver))
+                        return false;
+                    code = Read<byte[]>(resolver!, "m_code");
+                    IList tokens = Read<IList>(Read<object>(resolver!, "m_scope"), "m_tokens");
+                    resolve = (kind, token) => ResolveDynamic(tokens, kind, token);
+                }
+                else
+                {
+                    code = active.GetMethodBody()?.GetILAsByteArray();
+                    resolve = (kind, token) => ResolveMetadata(active, kind, token);
+                }
+
+                if (code == null)
+                    return false;
+
+                var missing = new HashSet<MethodInfo>(requiredCalls);
+                for (int offset = 0; offset < code.Length;)
+                {
+                    if (!TryReadInstruction(code, offset, out OpCode instruction, out int operand, out int size))
+                        return false;
+                    if ((instruction == OpCodes.Call || instruction == OpCodes.Callvirt) &&
+                        resolve(instruction.OperandType, BitConverter.ToInt32(code, operand)) is MethodInfo called)
+                        missing.Remove(called);
+                    offset = operand + size;
+                }
+                return missing.Count == 0;
+            }
+            catch (Exception exception) when (EvidenceUnavailable(exception))
+            {
+                return false;
+            }
+        }
+
+        private static bool EvidenceUnavailable(Exception exception) =>
+            exception is ArgumentException || exception is InvalidOperationException ||
+            exception is NotSupportedException || exception is MemberAccessException ||
+            exception is TargetInvocationException || exception is InvalidCastException ||
+            exception is TypeLoadException || exception is BadImageFormatException ||
+            exception is System.IO.IOException;
+
+        private static FieldInfo? FindResolverField() =>
+            typeof(DynamicMethod).GetField("_resolver", InstanceFields) ??
+            typeof(DynamicMethod).GetField("m_resolver", InstanceFields);
+
+        private static bool IsSupportedResolver(object? resolver) =>
+            resolver?.GetType().FullName == "System.Reflection.Emit.DynamicResolver";
 
         private static (ExceptionHandlingClauseOptions Kind, Type? CatchType, int TryStart,
             int TryLength, int HandlerStart, int HandlerLength, int FilterStart) GetClause(
@@ -70,13 +128,12 @@ namespace DeliveryTemperatureLimit
         private static bool CompareDynamic(DynamicMethod active, DynamicMethod expected)
         {
             // Require a known runtime resolver shape before reading its generated IL.
-            FieldInfo? resolverField = typeof(DynamicMethod).GetField("_resolver", InstanceFields) ??
-                typeof(DynamicMethod).GetField("m_resolver", InstanceFields);
+            FieldInfo? resolverField = FindResolverField();
             if (resolverField == null || active.InitLocals != expected.InitLocals)
                 return false;
 
             object? activeResolver = resolverField.GetValue(active);
-            if (activeResolver == null || activeResolver.GetType().FullName != "System.Reflection.Emit.DynamicResolver")
+            if (activeResolver == null || !IsSupportedResolver(activeResolver))
                 return false;
 
             object? expectedResolver = resolverField.GetValue(expected);
@@ -226,22 +283,11 @@ namespace DeliveryTemperatureLimit
             int offset = 0;
             while (offset < active.Length)
             {
-                ushort operation = active[offset];
-                if (expected[offset++] != operation)
+                if (!TryReadInstruction(active, offset, out OpCode instruction, out int operandStart, out int size))
                     return false;
-                if (operation == 0xfe)
-                {
-                    if (offset >= active.Length || active[offset] != expected[offset])
+                for (int index = offset; index < operandStart; index++)
+                    if (active[index] != expected[index])
                         return false;
-                    operation = (ushort)(0xfe00 | active[offset++]);
-                }
-
-                if (!OpCodesByValue.TryGetValue(operation, out OpCode instruction))
-                    return false;
-
-                int size = GetOperandSize(instruction.OperandType, active, offset);
-                if (size < 0 || size > active.Length - offset)
-                    return false;
 
                 switch (instruction.OperandType)
                 {
@@ -251,22 +297,37 @@ namespace DeliveryTemperatureLimit
                     case OperandType.InlineString:
                     case OperandType.InlineTok:
                     case OperandType.InlineType:
-                        object? operand = resolveActive(instruction.OperandType, BitConverter.ToInt32(active, offset));
+                        object? operand = resolveActive(instruction.OperandType, BitConverter.ToInt32(active, operandStart));
                         if (operand == null ||
-                            !Equals(operand, resolveExpected(instruction.OperandType, BitConverter.ToInt32(expected, offset))))
+                            !Equals(operand, resolveExpected(instruction.OperandType, BitConverter.ToInt32(expected, operandStart))))
                             return false;
                         break;
                     default:
-                        for (int index = offset; index < offset + size; index++)
+                        for (int index = operandStart; index < operandStart + size; index++)
                         {
                             if (active[index] != expected[index])
                                 return false;
                         }
                         break;
                 }
-                offset += size;
+                offset = operandStart + size;
             }
             return true;
+        }
+
+        private static bool TryReadInstruction(byte[] bytes, int offset,
+            out OpCode instruction, out int operandStart, out int operandSize)
+        {
+            ushort operation = bytes[offset++];
+            if (operation == 0xfe && offset < bytes.Length)
+                operation = (ushort)(0xfe00 | bytes[offset++]);
+            operandStart = offset;
+            operandSize = 0;
+            if (!OpCodesByValue.TryGetValue(operation, out instruction) || operation == 0xfe)
+                return false;
+
+            operandSize = GetOperandSize(instruction.OperandType, bytes, operandStart);
+            return operandSize >= 0 && operandSize <= bytes.Length - operandStart;
         }
 
         private static int GetOperandSize(OperandType kind, byte[] bytes, int offset)

@@ -51,6 +51,14 @@ namespace DeliveryTemperatureLimit
                 typeof(void),
                 new[] { typeof(IWorkItemCollection) });
 
+        internal static MethodInfo ResolvePickupNextWorkItemTarget() =>
+            HarmonyPatchContractVerifier.RequireInstanceMethod(
+                typeof(JobManager),
+                nameof(JobManager.DoNextWorkItem),
+                DeclaredMemberVisibility.Public,
+                typeof(bool),
+                new[] { typeof(int) });
+
         private static Type ResolvePickupWorkerType() =>
             HarmonyPatchContractVerifier.RequireNestedType(
                 typeof(FetchManager), "UpdatePickupWorkItem", DeclaredMemberVisibility.NonPublic);
@@ -123,6 +131,12 @@ namespace DeliveryTemperatureLimit
         internal static MethodInfo ResolveCompareTemperatureEligibilityClassesTarget() =>
             ResolveTemperatureGroupingHelper(nameof(CompareTemperatureEligibilityClasses), typeof(int));
 
+        internal static MethodInfo ResolveTemperatureEligibilityClassKeyTarget() =>
+            HarmonyPatchContractVerifier.RequireStaticMethod(
+                typeof(KleiPickupTemperatureGroupingPatches), nameof(GetTemperatureEligibilityClassKey),
+                DeclaredMemberVisibility.NonPublic, typeof(TemperatureEligibilityClassKey),
+                new[] { typeof(PickupTemperatureGroupingSession), typeof(FetchManager.Pickup) });
+
         private static MethodInfo ResolveTemperatureGroupingHelper(string name, Type returnType) =>
             HarmonyPatchContractVerifier.RequireStaticMethod(
                 typeof(KleiPickupTemperatureGroupingPatches), name, DeclaredMemberVisibility.NonPublic,
@@ -155,6 +169,20 @@ namespace DeliveryTemperatureLimit
                     typeof(FetchManager.Pickup),
                     typeof(FetchManager.Pickup)
                 });
+        }
+
+        internal static bool UsesNativePickupComparerDelegate()
+        {
+            MethodInfo compare = ResolvePickupComparerIncludingPriorityCompareTarget();
+            FieldInfo compareInstance = HarmonyPatchContractVerifier.RequireField(
+                compare.DeclaringType!, "CompareInst", DeclaredMemberVisibility.Public,
+                FieldStorageKind.Static, typeof(Comparison<FetchManager.Pickup>));
+            if (!(compareInstance.GetValue(null) is Comparison<FetchManager.Pickup> comparison))
+                return false;
+
+            Delegate[] invocations = comparison.GetInvocationList();
+            return invocations.Length == 1 && invocations[0].Target == null &&
+                Equals(invocations[0].Method, compare);
         }
 
         /// <summary>

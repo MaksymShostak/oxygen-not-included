@@ -117,6 +117,9 @@ try {
     refusedWorkerTranspiler = $true
     keptDefaultFastJobs = $true
     refusedUnknownJobReplacement = $true
+    acceptedUnregisteredJobCopy = $true
+    refusedAliasedDispatchArgument = $true
+    refusedChangedSortDelegate = $true
     refusedPatchedMoonoCallbacks = $true
     refusedPatchedProductCallback = $true
     refusedPatchedTemperatureHelper = $true

@@ -80,7 +80,7 @@ namespace DeliveryTemperatureLimit
                 MethodInfo? fixOffsets = FindFixOffsets(offset);
                 MethodInfo? transformer = typeof(MoonoFastOffsetTablesCompatibility)
                     .GetMethod(nameof(ApplyExpectedOffsetJob), Declared);
-                if (fixOffsets == null || transformer == null || Harmony.GetPatchInfo(transformer) != null)
+                if (fixOffsets == null || transformer == null)
                     return null;
 
                 var job = new ExpectedOffsetJob(fixOffsets);
