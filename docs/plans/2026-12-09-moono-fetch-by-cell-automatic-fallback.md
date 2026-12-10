@@ -216,7 +216,8 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Preserve the other selected requirements and all existing binding and IL checks.
    Apply the exception only to the exact group update.
    The selected Klei pickup capability also requires the outer dispatcher, `GlobalJobManager.Run(IWorkItemCollection)` and the `UpdatePickupWorkItem.Run` worker that calls the grouping method.
-   Verify Klei’s next-work-item method, the concrete pickup collection’s dispatch and count access, and the worker’s call to the exact selected grouping overload.
+   Verify Klei’s next-work-item method, the concrete pickup collection’s enqueue, dispatch and count access, and the worker’s call to the exact selected grouping overload.
+   Require the original dispatcher to enqueue and submit that collection with the offset-table tweak enabled or disabled.
    Refuse unproved skipping prefixes and prefix factories on the selected pickup path even after Moono unregisters.
    FastTrack’s replacement path keeps its existing exact-owner check and therefore intentionally refuses an enabled Moono `fetch-by-cell` prefix until separately qualified.
 2. **Install and observe.**
@@ -229,6 +230,7 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Independently verify the required Supercooled callbacks appear in the emitted body and that the live sort delegate still calls the selected comparer.
    The preview applies only inspected Supercooled transpilers and a local substitution for the verified offset-table change.
    Use isolated emission when the host hooks Harmony's emitter, preserving the audited tail-call marker and the host’s live dependency records.
+   Require the inspected emitter stages and reject unverified hooks before compiling the preview.
    Reuse a successful comparison for the same live replacement and captured registry version.
    At each verification, separately check the executable methods called by those wrappers, including Moono’s proof methods, Supercooled’s five callbacks and the two injected temperature helpers.
    Refuse evidence that changed during capture, has unproved transformations or cannot be read with the supported emitter.
@@ -412,6 +414,7 @@ Exercise the released default offset-table transpiler and worker scheduler along
 Reproduce the Unity type forwarding from Moono’s release assemblies in a separate managed probe.
 Exercise duplicate module instances, callback inspection with a foreign transpiler factory, and a published executable wrapper whose pickup job differs from the verified registrations.
 Include an equivalent host copy with no patch metadata, a writable Harmony argument alias and a changed native comparer delegate.
+Exercise a skipped pickup enqueue, a result-changing next-item callback and an observer that uses Harmony’s patch-local state.
 Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of Harmony and Klei references, and update all affected callers and source-contract tests: `FastTrackRuntimeAuthorityIntegrationInspectorTests`, `FastTrackCoherentActivationContractTests`, `InstalledGripFetchCompatibilityTests`, `DeliveryTemperatureRuntimePatchPlanTests`, `SupportReportingSourceBoundaryTests` and `HarmonyRollbackProbe`.
 [Authority tests](../../mods/delivery-temperature-limit-supercooled/Tests/RuntimePatchInstallation/DeliveryTemperatureRuntimePatchPlanTests.cs) · [Grip fixture](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledGripFetchCompatibilityTests.cs) · [Collector callers](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackRuntimeAuthorityIntegrationInspectorTests.cs) · [Activation source contracts](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackCoherentActivationContractTests.cs)
 

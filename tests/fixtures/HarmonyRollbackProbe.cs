@@ -346,8 +346,8 @@ public static class HarmonyRollbackProbe
             productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
             Require(Has(nameof(ReadbackTarget), productHarmony.Id, nameof(ReplaceThirdResult)) && ReadbackTarget() == 5,
                 "The emitter fixture did not omit the registered callback.");
-            Require(CheckExecutableReadback(Array.CreateInstance(binding, 0)),
-                "The comparison without a required binding did not reproduce the omitted callback.");
+            Require(!CheckExecutableReadback(Array.CreateInstance(binding, 0)),
+                "The comparison admitted an unknown emitter hook without a required binding.");
             Require(!CheckExecutableReadback(), "Readback admitted a wrapper with its required callback missing.");
         }
         finally

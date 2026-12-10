@@ -194,18 +194,33 @@ internal static class MoonoRegistryProbe
         Check(after, true);
         foreign.Unpatch(staticRunner, observeInput);
 
+        var stateObserver = typeof(MoonoRegistryProbe).GetMethod(nameof(ObserveJobState), HiddenStatic);
+        var statePostfix = typeof(MoonoRegistryProbe).GetMethod(nameof(ObserveJobStatePostfix), HiddenStatic);
+        foreign.Patch(staticRunner, prefix: new HarmonyMethod(stateObserver), postfix: new HarmonyMethod(statePostfix));
+        Check(after, true);
+        foreign.Unpatch(staticRunner, stateObserver);
+        foreign.Unpatch(staticRunner, statePostfix);
+        var readOnlyAlias = typeof(MoonoRegistryProbe).GetMethod(nameof(ObserveAliasedJobInput), HiddenStatic);
+        foreign.Patch(staticRunner, prefix: new HarmonyMethod(readOnlyAlias));
+        Check(after, true);
+        foreign.Unpatch(staticRunner, readOnlyAlias);
+
         var replaceNavigator = typeof(MoonoRegistryProbe).GetMethod(nameof(ReplaceNavigator), HiddenStatic);
         foreign.Patch(target, prefix: new HarmonyMethod(replaceNavigator));
         RequireRefusal(after, true, "replace a pickup dispatch argument");
         foreign.Unpatch(target, replaceNavigator);
 
-        var (collectionDispatch, collectionCount) = ((MethodInfo, MethodInfo))InvokeStatic(grouping, "ResolvePickupCollectionTargets");
+        var (collectionDispatch, collectionCount, collectionAdd) =
+            ((MethodInfo, MethodInfo, MethodInfo))InvokeStatic(grouping, "ResolvePickupCollectionTargets");
         foreign.Patch(collectionDispatch, prefix: new HarmonyMethod(skipDispatcher));
         RequireRefusal(after, true, "pickup collection dispatch");
         foreign.Unpatch(collectionDispatch, skipDispatcher);
         foreign.Patch(collectionCount, prefix: new HarmonyMethod(skipDispatcher));
         RequireRefusal(after, true, "pickup collection dispatch");
         foreign.Unpatch(collectionCount, skipDispatcher);
+        foreign.Patch(collectionAdd, prefix: new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "pickup collection dispatch");
+        foreign.Unpatch(collectionAdd, skipDispatcher);
 
         var nextWork = (MethodInfo)InvokeStatic(grouping, "ResolvePickupNextWorkItemTarget");
         // Moono can compile an unpatched caller without publishing a patch record.
@@ -213,6 +228,11 @@ internal static class MoonoRegistryProbe
             .GetMethod("UpdateWrapper", HiddenStatic | BindingFlags.Public)
             .Invoke(null, new object[] { nextWork, new PatchInfo() });
         Require(Harmony.GetPatchInfo(nextWork) == null, "The copied job runner unexpectedly has registry metadata.");
+        Check(after, true);
+        var replaceNextResult = typeof(MoonoRegistryProbe).GetMethod(nameof(ReplaceNextResult), HiddenStatic);
+        foreign.Patch(nextWork, postfix: new HarmonyMethod(replaceNextResult));
+        RequireRefusal(after, true, "replace the pickup decision result");
+        foreign.Unpatch(nextWork, replaceNextResult);
         Check(after, true);
 
         // The metadata can say that the proof method is unpatched even while a
@@ -247,7 +267,10 @@ internal static class MoonoRegistryProbe
         var comparer = (MethodInfo)InvokeStatic(grouping, "ResolvePickupComparerIncludingPriorityCompareTarget");
         var replaceResult = typeof(MoonoRegistryProbe).GetMethod(nameof(ReplaceComparison), HiddenStatic);
         foreign.Patch(comparer, postfix: new HarmonyMethod(replaceResult));
-        RequireRefusal(after, true, "replace the pickup comparison result");
+        RequireRefusal(after, true, "replace the pickup decision result");
+        foreign.Unpatch(comparer, replaceResult);
+        foreign.Patch(comparer, finalizer: new HarmonyMethod(replaceResult));
+        RequireRefusal(after, true, "replace the pickup decision result");
         foreign.Unpatch(comparer, replaceResult);
         Check(after, true);
 
@@ -285,6 +308,9 @@ internal static class MoonoRegistryProbe
         RequireRefusal(after, true, "Harmony changed Moono proof method", "FixOffsets");
         foreign.Unpatch(offsetHelper, observe);
         Check(after, true);
+        offsetHarmony.Unpatch(outer, offsetTranspiler);
+        Check(after, true);
+        offsetHarmony.Patch(outer, transpiler: new HarmonyMethod(offsetTranspiler));
 
         void RebuildDispatcher()
         {
@@ -390,6 +416,14 @@ internal static class MoonoRegistryProbe
     private static void ReplaceJobInput(ref IWorkItemCollection __0) => __0 = null;
 
     private static void ReplaceAliasedJobInput([HarmonyArgument("__args")] object[] arguments) => arguments[0] = null;
+
+    private static void ObserveAliasedJobInput([HarmonyArgument(0)] IWorkItemCollection work) { }
+
+    private static void ObserveJobState(out int __state) => __state = 0;
+
+    private static void ObserveJobStatePostfix(int __state) { }
+
+    private static void ReplaceNextResult(ref bool __result) => __result = false;
 
     private static void ReplaceComparison(ref int __result) => __result = 0;
 

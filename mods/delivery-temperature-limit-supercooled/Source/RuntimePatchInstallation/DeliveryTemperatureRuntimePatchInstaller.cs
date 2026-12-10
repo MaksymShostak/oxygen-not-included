@@ -138,7 +138,7 @@ namespace DeliveryTemperatureLimit
 
                 try
                 {
-                    HarmonyRegistrySnapshot startupRegistry = CaptureHarmonyRegistry(discoverMoono: true);
+                    HarmonyRegistrySnapshot startupRegistry = CaptureHarmonyRegistry();
                     IReadOnlyList<ActiveHarmonyPrefixDescriptor> startupActivePrefixes = startupRegistry.ActivePrefixes;
                     LoadedModInspectionContext loadedModInspectionContext =
                         CreateLoadedModInspectionContext(
@@ -407,7 +407,8 @@ namespace DeliveryTemperatureLimit
                             return false;
                         observed.TryGetValue(target, out Patches? patches);
                         return replacement == null ? patches == null : HarmonyPickupWrapperVerification.Verify(
-                            target, replacement, patches, bindings, offsetTranspiler, version, HasOriginalBody, boundary.Detours.Contains);
+                            target, replacement, patches, bindings, offsetTranspiler, version, HasOriginalBody,
+                            boundary.Detours.Contains, boundary.Detours.Keys.Cast<MethodBase>());
 
                         bool HasOriginalBody(MethodInfo method)
                         {
@@ -417,7 +418,8 @@ namespace DeliveryTemperatureLimit
                             wrappers.TryGetValue(method, out MethodInfo? methodWrapper);
                             return boundary.MatchesObservation(method, methodVersion, methodWrapper) &&
                                 (methodWrapper == null || HarmonyPickupWrapperVerification.Verify(method, methodWrapper, null,
-                                    Array.Empty<HarmonyPatchContractBinding>(), null, methodVersion, _ => false, boundary.Detours.Contains));
+                                    Array.Empty<HarmonyPatchContractBinding>(), null, methodVersion, _ => false,
+                                    boundary.Detours.Contains, boundary.Detours.Keys.Cast<MethodBase>()));
                         }
                     }
                 };
@@ -632,6 +634,7 @@ namespace DeliveryTemperatureLimit
                     KleiPickupTemperatureGroupingPatches.ResolvePickupNextWorkItemTarget(),
                     collection.Dispatch,
                     collection.Count,
+                    collection.Add,
                 })
                     requirements.Add(new RuntimeAuthorityRequirement(upstream,
                         RuntimeAuthorityRequirementKind.KleiOriginal, requiredHarmonyOwner: null,

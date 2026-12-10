@@ -30,10 +30,28 @@ namespace DeliveryTemperatureLimit
         private static PickupTemperatureGroupingSession?
             reusableThreadGroupingSession;
 
-        internal static MethodInfo ResolvePickupDispatcherTarget() =>
-            HarmonyPatchContractVerifier.RequireInstanceMethod(
+        internal static MethodInfo ResolvePickupDispatcherTarget()
+        {
+            MethodInfo dispatcher = HarmonyPatchContractVerifier.RequireInstanceMethod(
                 typeof(FetchManager), nameof(FetchManager.UpdatePickups),
                 DeclaredMemberVisibility.Public, typeof(void), new[] { typeof(Navigator), typeof(WorkerBase) });
+
+            FieldInfo collection = ResolvePickupCollectionField();
+            MethodInfo add = ResolvePickupCollectionAdd(collection.FieldType);
+            MethodInfo run = ResolvePickupJobRunnerTarget();
+            KeyValuePair<OpCode, object>[] body = PatchProcessor.ReadMethodBody(dispatcher).ToArray();
+            int[] addSites = Enumerable.Range(0, body.Length)
+                .Where(index => body[index].Key == OpCodes.Callvirt && Equals(body[index].Value, add)).ToArray();
+            int[] submissionSites = Enumerable.Range(2, Math.Max(0, body.Length - 2))
+                .Where(index => body[index].Key == OpCodes.Call && Equals(body[index].Value, run) &&
+                    body[index - 1].Key == OpCodes.Ldfld && Equals(body[index - 1].Value, collection) &&
+                    body[index - 2].Key == OpCodes.Ldarg_0).ToArray();
+            if (addSites.Length != 1 || submissionSites.Length != 1 || addSites[0] >= submissionSites[0])
+                throw new HarmonyPatchContractViolationException(
+                    "Klei's pickup dispatcher no longer enqueues pickup work and submits its pickup collection to the job runner.");
+
+            return dispatcher;
+        }
 
         internal static MethodInfo ResolvePickupJobRunnerTarget() =>
             HarmonyPatchContractVerifier.RequireStaticMethod(
@@ -98,14 +116,23 @@ namespace DeliveryTemperatureLimit
             return worker;
         }
 
-        internal static (MethodInfo Dispatch, MethodInfo Count) ResolvePickupCollectionTargets()
+        private static FieldInfo ResolvePickupCollectionField()
         {
             Type collectionType = typeof(WorkItemCollection<,>).MakeGenericType(ResolvePickupWorkerType(), typeof(object));
-            FieldInfo collection = HarmonyPatchContractVerifier.RequireField(
+            return HarmonyPatchContractVerifier.RequireField(
                 typeof(FetchManager), "updatePickupsWorkItems",
                 DeclaredMemberVisibility.NonPublic, FieldStorageKind.Instance, collectionType);
+        }
+
+        private static MethodInfo ResolvePickupCollectionAdd(Type collectionType) =>
+            HarmonyPatchContractVerifier.RequireInstanceMethod(
+                collectionType, "Add", DeclaredMemberVisibility.Public, typeof(void), new[] { ResolvePickupWorkerType() });
+
+        internal static (MethodInfo Dispatch, MethodInfo Count, MethodInfo Add) ResolvePickupCollectionTargets()
+        {
+            Type collectionType = ResolvePickupCollectionField().FieldType;
             Type collectionInterface = typeof(IWorkItemCollection);
-            InterfaceMapping map = collection.FieldType.GetInterfaceMap(collectionInterface);
+            InterfaceMapping map = collectionType.GetInterfaceMap(collectionInterface);
             MethodInfo dispatch = HarmonyPatchContractVerifier.RequireInstanceMethod(
                 collectionInterface, nameof(IWorkItemCollection.InternalDoWorkItem), DeclaredMemberVisibility.Public,
                 typeof(void), new[] { typeof(int), typeof(int) });
@@ -122,7 +149,8 @@ namespace DeliveryTemperatureLimit
                 return map.TargetMethods[index];
             }
 
-            return (RequireConcreteImplementation(dispatch), RequireConcreteImplementation(count));
+            return (RequireConcreteImplementation(dispatch), RequireConcreteImplementation(count),
+                ResolvePickupCollectionAdd(collectionType));
         }
 
         internal static MethodInfo ResolveHaveSameTemperatureEligibilityClassTarget() =>

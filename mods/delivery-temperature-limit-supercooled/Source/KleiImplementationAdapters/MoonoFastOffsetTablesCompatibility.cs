@@ -187,7 +187,7 @@ namespace DeliveryTemperatureLimit
         // and string values for build-local tokens. The digest covers the callback,
         // its search predicate, the replacement offset updater and the helper bodies it
         // uses. It is independent of the assembly file, MVID and metadata row numbers.
-        private static string? ComputeFingerprint(MethodBase[] methods)
+        internal static string? ComputeFingerprint(MethodBase[] methods)
         {
             using var data = new MemoryStream();
             using var writer = new BinaryWriter(data);
