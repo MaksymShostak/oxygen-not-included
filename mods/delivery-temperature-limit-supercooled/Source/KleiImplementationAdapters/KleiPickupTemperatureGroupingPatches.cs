@@ -3,6 +3,7 @@
 using HarmonyLib;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 
@@ -50,19 +51,82 @@ namespace DeliveryTemperatureLimit
                 typeof(void),
                 new[] { typeof(IWorkItemCollection) });
 
+        private static Type ResolvePickupWorkerType() =>
+            HarmonyPatchContractVerifier.RequireNestedType(
+                typeof(FetchManager), "UpdatePickupWorkItem", DeclaredMemberVisibility.NonPublic);
+
         internal static MethodInfo ResolvePickupWorkerRunTarget()
         {
-            Type workerType = HarmonyPatchContractVerifier.RequireNestedType(
-                typeof(FetchManager),
-                "UpdatePickupWorkItem",
-                DeclaredMemberVisibility.NonPublic);
-            return HarmonyPatchContractVerifier.RequireInstanceMethod(
+            Type workerType = ResolvePickupWorkerType();
+            MethodInfo worker = HarmonyPatchContractVerifier.RequireInstanceMethod(
                 workerType,
                 "Run",
                 DeclaredMemberVisibility.Public,
                 typeof(void),
                 new[] { typeof(object), typeof(int) });
+
+            FieldInfo RequireWorkerField(string name, Type fieldType) =>
+                HarmonyPatchContractVerifier.RequireField(workerType, name,
+                    DeclaredMemberVisibility.Public, FieldStorageKind.Instance, fieldType);
+
+            // The original worker must forward its group, navigator and worker index
+            // directly to the exact overload Supercooled patches.
+            var expected = new KeyValuePair<OpCode, object>[]
+            {
+                new KeyValuePair<OpCode, object>(OpCodes.Ldarg_0, null!),
+                new KeyValuePair<OpCode, object>(OpCodes.Ldfld,
+                    RequireWorkerField("fetchablesByPrefabId", typeof(FetchManager.FetchablesByPrefabId))),
+                new KeyValuePair<OpCode, object>(OpCodes.Ldarg_0, null!),
+                new KeyValuePair<OpCode, object>(OpCodes.Ldfld, RequireWorkerField("navigator", typeof(Navigator))),
+                new KeyValuePair<OpCode, object>(OpCodes.Ldarg_0, null!),
+                new KeyValuePair<OpCode, object>(OpCodes.Ldfld, RequireWorkerField("worker", typeof(int))),
+                new KeyValuePair<OpCode, object>(OpCodes.Callvirt, ResolveFetchablesByPrefabIdUpdatePickupsTarget()),
+                new KeyValuePair<OpCode, object>(OpCodes.Ret, null!)
+            };
+            if (!PatchProcessor.ReadMethodBody(worker).SequenceEqual(expected))
+                throw new HarmonyPatchContractViolationException(
+                    "Klei's pickup worker no longer forwards to the selected pickup grouping overload.");
+
+            return worker;
         }
+
+        internal static (MethodInfo Dispatch, MethodInfo Count) ResolvePickupCollectionTargets()
+        {
+            Type collectionType = typeof(WorkItemCollection<,>).MakeGenericType(ResolvePickupWorkerType(), typeof(object));
+            FieldInfo collection = HarmonyPatchContractVerifier.RequireField(
+                typeof(FetchManager), "updatePickupsWorkItems",
+                DeclaredMemberVisibility.NonPublic, FieldStorageKind.Instance, collectionType);
+            Type collectionInterface = typeof(IWorkItemCollection);
+            InterfaceMapping map = collection.FieldType.GetInterfaceMap(collectionInterface);
+            MethodInfo dispatch = HarmonyPatchContractVerifier.RequireInstanceMethod(
+                collectionInterface, nameof(IWorkItemCollection.InternalDoWorkItem), DeclaredMemberVisibility.Public,
+                typeof(void), new[] { typeof(int), typeof(int) });
+            MethodInfo count = HarmonyPatchContractVerifier.RequireInstanceMethod(
+                collectionInterface, "get_Count", DeclaredMemberVisibility.Public, typeof(int), Type.EmptyTypes);
+
+            MethodInfo RequireConcreteImplementation(MethodInfo method)
+            {
+                int index = Array.IndexOf(map.InterfaceMethods, method);
+                if (index < 0 || !Equals(map.TargetMethods[index].DeclaringType, collectionType))
+                    throw new HarmonyPatchContractViolationException(
+                        "Klei's concrete pickup collection no longer implements " + method.Name + " directly.");
+
+                return map.TargetMethods[index];
+            }
+
+            return (RequireConcreteImplementation(dispatch), RequireConcreteImplementation(count));
+        }
+
+        internal static MethodInfo ResolveHaveSameTemperatureEligibilityClassTarget() =>
+            ResolveTemperatureGroupingHelper(nameof(HaveSameTemperatureEligibilityClass), typeof(bool));
+
+        internal static MethodInfo ResolveCompareTemperatureEligibilityClassesTarget() =>
+            ResolveTemperatureGroupingHelper(nameof(CompareTemperatureEligibilityClasses), typeof(int));
+
+        private static MethodInfo ResolveTemperatureGroupingHelper(string name, Type returnType) =>
+            HarmonyPatchContractVerifier.RequireStaticMethod(
+                typeof(KleiPickupTemperatureGroupingPatches), name, DeclaredMemberVisibility.NonPublic,
+                returnType, new[] { typeof(FetchManager.Pickup), typeof(FetchManager.Pickup) });
 
         internal static MethodInfo
             ResolveFetchablesByPrefabIdUpdatePickupsTarget() =>
@@ -224,17 +288,7 @@ namespace DeliveryTemperatureLimit
             var sourceInstructions = new List<CodeInstruction>(instructions);
             PickupDuplicateSuppressionAnchor anchor =
                 RequirePickupDuplicateSuppressionAnchor(sourceInstructions);
-            MethodInfo sameTemperatureClassMethod =
-                HarmonyPatchContractVerifier.RequireStaticMethod(
-                    typeof(KleiPickupTemperatureGroupingPatches),
-                    nameof(HaveSameTemperatureEligibilityClass),
-                    DeclaredMemberVisibility.NonPublic,
-                    typeof(bool),
-                    new[]
-                    {
-                        typeof(FetchManager.Pickup),
-                        typeof(FetchManager.Pickup)
-                    });
+            MethodInfo sameTemperatureClassMethod = ResolveHaveSameTemperatureEligibilityClassTarget();
 
             var temperatureSuppressionInstructions =
                 new List<CodeInstruction>(4)
@@ -346,17 +400,7 @@ namespace DeliveryTemperatureLimit
             var sourceInstructions = new List<CodeInstruction>(instructions);
             PickupComparatorExtensionAnchor anchor =
                 RequirePickupComparatorExtensionAnchor(sourceInstructions);
-            MethodInfo compareTemperatureClassesMethod =
-                HarmonyPatchContractVerifier.RequireStaticMethod(
-                    typeof(KleiPickupTemperatureGroupingPatches),
-                    nameof(CompareTemperatureEligibilityClasses),
-                    DeclaredMemberVisibility.NonPublic,
-                    typeof(int),
-                    new[]
-                    {
-                        typeof(FetchManager.Pickup),
-                        typeof(FetchManager.Pickup)
-                    });
+            MethodInfo compareTemperatureClassesMethod = ResolveCompareTemperatureEligibilityClassesTarget();
 
             CodeInstruction originalContinuationInstruction =
                 sourceInstructions[anchor.ExtensionInsertionIndex];

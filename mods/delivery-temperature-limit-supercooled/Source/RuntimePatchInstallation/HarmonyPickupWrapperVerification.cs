@@ -24,7 +24,7 @@ namespace DeliveryTemperatureLimit
 
         internal static bool Verify(MethodBase original, MethodInfo active, Patches? patches,
             IReadOnlyList<HarmonyPatchContractBinding> bindings, MethodInfo? offsetTranspiler,
-            byte[]? observedVersion, Func<MethodInfo, bool> isUnpatched)
+            byte[]? observedVersion, Func<MethodInfo, bool> isUnpatched, Func<MethodBase, bool> hasDetour)
         {
             if (Harmony.DEBUG || patches?.InnerPrefixes.Count > 0 || patches?.InnerPostfixes.Count > 0)
                 return false;
@@ -91,9 +91,19 @@ namespace DeliveryTemperatureLimit
                     object? config = Create(configType, original, null, prefixes, postfixes,
                         verifiedTranspilers, finalizers, emptyInfixes, emptyInfixes, false);
                     object? creator = config == null ? null : Create(creatorType, config);
-                    object? result = creator == null ? null : creatorType.GetMethod("CreateReplacement", Members)?.Invoke(creator, null);
-                    return result is ValueTuple<MethodInfo, Dictionary<int, CodeInstruction>> replacement
-                        ? replacement.Item1 : null;
+                    MethodInfo? createReplacement = creatorType.GetMethod("CreateReplacement", Members);
+                    const BindingFlags emitterMethods = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                    MethodInfo? getTranspiledBody = harmony.GetType("HarmonyLib.CodeTranspiler")?.GetMethod("GetResult", Members);
+                    MethodInfo? rewriteFaultBlocks = harmony.GetType("HarmonyLib.FaultBlockRewriter")?.GetMethod("Rewrite", emitterMethods);
+                    if (creator == null || createReplacement == null || getTranspiledBody == null || rewriteFaultBlocks == null)
+                        return null;
+
+                    bool isolate = hasDetour(getTranspiledBody) || hasDetour(rewriteFaultBlocks);
+                    var tailMarker = Harmony.GetPatchInfo(rewriteFaultBlocks)?.Postfixes.Any(IsMoonoTailRewriter) == true;
+                    Func<List<CodeInstruction>, List<CodeInstruction>>? decorate = tailMarker
+                        ? instructions => AddTailCallMarkers(instructions, prefixes.Concat(postfixes).Concat(finalizers))
+                        : (Func<List<CodeInstruction>, List<CodeInstruction>>?)null;
+                    return HarmonyIsolatedWrapperEmitter.Emit(creator, createReplacement, isolate || tailMarker, decorate);
                 }
             }
             catch (Exception exception) when (exception is ArgumentException || exception is InvalidOperationException ||
@@ -102,6 +112,38 @@ namespace DeliveryTemperatureLimit
             {
                 return false;
             }
+        }
+
+        private static bool IsMoonoTailRewriter(Patch patch) => patch.owner == "OniMoono.Host.PatchFrames" &&
+            patch.PatchMethod.Name == "RewritePostfix" && patch.PatchMethod.DeclaringType?.FullName == "OniMoono.Host.PatchFrames" &&
+            patch.PatchMethod.Module.Assembly.GetName().Name == "OniMoono";
+
+        private static List<CodeInstruction> AddTailCallMarkers(List<CodeInstruction> instructions, IEnumerable<MethodInfo> patches)
+        {
+            var patchTokens = new HashSet<(Module, int)>(patches
+                .Where(method => !(method is DynamicMethod) &&
+                    method.Module.Assembly.GetName().Name?.StartsWith("OniMoono", StringComparison.Ordinal) != true)
+                .Select(method => (method.Module, method.MetadataToken)));
+
+            // Moono prevents a terminal callback from becoming a tail call by
+            // emitting a pair of instructions with no effect on the stack.
+            int position = instructions.Count - 1;
+            while (position >= 0)
+            {
+                if (instructions[position--].opcode != OpCodes.Ret)
+                    continue;
+                while (position >= 0 && instructions[position].opcode == OpCodes.Nop)
+                    position--;
+                if (position < 0)
+                    break;
+
+                CodeInstruction terminal = instructions[position];
+                if ((terminal.opcode == OpCodes.Call || terminal.opcode == OpCodes.Callvirt) &&
+                    terminal.operand is MethodInfo method && !(method is DynamicMethod) &&
+                    patchTokens.Contains((method.Module, method.MetadataToken)))
+                    instructions.InsertRange(position + 1, new[] { new CodeInstruction(OpCodes.Ldc_I4_0), new CodeInstruction(OpCodes.Pop) });
+            }
+            return instructions;
         }
 
         private sealed class TargetComparison

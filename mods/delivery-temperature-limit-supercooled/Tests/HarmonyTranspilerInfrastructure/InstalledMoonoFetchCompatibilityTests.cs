@@ -20,6 +20,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     {
         None,
         AlternateStateWriter,
+        OffThenOn,
         AddressOfState,
         UnreadableMethod,
         ActiveWhileOff,
@@ -50,6 +51,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     [Arguments(GuardChange.AlternateStateWriter)]
+    [Arguments(GuardChange.OffThenOn)]
     [Arguments(GuardChange.AddressOfState)]
     [Arguments(GuardChange.UnreadableMethod)]
     [Arguments(GuardChange.ActiveWhileOff)]
@@ -370,6 +372,11 @@ public sealed class InstalledMoonoFetchCompatibilityTests
 
         var check = Define(host, "Check", typeof(void));
         var il = check.GetILGenerator();
+        if (change == GuardChange.OffThenOn)
+        {
+            il.Emit(OpCodes.Ldc_I4_2);
+            il.Emit(OpCodes.Stsfld, state);
+        }
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Stsfld, state);
         il.Emit(OpCodes.Ret);

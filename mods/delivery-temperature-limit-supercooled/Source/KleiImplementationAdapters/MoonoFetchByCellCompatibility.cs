@@ -124,7 +124,8 @@ namespace DeliveryTemperatureLimit
                     HasThreadOrContextStorage(state) || HasThreadOrContextStorage(active) ||
                     active.FieldType != typeof(bool) || stateType == null ||
                     !stateType.IsEnum || Enum.GetUnderlyingType(stateType) != typeof(int) ||
-                    !TryGetOffValue(stateType, out int off) || HasUnexpectedStateAccess(tweak, state, active, check,
+                    !TryGetOffValue(stateType, out int off) || !MoonoInactivePickupPath.HasTerminalOffDecision(check, state, off) ||
+                    HasUnexpectedStateAccess(tweak, state, active, check,
                         managerPrefix, managerPostfix, inspectedMethods))
                     return null;
 
@@ -157,12 +158,24 @@ namespace DeliveryTemperatureLimit
                 throw Refused(registration.TargetMethod, "the current Harmony registry was unavailable");
 
             if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
+            {
                 VerifyInstalledBindings(bindings, registry);
+                foreach (MethodInfo helper in new[]
+                {
+                    KleiPickupTemperatureGroupingPatches.ResolveHaveSameTemperatureEligibilityClassTarget(),
+                    KleiPickupTemperatureGroupingPatches.ResolveCompareTemperatureEligibilityClassesTarget(),
+                })
+                {
+                    if (registry.Read(helper).Count != 0 || !registry.VerifyPickupWrapper(helper, Array.Empty<HarmonyPatchContractBinding>()))
+                        throw Refused(registration.TargetMethod, "Harmony changed Supercooled pickup helper " + helper.Name);
+                }
+            }
 
             var dispatch = (Outer: KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget(),
                 Worker: KleiPickupTemperatureGroupingPatches.ResolvePickupWorkerRunTarget(),
                 StaticRunner: KleiPickupTemperatureGroupingPatches.ResolvePickupJobRunnerTarget(),
                 InstanceRunner: KleiPickupTemperatureGroupingPatches.ResolvePickupInstanceJobRunnerTarget());
+            var collection = KleiPickupTemperatureGroupingPatches.ResolvePickupCollectionTargets();
             var protectedTargets = new HashSet<MethodBase>(bindings.Select(binding => binding.TargetMethod))
             {
                 dispatch.Outer,
@@ -170,9 +183,11 @@ namespace DeliveryTemperatureLimit
                 dispatch.Worker,
                 dispatch.StaticRunner,
                 dispatch.InstanceRunner,
+                collection.Dispatch,
+                collection.Count,
             };
             var companionDependencies = new HashSet<MethodBase>();
-            bool callbacksRemain = VerifyRegistrations(dispatch, protectedTargets, registry, prefixPresent,
+            bool callbacksRemain = VerifyRegistrations(dispatch, collection, protectedTargets, registry, prefixPresent,
                 companionDependencies, out MethodInfo? offsetTranspiler);
             if (callbacksRemain)
                 VerifyInactiveCallbacks(registry, companionDependencies);
@@ -213,6 +228,7 @@ namespace DeliveryTemperatureLimit
 
         private bool VerifyRegistrations(
             (MethodInfo Outer, MethodInfo Worker, MethodInfo StaticRunner, MethodInfo InstanceRunner) dispatch,
+            (MethodInfo Dispatch, MethodInfo Count) collection,
             HashSet<MethodBase> protectedTargets, HarmonyRegistrySnapshot registry,
             bool prefixPresent, HashSet<MethodBase> companionDependencies, out MethodInfo? offsetTranspiler)
         {
@@ -232,8 +248,11 @@ namespace DeliveryTemperatureLimit
                         throw Refused(target, "an unverified Harmony patch can bypass the pickup worker dispatch");
 
                     bool instanceRunner = Equals(target, dispatch.InstanceRunner);
-                    if (patch.Kind == HarmonyPatchContractKind.Prefix && (instanceRunner ||
-                        Equals(target, dispatch.StaticRunner) || Equals(target, dispatch.Outer) || Equals(target, dispatch.Worker)))
+                    if ((Equals(target, collection.Dispatch) || Equals(target, collection.Count)) &&
+                        (patch.Kind != HarmonyPatchContractKind.Prefix || ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.Method)))
+                        throw Refused(target, "an unverified Harmony patch can change pickup collection dispatch");
+
+                    if (patch.Kind == HarmonyPatchContractKind.Prefix && protectedTargets.Contains(target))
                     {
                         if (CanReplaceDispatchArgument(patch.Method))
                             throw Refused(target, "an unverified Harmony prefix can replace a pickup dispatch argument");

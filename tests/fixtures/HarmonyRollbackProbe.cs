@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -28,6 +29,8 @@ public static class HarmonyRollbackProbe
     public static int InterruptedTarget() => 4;
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int ReadbackTarget() => 5;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int CompletedTarget() => 6;
     public static void ForeignPrefix() { }
     public static void EarlierPrefix() { }
     public static void CurrentPrefix() { }
@@ -235,6 +238,24 @@ public static class HarmonyRollbackProbe
             "A failed call with a live detour and absent metadata was reported as clean rollback.");
         own.Unpatch(interrupted, replaceResult);
 
+        var completedTarget = Fixture(nameof(CompletedTarget));
+        const BindingFlags sharedAccess = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var shared = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", true);
+        Exception lostMetadata = ExpectRefusal("metadata lost after a completed registration", () => InstallWithReadback(() =>
+        {
+            Require(CompletedTarget() == 30 && Has(nameof(CompletedTarget), own.Id, nameof(ReplaceThirdResult)),
+                "The fixture registration had not completed before readback.");
+            var detours = (IDictionary)typeof(Harmony).Assembly.GetType("HarmonyLib.PatchTools", true)
+                .GetField("detours", sharedAccess).GetValue(null);
+            var active = detours.GetType().GetGenericArguments()[1].GetProperty("Target").GetValue(detours[completedTarget]);
+            shared.GetMethod("UpdatePatchInfo", sharedAccess).Invoke(null, new[] { completedTarget, active, new PatchInfo() });
+            throw new InvalidOperationException("The metadata is empty while the completed patch still runs.");
+        }, Bind(nameof(CompletedTarget), nameof(ReplaceThirdResult), "Prefix")));
+        Require(CompletedTarget() == 30 && !Has(nameof(CompletedTarget), own.Id, nameof(ReplaceThirdResult)) &&
+            lostMetadata.Message.Contains("require a fresh process"),
+            "Rollback treated vanished metadata as proof that a completed detour was restored.");
+        own.Unpatch(completedTarget, replaceResult);
+
         foreign.Patch(Fixture(nameof(SecondTarget)), prefix: new HarmonyMethod(Fixture(nameof(CurrentPrefix))));
         ExpectRefusal("a pre-existing registration", () => Install(firstAddition, secondAddition));
         Require(Has(nameof(SecondTarget), ForeignOwner, nameof(CurrentPrefix)) &&
@@ -271,8 +292,6 @@ public static class HarmonyRollbackProbe
         CheckPickupReadback();
         Require(ReadbackTarget() == 30 && CheckExecutableReadback(), "Published fixture wrapper did not match its registry.");
 
-        var shared = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", true);
-        const BindingFlags sharedAccess = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         var priorRegistrations = shared.GetMethod("GetPatchInfo", sharedAccess).Invoke(null, new[] { readbackTarget });
         var newPrefix = Fixture(nameof(ReplaceReadbackResult));
         foreign.Patch(readbackTarget, prefix: new HarmonyMethod(newPrefix) { priority = Priority.First });

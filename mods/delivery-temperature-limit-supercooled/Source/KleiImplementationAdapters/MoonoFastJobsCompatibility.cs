@@ -17,6 +17,8 @@ namespace DeliveryTemperatureLimit
         private const string FastJobsType = "OniMoono.GameTweaks.FastJobs";
         private const string AuditedBodyFingerprint =
             "22-AA-7B-B4-0F-CD-7C-DC-CC-45-4F-AB-FC-65-78-58-6B-B6-31-74-D9-D4-17-09-BF-89-26-3A-C1-90-84-66";
+        private const string AuditedHandoffFingerprint =
+            "80-F3-DF-FD-60-05-88-4E-1E-AD-C7-79-68-10-F6-7C-CC-4C-41-78-64-CD-C4-16-C7-C6-3A-5A-E3-EC-E1-3D";
 
         internal static bool TryVerify(
             MethodBase target, HarmonyRegistration patch, Module moonoModule,
@@ -47,7 +49,15 @@ namespace DeliveryTemperatureLimit
                     AuditedBodyFingerprint)
                     return false;
 
+                Type? batch = fastJobs.GetNestedType("Batch", BindingFlags.NonPublic);
+                Type? handoff = moonoModule.GetType("OniMoono.GameTweaks.BatchHandOver`1");
+                if (batch == null || handoff == null || !handoff.IsGenericTypeDefinition ||
+                    MoonoFastOffsetTablesCompatibility.FingerprintTypeFamily(
+                        handoff.MakeGenericType(batch), out MethodBase[] handoffMethods) != AuditedHandoffFingerprint)
+                    return false;
+
                 dependencies.UnionWith(methods);
+                dependencies.UnionWith(handoffMethods);
                 return true;
             }
             catch (Exception exception) when (exception is ArgumentException ||

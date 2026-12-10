@@ -201,7 +201,7 @@ The default `fast-offset-tables` companion may change the dispatcher’s offset-
 Require that companion check to preserve the second job, which runs the pickup worker.
 [Moono’s offset-table transpiler and helper](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.GameTweaks/FastOffsetTables.cs)
 
-The default `fast-jobs` companion may own the instance job runner when its audited scheduler forwards the same work collection and executes each item.
+The default `fast-jobs` companion may own the instance job runner when its audited scheduler and batch handoff forward the same work collection and execute each item.
 Refuse competing replacements and prefixes that can rewrite dispatch arguments.
 A missing Moono registration returns to the ordinary check.
 Keep Grip’s veto proof and FastTrack selection independent; an active FastTrack replacement with enabled Moono `fetch-by-cell` remains intentionally refused by `VerifyExactOwnedReplacementAuthority` (fail-closed and out of scope until separately qualified).
@@ -216,6 +216,7 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Preserve the other selected requirements and all existing binding and IL checks.
    Apply the exception only to the exact group update.
    The selected Klei pickup capability also requires the outer dispatcher, `GlobalJobManager.Run(IWorkItemCollection)` and the `UpdatePickupWorkItem.Run` worker that calls the grouping method.
+   Verify the concrete pickup collection’s dispatch and count access and the worker’s call to the exact selected grouping overload.
    Refuse unproved skipping prefixes and prefix factories on the selected pickup path even after Moono unregisters.
    FastTrack’s replacement path keeps its existing exact-owner check and therefore intentionally refuses an enabled Moono `fetch-by-cell` prefix until separately qualified.
 2. **Install and observe.**
@@ -226,8 +227,9 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    A class unpatch can change the executable wrapper before it publishes metadata or leave a published replacement whose instructions differ from the current registry.
    Compare the actual wrapper’s instructions, resolved operands, locals and exception handlers with an isolated preview built from the captured registry.
    The preview applies only inspected Supercooled transpilers and a local substitution for the verified offset-table change.
+   Use isolated emission when the host hooks Harmony's emitter, preserving the audited tail-call marker and the host’s live dependency records.
    Reuse a successful comparison for the same live replacement and captured registry version.
-   At each verification, separately check the executable methods called by those wrappers, including Moono’s proof methods and Supercooled’s five callbacks.
+   At each verification, separately check the executable methods called by those wrappers, including Moono’s proof methods, Supercooled’s five callbacks and the two injected temperature helpers.
    Refuse evidence that changed during capture, has unproved transformations or cannot be read with the supported emitter.
    Recheck Moono’s live identity, `active == false`, `state` (`Off` or `Unchecked`, never `On`), live `ignored` set and absence of Harmony patches on all proof methods via the plan verifier’s post-install mode.
    An installation-wide lock owned by Supercooled does not serialize Moono.
@@ -242,7 +244,7 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Detect exact pre-existing `(TargetMethod, PatchMethod)` collisions before patching or treat them as ambiguous ownership: never call `Unpatch` on a pre-existing identical pair, report the residual and withhold the installed plan.
    For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
    Match the registered patch kind as well as the method and owner.
-   If a throwing call left no matching registry entry, compare its executable detour with the pre-call observation and report any unproved rollback as requiring a restart.
+   If metadata has no matching entry for an attempted binding, compare its executable detour with the pre-call observation and report any unproved rollback as requiring a restart.
    Hold Harmony’s mutation, shared registry and detour monitors in that order for the known installer path.
    Refuse to start a patch batch when those monitors are unavailable.
    Require unique loaded patch modules before registration and report ambiguous rollback ownership as a residual.
@@ -515,7 +517,7 @@ The cold player trace establishes when Moono reaches that state on its own.
 powershell.exe -NoProfile -NonInteractive -File tests/test_moono_registry.ps1 -ModAssembly <merged-DLL> -ManagedDirectory <ONI-Managed> -MoonoAssembly <OniMoono.GameTweaks.dll>
 ```
 
-Supply `-MoonoReleaseArchive <official-Windows-zip>` to repeat the managed checks with the release’s CoreCLR runtime, Unity type forwarding and dynamic-method emitter.
+Supply `-MoonoReleaseArchive <official-Windows-zip>` to repeat the managed checks with the release’s CoreCLR runtime, Unity type forwarding, dynamic-method emitter and the two wrapper hooks used by the host.
 
 The retail qualification harness binds the product and QA companion assemblies.
 Its standard receipt alone does not attest the Moono host, tweak setting or first-update decision.

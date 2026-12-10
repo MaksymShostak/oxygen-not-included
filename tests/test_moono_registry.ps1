@@ -46,6 +46,7 @@ try {
         ForEach-Object { '/reference:' + (Join-Path $runtime.Path "$_.dll") }
     $references += "/reference:$harmonyPath"
     $references += '/reference:' + (Join-Path $managed 'Assembly-CSharp-firstpass.dll')
+    $references += '/reference:' + (Join-Path $managed 'Assembly-CSharp.dll')
     & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$fixture" $references (Join-Path $PSScriptRoot 'fixtures/MoonoRegistryProbe.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the isolated Moono registry probe.' }
 
@@ -83,11 +84,13 @@ try {
         if ((Get-FileHash -LiteralPath $releaseMoonoPath).Hash -ne (Get-FileHash -LiteralPath $moonoPath).Hash) {
             throw 'The Moono DLL and release archive do not match.'
         }
-        $releaseRuntime = & $dotnet exec --runtimeconfig $runtimeConfig --depsfile $depsFile $fixture $managed $modPath $releaseMoonoPath $fixtureDirectory
+        $releaseOutput = @(& $dotnet exec --runtimeconfig $runtimeConfig --depsfile $depsFile $fixture $managed $modPath $releaseMoonoPath $fixtureDirectory)
         if ($LASTEXITCODE -ne 0) { throw 'The Moono Harmony registry probe with the release Unity engine failed.' }
-        if ($releaseRuntime -isnot [string] -or $releaseRuntime -notmatch '^\d+\.\d+\.\d+$') {
+        $reportedRuntime = @($releaseOutput | Where-Object { $_ -match '^ONI fixture release runtime \d+\.\d+\.\d+$' })
+        if ($reportedRuntime.Count -ne 1) {
             throw 'The Moono Harmony registry probe did not identify its release runtime.'
         }
+        $releaseRuntime = $reportedRuntime[0].Substring('ONI fixture release runtime '.Length)
     }
 } finally {
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = $oldToolsPath
@@ -116,6 +119,8 @@ try {
     refusedUnknownJobReplacement = $true
     refusedPatchedMoonoCallbacks = $true
     refusedPatchedProductCallback = $true
+    refusedPatchedTemperatureHelper = $true
+    acceptedRestoredTranspiler = $true
     refusedDuplicateProductBeforeRegistration = $true
     keptDefaultFastOffsetTables = $true
     refusedPatchedOffsetHelper = $true
@@ -124,4 +129,5 @@ try {
     refusedMissingKleiBinding = $true
     verifiedReleaseUnityEngine = [bool] $MoonoReleaseArchive
     verifiedReleaseRuntime = $releaseRuntime
+    verifiedReleaseWrapperHooks = [bool] $MoonoReleaseArchive
 } | ConvertTo-Json -Compress

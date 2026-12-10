@@ -18,6 +18,7 @@ internal static class MoonoRegistryProbe
     private const string JobOwner = "OniMoono.Host.GameTweaks.fast-jobs";
     private const string ProductOwner = "MaksymShostak.DeliveryTemperatureLimit";
     private static int proofTranspilerFactoryCalls;
+    private static Type dependencyTracker;
 
     private static void Main(string[] args)
     {
@@ -42,11 +43,15 @@ internal static class MoonoRegistryProbe
             Type unityObject = Type.GetType("UnityEngine.Object, UnityEngine.CoreModule", throwOnError: true);
             Require(unityObject.Assembly.GetName().Name == "OniMoono.UnityEngine",
                 "The release UnityEngine.Object forwarder did not bind to Moono's engine.");
+            Assembly host = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(releaseEngineDirectory, "OniMoono.dll"));
+            dependencyTracker = host.GetType("OniMoono.Host.PatchDependents", throwOnError: true);
+            dependencyTracker.GetMethod("Install").Invoke(null, null);
+            host.GetType("OniMoono.Host.PatchFrames", throwOnError: true).GetMethod("Install").Invoke(null, null);
         }
         Run(AssemblyLoadContext.Default.LoadFromAssemblyPath(args[1]),
             AssemblyLoadContext.Default.LoadFromAssemblyPath(args[2]));
         if (releaseEngineDirectory != null)
-            Console.WriteLine(Environment.Version);
+            Console.WriteLine("ONI fixture release runtime " + Environment.Version);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -110,10 +115,19 @@ internal static class MoonoRegistryProbe
         object before = Enum.Parse(stageType, "BeforeInstallation");
         object after = Enum.Parse(stageType, "AfterInstallation");
         MethodInfo verify = yielding.GetType().GetMethod("Verify", HiddenInstance);
+        Assembly harmonyAssembly = typeof(Harmony).Assembly;
+        object mutationMonitor = typeof(PatchProcessor).GetField("locker", HiddenStatic).GetValue(null);
+        object stateMonitor = harmonyAssembly.GetType("HarmonyLib.HarmonySharedState", true)
+            .GetField("state", HiddenStatic).GetValue(null);
+        object detourMonitor = harmonyAssembly.GetType("HarmonyLib.PatchTools", true)
+            .GetField("detours", HiddenStatic).GetValue(null);
 
         void Check(object stage, bool prefixPresent)
         {
-            verify.Invoke(yielding, new object[] { stage, prefixPresent, CaptureRegistry() });
+            lock (mutationMonitor)
+            lock (stateMonitor)
+            lock (detourMonitor)
+                verify.Invoke(yielding, new object[] { stage, prefixPresent, CaptureRegistry() });
         }
 
         void RequireRefusal(object stage, bool prefixPresent, params string[] reasons)
@@ -176,6 +190,19 @@ internal static class MoonoRegistryProbe
         Check(after, true);
         foreign.Unpatch(staticRunner, observeInput);
 
+        var replaceNavigator = typeof(MoonoRegistryProbe).GetMethod(nameof(ReplaceNavigator), HiddenStatic);
+        foreign.Patch(target, prefix: new HarmonyMethod(replaceNavigator));
+        RequireRefusal(after, true, "replace a pickup dispatch argument");
+        foreign.Unpatch(target, replaceNavigator);
+
+        var (collectionDispatch, collectionCount) = ((MethodInfo, MethodInfo))InvokeStatic(grouping, "ResolvePickupCollectionTargets");
+        foreign.Patch(collectionDispatch, prefix: new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "pickup collection dispatch");
+        foreign.Unpatch(collectionDispatch, skipDispatcher);
+        foreign.Patch(collectionCount, prefix: new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "pickup collection dispatch");
+        foreign.Unpatch(collectionCount, skipDispatcher);
+
         // The metadata can say that the proof method is unpatched even while a
         // previously published replacement still intercepts its execution.
         MethodInfo staleProofWrapper = foreign.Patch(groupPrefix, prefix: new HarmonyMethod(skipDispatcher));
@@ -193,6 +220,12 @@ internal static class MoonoRegistryProbe
         foreign.Unpatch(groupingPrefix, skipDispatcher);
         Check(after, true);
 
+        var equalityHelper = (MethodInfo)InvokeStatic(grouping, "ResolveHaveSameTemperatureEligibilityClassTarget");
+        foreign.Patch(equalityHelper, prefix: new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "Harmony changed Supercooled pickup helper", equalityHelper.Name);
+        foreign.Unpatch(equalityHelper, skipDispatcher);
+        Check(after, true);
+
         var pickupWorker = (MethodInfo)InvokeStatic(grouping, "ResolvePickupWorkerRunTarget");
         MethodInfo skipWorker = typeof(MoonoRegistryProbe).GetMethod(nameof(SkipWorkerInstructions), HiddenStatic);
         foreign.Patch(pickupWorker, transpiler: new HarmonyMethod(skipWorker));
@@ -201,6 +234,17 @@ internal static class MoonoRegistryProbe
         Check(after, true);
 
         MethodInfo observe = typeof(MoonoRegistryProbe).GetMethod(nameof(Observe), HiddenStatic);
+        foreign.Patch(pickupWorker, postfix: new HarmonyMethod(observe));
+        Check(after, true);
+        foreign.Unpatch(pickupWorker, observe);
+
+        var groupingTranspiler = (MethodInfo)bindingType.GetProperty("PatchMethod", HiddenInstance).GetValue(bindings[1]);
+        Require(groupingTranspiler.Name == "UpdatePickupsTranspiler", "The product group transpiler binding moved.");
+        foreign.Patch(groupingTranspiler, prefix: new HarmonyMethod(observe));
+        RequireRefusal(after, true, "could not verify its installed binding", groupingTranspiler.Name);
+        foreign.Unpatch(groupingTranspiler, observe);
+        Check(after, true);
+
         MethodInfo offsetHelper = offsets.GetMethod("FixOffsets", HiddenStatic);
         foreign.Patch(offsetHelper, new HarmonyMethod(observe));
         RequireRefusal(after, true, "Harmony changed Moono proof method", "FixOffsets");
@@ -219,7 +263,11 @@ internal static class MoonoRegistryProbe
         foreign.Unpatch(offsetTranspiler, bypassPickupJob);
         Require(Harmony.GetPatchInfo(offsetTranspiler)?.Postfixes.Any() != true,
             "The offset transpiler still has the fixture postfix.");
+        var dependencyRecord = (IDictionary)dependencyTracker?.GetField("calleesOf", HiddenStatic)?.GetValue(null);
+        object observedCalls = dependencyRecord?[outer];
         RequireRefusal(after, true, "active pickup wrapper", "FetchManager.UpdatePickups");
+        Require(dependencyTracker == null || (observedCalls != null && ReferenceEquals(observedCalls, dependencyRecord[outer])),
+            "Reading an emitted preview changed Moono's live dependency record.");
         RebuildDispatcher();
         Check(after, true);
 
@@ -307,6 +355,8 @@ internal static class MoonoRegistryProbe
     private static void ReplaceJobInput(ref IWorkItemCollection __0) => __0 = null;
 
     private static void ObserveJobInput(IWorkItemCollection __0) { }
+
+    private static void ReplaceNavigator(ref Navigator __0) => __0 = null;
 
     private static Type ProductType(Assembly product, string name) =>
         product.GetType("DeliveryTemperatureLimit." + name, throwOnError: true);
