@@ -13,7 +13,9 @@ internal static class MoonoRegistryProbe
     private const BindingFlags HiddenStatic = BindingFlags.Static | BindingFlags.NonPublic;
     private const BindingFlags HiddenInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string MoonoOwner = "OniMoono.Host.GameTweaks.fetch-by-cell";
+    private const string OffsetOwner = "OniMoono.Host.GameTweaks.fast-offset-tables";
     private const string ProductOwner = "MaksymShostak.DeliveryTemperatureLimit";
+    private static int proofTranspilerFactoryCalls;
 
     private static void Main(string[] args)
     {
@@ -43,6 +45,11 @@ internal static class MoonoRegistryProbe
         MethodInfo groupPostfix = tweak.GetMethod("GroupPost", HiddenStatic);
         MethodInfo managerPrefix = tweak.GetMethod("ManagerPre", HiddenStatic);
         MethodInfo managerPostfix = tweak.GetMethod("ManagerPost", HiddenStatic);
+
+        Type offsets = moono.GetType("OniMoono.GameTweaks.FastOffsetTables", throwOnError: true);
+        MethodInfo offsetTranspiler = offsets.GetMethod("UpdatePickupsTranspiler", HiddenStatic);
+        var offsetHarmony = new Harmony(OffsetOwner);
+        offsetHarmony.Patch(outer, transpiler: new HarmonyMethod(offsetTranspiler));
         var moonoHarmony = new Harmony(MoonoOwner);
         moonoHarmony.Patch(target, new HarmonyMethod(groupPrefix) { priority = Priority.Last },
             new HarmonyMethod(groupPostfix));
@@ -55,10 +62,25 @@ internal static class MoonoRegistryProbe
         Require(bindings.Count == 5, "Expected five actual Klei bindings.");
 
         object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false);
-        object startupRegistry = CaptureRegistry();
-        object prefixes = startupRegistry.GetType().GetProperty("ActivePrefixes", HiddenInstance).GetValue(startupRegistry);
         Type compatibility = ProductType(product, "MoonoFetchByCellCompatibility");
-        object yielding = InvokeStatic(compatibility, "Prepare", bindings, prefixes);
+        object PrepareFromCurrentRegistry()
+        {
+            object registry = CaptureRegistry();
+            object prefixes = registry.GetType().GetProperty("ActivePrefixes", HiddenInstance).GetValue(registry);
+            return InvokeStatic(compatibility, "Prepare", bindings, prefixes);
+        }
+
+        var foreign = new Harmony("oni.fixture.moono-unapproved");
+        MethodInfo proofTranspilerFactory = typeof(MoonoRegistryProbe).GetMethod(nameof(ProofTranspilerFactory), HiddenStatic);
+        foreign.Patch(managerPrefix, transpiler: new HarmonyMethod(proofTranspilerFactory));
+        int factoryCallsAfterPatch = proofTranspilerFactoryCalls;
+        Require(factoryCallsAfterPatch > 0, "Harmony did not invoke the test factory during patching.");
+        _ = PrepareFromCurrentRegistry();
+        Require(proofTranspilerFactoryCalls == factoryCallsAfterPatch,
+            "Reading Moono's original callback invoked a foreign transpiler factory.");
+        foreign.Unpatch(managerPrefix, proofTranspilerFactory);
+
+        object yielding = PrepareFromCurrentRegistry();
         Require(yielding != null, "Structural proof refused the released Moono methods.");
         Type stageType = ProductType(product, "RuntimeAuthorityVerificationStage");
         object before = Enum.Parse(stageType, "BeforeInstallation");
@@ -104,7 +126,6 @@ internal static class MoonoRegistryProbe
         Require(Harmony.GetPatchInfo(target).Prefixes.Any(prefix => prefix.owner == MoonoOwner && prefix.PatchMethod == groupPrefix),
             "Moono prefix did not remain registered.");
 
-        var foreign = new Harmony("oni.fixture.moono-unapproved");
         MethodInfo skipDispatcher = typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcher), HiddenStatic);
         foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
         RequireRefusal(after, true, "skipping Harmony prefix");
@@ -118,6 +139,12 @@ internal static class MoonoRegistryProbe
         Check(after, true);
 
         MethodInfo observe = typeof(MoonoRegistryProbe).GetMethod(nameof(Observe), HiddenStatic);
+        MethodInfo offsetHelper = offsets.GetMethod("FixOffsets", HiddenStatic);
+        foreign.Patch(offsetHelper, new HarmonyMethod(observe));
+        RequireRefusal(after, true, "Harmony changed Moono proof method", "FixOffsets");
+        foreign.Unpatch(offsetHelper, observe);
+        Check(after, true);
+
         foreign.Patch(managerPrefix, new HarmonyMethod(observe));
         RequireRefusal(after, true, "Harmony changed Moono proof method");
         foreign.Unpatch(managerPrefix, observe);
@@ -156,6 +183,14 @@ internal static class MoonoRegistryProbe
 
     private static MethodInfo SkipDispatcherFactory(MethodBase original) =>
         typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcher), HiddenStatic);
+
+    private static MethodInfo ProofTranspilerFactory(MethodBase original)
+    {
+        proofTranspilerFactoryCalls++;
+        return typeof(MoonoRegistryProbe).GetMethod(nameof(ObserveInstructions), HiddenStatic);
+    }
+
+    private static IEnumerable<CodeInstruction> ObserveInstructions(IEnumerable<CodeInstruction> instructions) => instructions;
 
     private static void Observe() { }
 

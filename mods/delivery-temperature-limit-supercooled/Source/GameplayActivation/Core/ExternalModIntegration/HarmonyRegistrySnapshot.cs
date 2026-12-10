@@ -13,17 +13,23 @@ namespace DeliveryTemperatureLimit
     internal sealed class HarmonyRegistrySnapshot
     {
         private readonly IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget;
+        private readonly HashSet<MethodBase>? unpublishedWrapperTargets;
 
         internal HarmonyRegistrySnapshot(
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget)
+            IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget,
+            HashSet<MethodBase>? unpublishedWrapperTargets = null)
         {
             ActivePrefixes = activePrefixes;
             this.byTarget = byTarget;
+            this.unpublishedWrapperTargets = unpublishedWrapperTargets;
         }
 
         internal IReadOnlyList<ActiveHarmonyPrefixDescriptor> ActivePrefixes { get; }
         internal IEnumerable<MethodBase> Targets => byTarget.Keys;
+        internal bool HasUnpublishedWrapper(MethodBase target) =>
+            unpublishedWrapperTargets?.Contains(target) == true;
+
 
         internal IReadOnlyList<HarmonyRegistration> Read(MethodBase target) =>
             byTarget.TryGetValue(target, out IReadOnlyList<HarmonyRegistration>? registrations) && registrations != null

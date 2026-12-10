@@ -24,6 +24,10 @@ public static class HarmonyRollbackProbe
     public static int SecondTarget() => 2;
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int ThirdTarget() => 3;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int InterruptedTarget() => 4;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int ReadbackTarget() => 5;
     public static void ForeignPrefix() { }
     public static void EarlierPrefix() { }
     public static void CurrentPrefix() { }
@@ -63,9 +67,7 @@ public static class HarmonyRollbackProbe
 
     public static void RegisterAndThrowOnSecondTarget(Harmony harmony, object prepared)
     {
-        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
-        var target = (MethodBase)prepared.GetType().GetProperty("TargetMethod", members).GetValue(prepared);
-        var method = (MethodInfo)prepared.GetType().GetProperty("PatchMethod", members).GetValue(prepared);
+        var (target, method) = ReadBinding(prepared);
         var mutationLock = typeof(PatchProcessor).GetField("locker",
             BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
         Require(Monitor.IsEntered(mutationLock), "The batch did not take Harmony's own mutation lock.");
@@ -79,6 +81,39 @@ public static class HarmonyRollbackProbe
         sawThrowingRegistration = Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix));
         throw new InvalidOperationException("The second fixture registration committed before throwing.");
     }
+
+    public static void ReplacePrefixWithPostfix(Harmony harmony, object prepared)
+    {
+        var (target, method) = ReadBinding(prepared);
+        var patch = new HarmonyMethod(method);
+        harmony.Patch(target, prefix: patch);
+        harmony.Unpatch(target, method);
+        harmony.Patch(target, postfix: patch);
+        throw new InvalidOperationException("A reentrant fixture changed the patch kind.");
+    }
+
+    public static void DetourAndThrowBeforePublication(Harmony harmony, object prepared)
+    {
+        var (target, method) = ReadBinding(prepared);
+        var pending = new PatchInfo();
+        typeof(PatchInfo).GetMethod("AddPrefixes", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(pending, new object[] { harmony.Id, new[] { new HarmonyMethod(method) } });
+        UpdateWrapper(target, pending);
+        throw new InvalidOperationException("The fixture detoured the method before publishing patch metadata.");
+    }
+
+    private static (MethodBase, MethodInfo) ReadBinding(object prepared)
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var target = (MethodBase)prepared.GetType().GetProperty("TargetMethod", members).GetValue(prepared);
+        var method = (MethodInfo)prepared.GetType().GetProperty("PatchMethod", members).GetValue(prepared);
+        return (target, method);
+    }
+
+    private static void UpdateWrapper(MethodBase target, PatchInfo pending) =>
+        typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions", true)
+            .GetMethod("UpdateWrapper", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+            .Invoke(null, new object[] { target, pending });
 
     private static MethodInfo Fixture(string name) => typeof(HarmonyRollbackProbe).GetMethod(name);
 
@@ -121,7 +156,7 @@ public static class HarmonyRollbackProbe
         void InstallWithReadback(Action readback, params object[] bindings) =>
             apply.Invoke(null, new[] { own, VerifyBindings(bindings), readback });
         void Install(params object[] bindings) => InstallWithReadback(null, bindings);
-        void ExpectRefusal(string scenario, Action operation)
+        Exception ExpectRefusal(string scenario, Action operation)
         {
             try
             {
@@ -129,7 +164,14 @@ public static class HarmonyRollbackProbe
                 throw new InvalidOperationException("The fixture batch was accepted in " + scenario + ".");
             }
             catch (TargetInvocationException e) when (e.InnerException?.GetType().FullName ==
-                "DeliveryTemperatureLimit.HarmonyPatchContractViolationException") { }
+                "DeliveryTemperatureLimit.HarmonyPatchContractViolationException") { return e.InnerException; }
+        }
+
+        Exception InterruptRegistration(string scenario, string hook, object prepared)
+        {
+            var registerHook = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType, Fixture(hook));
+            return ExpectRefusal(scenario, () =>
+                applyBatch.Invoke(null, new[] { own, VerifyBindings(prepared), registerHook, null }));
         }
 
         foreign.Patch(Fixture(nameof(FirstTarget)), prefix: new HarmonyMethod(Fixture(nameof(ForeignPrefix))));
@@ -170,6 +212,23 @@ public static class HarmonyRollbackProbe
             !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
             "A failed final readback must compensate both registered additions.");
 
+        var secondTarget = Fixture(nameof(SecondTarget));
+        var current = Fixture(nameof(CurrentPrefix));
+        Exception changedKind = InterruptRegistration("a changed registration kind", nameof(ReplacePrefixWithPostfix), secondAddition);
+        Require(changedKind.Message.Contains("require a fresh process") && Harmony.GetPatchInfo(secondTarget)
+            .Postfixes.Any(patch => patch.owner == CandidateOwner && Equals(patch.PatchMethod, current)),
+            "Exact rollback removed a reentrant same-owner registration of a different kind.");
+        own.Unpatch(secondTarget, current);
+
+        var interrupted = Fixture(nameof(InterruptedTarget));
+        var replaceResult = Fixture(nameof(ReplaceThirdResult));
+        Exception unfinished = InterruptRegistration("an unpublished detour", nameof(DetourAndThrowBeforePublication),
+            Bind(nameof(InterruptedTarget), nameof(ReplaceThirdResult), "Prefix"));
+        Require(InterruptedTarget() == 30 && Harmony.GetPatchInfo(interrupted) == null &&
+            unfinished.Message.Contains("require a fresh process"),
+            "A failed call with a live detour and absent metadata was reported as clean rollback.");
+        own.Unpatch(interrupted, replaceResult);
+
         foreign.Patch(Fixture(nameof(SecondTarget)), prefix: new HarmonyMethod(Fixture(nameof(CurrentPrefix))));
         ExpectRefusal("a pre-existing registration", () => Install(firstAddition, secondAddition));
         Require(Has(nameof(SecondTarget), ForeignOwner, nameof(CurrentPrefix)) &&
@@ -190,6 +249,21 @@ public static class HarmonyRollbackProbe
         CheckReadback();
         foreign.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
         ExpectRefusal("a second owner of the prepared binding", CheckReadback);
+
+        var readbackTarget = Fixture(nameof(ReadbackTarget));
+        object pickupBinding = VerifyBindings(Bind(nameof(ReadbackTarget), nameof(ReplaceThirdResult), "Prefix"));
+        void CheckPickupReadback() =>
+            readback.Invoke(null, new[] { pickupBinding, capture.Invoke(null, new object[] { true, false }) });
+        productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
+        CheckPickupReadback();
+        Require(ReadbackTarget() == 30, "Published fixture prefix did not run.");
+        // A class unpatch uses these same Harmony operations with a copy of the
+        // old PatchInfo. Pause before it publishes the out-of-date metadata.
+        UpdateWrapper(readbackTarget, new PatchInfo());
+        Require(ReadbackTarget() == 5 && Has(nameof(ReadbackTarget), productHarmony.Id, nameof(ReplaceThirdResult)),
+            "Could not reproduce a stale registry entry for a replaced wrapper.");
+        ExpectRefusal("a replaced wrapper with stale metadata", CheckPickupReadback);
+        productHarmony.Unpatch(readbackTarget, replaceResult);
 
         VerifyInFlightClassUnpatch(foreign, check => InstallWithReadback(check,
             Bind(nameof(ThirdTarget), nameof(ReplaceThirdResult), "Prefix")));

@@ -16,6 +16,7 @@ namespace DeliveryTemperatureLimit
     internal sealed class MoonoFetchByCellCompatibility
     {
         internal const string Owner = "OniMoono.Host.GameTweaks.fetch-by-cell";
+        private const string StatsOwner = "OniMoono.Host.GameTweaks.fetch-stats";
         private const string FetchByCellTypeName = "OniMoono.GameTweaks.FetchByCell";
         private const BindingFlags DeclaredStatic =
             BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -30,6 +31,7 @@ namespace DeliveryTemperatureLimit
         private readonly FieldInfo state;
         private readonly FieldInfo active;
         private readonly int off;
+        private readonly HashSet<MethodBase> proofMethods;
         private readonly HashSet<int> proofMethodTokens;
 
         private MoonoFetchByCellCompatibility(
@@ -45,6 +47,7 @@ namespace DeliveryTemperatureLimit
             this.state = state;
             this.active = active;
             this.off = off;
+            this.proofMethods = proofMethods;
             proofMethodTokens = new HashSet<int>(proofMethods.Select(method => method.MetadataToken));
         }
 
@@ -96,7 +99,8 @@ namespace DeliveryTemperatureLimit
                 Type? tweak = groupPrefix.DeclaringType;
                 MethodBase groupTarget = KleiPickupTemperatureGroupingPatches.ResolveFetchablesByPrefabIdUpdatePickupsTarget();
                 if (!Equals(registration.TargetMethod, groupTarget) || registration.HarmonyOwner != Owner ||
-                    registration.IsPrefixMethodPatched || tweak?.FullName != FetchByCellTypeName)
+                    registration.IsPrefixMethodPatched || tweak?.FullName != FetchByCellTypeName ||
+                    !HasUniqueLoadedModule(groupPrefix.Module))
                     return null;
 
                 if (!Equals(groupPrefix, PrivateMethod(tweak, "GroupPre", typeof(bool),
@@ -151,19 +155,38 @@ namespace DeliveryTemperatureLimit
         {
             if (registry == null)
                 throw Refused(registration.TargetMethod, "the current Harmony registry was unavailable");
+            if (!HasUniqueLoadedModule(registration.PrefixMethod.Module))
+                throw Refused(registration.TargetMethod, "Moono's callback module is ambiguous in the loaded assemblies");
 
             if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
                 VerifyInstalledBindings(bindings, registry);
 
             MethodInfo outer = KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget();
+            var protectedTargets = new HashSet<MethodBase>(bindings.Select(binding => binding.TargetMethod))
+            {
+                outer,
+                registration.TargetMethod,
+                KleiPickupTemperatureGroupingPatches.ResolvePickupWorkerRunTarget(),
+            };
+            var companionDependencies = new HashSet<MethodBase>();
+            bool callbacksRemain = VerifyRegistrations(outer, protectedTargets, registry, prefixPresent, companionDependencies);
 
-            bool callbacksRemain = VerifyRegistrations(outer, registry, prefixPresent);
+            foreach (MethodBase method in companionDependencies)
+            {
+                if (registry.HasUnpublishedWrapper(method) || registry.Read(method).Count != 0)
+                    throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + method.Name);
+            }
             if (!callbacksRemain)
                 return;
 
+            foreach (MethodBase method in proofMethods)
+            {
+                if (registry.HasUnpublishedWrapper(method) || registry.Read(method).Count != 0)
+                    throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + method.Name);
+            }
             foreach (MethodBase target in registry.Targets)
             {
-                if (IsProofMethod(target))
+                if (IsProofMethod(target) && registry.Read(target).Count != 0)
                     throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + target.Name);
             }
 
@@ -181,12 +204,15 @@ namespace DeliveryTemperatureLimit
             throw Refused(registration.TargetMethod, "Moono's pickup callbacks have yet to yield");
         }
 
-        private bool VerifyRegistrations(MethodBase outer, HarmonyRegistrySnapshot registry, bool prefixPresent)
+        private bool VerifyRegistrations(
+            MethodBase outer, HashSet<MethodBase> protectedTargets, HarmonyRegistrySnapshot registry, bool prefixPresent,
+            HashSet<MethodBase> companionDependencies)
         {
             // A duplicate elsewhere can execute before the approved outer callback.
             int managerPrefixes = 0, managerPostfixes = 0, groupPrefixes = 0, groupPostfixes = 0;
             bool callbacksRemain = false;
             MethodBase? potentiallySkippedTarget = null;
+            var registeredStats = new HashSet<MethodInfo>();
             foreach (MethodBase target in registry.Targets)
             {
                 foreach (HarmonyRegistration patch in registry.Read(target))
@@ -201,7 +227,15 @@ namespace DeliveryTemperatureLimit
 
                     callbacksRemain |= IsProofMethod(patch.Method);
                     if (!IsDecisionMethod(patch.Method))
+                    {
+                        if (protectedTargets.Contains(target) && IsMoonoCallback(patch) &&
+                            !(Equals(target, outer) && MoonoFastOffsetTablesCompatibility.TryVerify(
+                                outer, patch, registration.PrefixMethod.Module, registry, companionDependencies)) &&
+                            !(TryVerifyStatsCallback(outer, target, patch, companionDependencies) &&
+                                registeredStats.Add(patch.Method)))
+                            throw Refused(target, "Moono registered an unverified pickup callback " + patch.Method.Name);
                         continue;
+                    }
 
                     if (patch.Owner != Owner)
                         throw Refused(target, "a Moono decision callback has an unexpected Harmony owner");
@@ -242,6 +276,70 @@ namespace DeliveryTemperatureLimit
             return callbacksRemain;
         }
 
+        private bool IsMoonoCallback(HarmonyRegistration patch)
+        {
+            Assembly assembly = patch.Method.Module.Assembly;
+            if (ReferenceEquals(assembly, registration.PrefixMethod.Module.Assembly) ||
+                patch.Owner.StartsWith("OniMoono.Host.", StringComparison.Ordinal))
+                return true;
+
+            string? assemblyName = assembly.GetName().Name;
+            return assemblyName == "OniMoono.GameTweaks" || assemblyName == "OniMoono";
+        }
+
+        private bool TryVerifyStatsCallback(
+            MethodBase outer, MethodBase target, HarmonyRegistration patch, HashSet<MethodBase> dependencies)
+        {
+            if (patch.Owner != StatsOwner || patch.Method.DeclaringType != registration.PrefixMethod.DeclaringType)
+                return false;
+
+            string? expectedName = null;
+            if (patch.Kind == HarmonyPatchContractKind.Prefix)
+                expectedName = Equals(target, outer) ? "StatsMainPre" :
+                    Equals(target, registration.TargetMethod) ? "StatsItemPre" : null;
+            else if (patch.Kind == HarmonyPatchContractKind.Postfix)
+                expectedName = Equals(target, outer) ? "StatsMainPost" :
+                    Equals(target, registration.TargetMethod) ? "StatsItemPost" : null;
+
+            try
+            {
+                return expectedName != null &&
+                    Equals(patch.Method, PrivateMethod(patch.Method.DeclaringType!, expectedName, typeof(void))) &&
+                    MoonoInactivePickupPath.IsTimingCallback(patch.Method, dependencies);
+            }
+            catch (Exception exception) when (EvidenceUnavailable(exception))
+            {
+                return false;
+            }
+        }
+
+        // Harmony stores a module MVID and metadata token for a patch. An identical
+        // DLL in another load context can have different static state.
+        private static bool HasUniqueLoadedModule(Module candidate)
+        {
+            try
+            {
+                bool foundCandidate = false;
+                Guid mvid = candidate.ModuleVersionId;
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    foreach (Module module in assembly.GetLoadedModules())
+                    {
+                        if (module.ModuleVersionId != mvid)
+                            continue;
+                        if (foundCandidate || !module.Equals(candidate))
+                            return false;
+                        foundCandidate = true;
+                    }
+                }
+                return foundCandidate;
+            }
+            catch (Exception exception) when (EvidenceUnavailable(exception))
+            {
+                return false;
+            }
+        }
+
         private bool IsDecisionMethod(MethodInfo method) =>
             Equals(method, check) || Equals(method, managerPrefix) || Equals(method, managerPostfix) ||
             Equals(method, groupPostfix) || Equals(method, registration.PrefixMethod);
@@ -259,7 +357,8 @@ namespace DeliveryTemperatureLimit
             {
                 HarmonyRegistration[] matching = registry.Read(binding.TargetMethod)
                     .Where(patch => Equals(patch.Method, binding.PatchMethod)).Take(2).ToArray();
-                if (matching.Length != 1 || matching[0].Owner != DeliveryTemperatureRuntimePatchInstaller.HarmonyOwner ||
+                if (registry.HasUnpublishedWrapper(binding.TargetMethod) ||
+                    matching.Length != 1 || matching[0].Owner != DeliveryTemperatureRuntimePatchInstaller.HarmonyOwner ||
                     matching[0].Kind != binding.PatchKind)
                     throw Refused(binding.TargetMethod, "Supercooled could not verify its installed binding " +
                         binding.PatchMethod.Name);

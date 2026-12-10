@@ -34,6 +34,20 @@ namespace DeliveryTemperatureLimit
                 typeof(FetchManager), nameof(FetchManager.UpdatePickups),
                 DeclaredMemberVisibility.Public, typeof(void), new[] { typeof(Navigator), typeof(WorkerBase) });
 
+        internal static MethodInfo ResolvePickupWorkerRunTarget()
+        {
+            Type workerType = HarmonyPatchContractVerifier.RequireNestedType(
+                typeof(FetchManager),
+                "UpdatePickupWorkItem",
+                DeclaredMemberVisibility.NonPublic);
+            return HarmonyPatchContractVerifier.RequireInstanceMethod(
+                workerType,
+                "Run",
+                DeclaredMemberVisibility.Public,
+                typeof(void),
+                new[] { typeof(object), typeof(int) });
+        }
+
         internal static MethodInfo
             ResolveFetchablesByPrefabIdUpdatePickupsTarget() =>
             HarmonyPatchContractVerifier.RequireInstanceMethod(

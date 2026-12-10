@@ -191,9 +191,15 @@ Keep the full descriptor list available to the verifier.
 [Grip inspector](../../mods/delivery-temperature-limit-supercooled/Source/KleiImplementationAdapters/GripNowIncludedFetchCompatibility.cs) · [Direct delivery](../../mods/delivery-temperature-limit-supercooled/Source/KleiImplementationAdapters/KleiDirectDeliveryEligibilityPatches.cs) · [Selected plan verifier](../../mods/delivery-temperature-limit-supercooled/Source/RuntimePatchInstallation/DeliveryTemperatureRuntimePatchPlan.cs) · [Pure-BCL test project](../../mods/delivery-temperature-limit-supercooled/Tests/DeliveryTemperatureLimit.Tests.csproj)
 
 At startup, post-install readback and each new game-load decision, require a single matching Moono registration when claiming this exception.
+Require the callback module’s MVID to identify a single loaded instance, because Harmony resolves patch methods by MVID and metadata token while copies have independent static state.
 Use the fresh `ActiveHarmonyPrefixDescriptor.IsPrefixMethodPatched` observation for `GroupPre`, and inspect `Harmony.GetPatchInfo` across all patch lists and owners for `GroupPre`, `ManagerPre`, `ManagerPost` and (for `Unchecked`) every method in `Check()`’s transitive proof chain.
+Read original IL without resolving Harmony’s transpiler factories.
 Reject a patch on any proof method even when its original instructions and owner still match.
-A missing Moono registration returns to the ordinary check.
+Reject unexpected Moono callbacks on the grouping path, including a postfix that can replace the result.
+The optional fetch timing callbacks need their own observational-body check.
+The default `fast-offset-tables` companion may change the dispatcher’s offset-table job when its inspected helper chain and the two distinct native job calls can still be established.
+Require that companion check to preserve the second job, which runs the pickup worker.
+[Moono’s offset-table transpiler and helper](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.GameTweaks/FastOffsetTables.cs) A missing Moono registration returns to the ordinary check.
 Keep Grip’s veto proof and FastTrack selection independent; an active FastTrack replacement with enabled Moono `fetch-by-cell` remains intentionally refused by `VerifyExactOwnedReplacementAuthority` (fail-closed and out of scope until separately qualified).
 [Prefix descriptor](../../mods/delivery-temperature-limit-supercooled/Source/GameplayActivation/Core/ExternalModIntegration/ActiveHarmonyPrefixDescriptor.cs) · [Klei grouping adapter](../../mods/delivery-temperature-limit-supercooled/Source/KleiImplementationAdapters/KleiPickupTemperatureGroupingPatches.cs)
 
@@ -205,14 +211,15 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    The plan verifier remains the owner of the admission decision at startup (invoked in pre-install mode before Supercooled’s patches exist) and game load (invoked in post-install mode).
    Preserve the other selected requirements and all existing binding and IL checks.
    Apply the exception only to the exact group update.
-   The selected Klei pickup capability also requires the outer dispatcher.
+   The selected Klei pickup capability also requires the outer dispatcher and the `UpdatePickupWorkItem.Run` worker that calls the grouping method.
    Refuse unproved skipping prefixes and prefix factories on the selected pickup path even after Moono unregisters.
    FastTrack’s replacement path keeps its existing exact-owner check and therefore intentionally refuses an enabled Moono `fetch-by-cell` prefix until separately qualified.
 2. **Install and observe.**
    Use the current batch of Supercooled-owned patches.
    When Moono’s yielding prefix is observed/admitted at startup, before publishing the installed plan read back all five `klei-pickup-temperature-grouping` bindings (`UpdatePickupsPrefix`, `UpdatePickupsTranspiler`, `UpdatePickupsPostfix` and `UpdatePickupsFinalizer` on `FetchablesByPrefabId.UpdatePickups`, plus `PickupComparerTranspiler` on `PickupComparerIncludingPriority.Compare`) under `HarmonyOwner` from Harmony’s live patch lists, and verify that at least one read-back patch kind is counted by Moono’s verified `GuardedKinds` on a watched target.
-   Keep ordinary non-Moono launches strictly unchanged (no five-binding readback when Moono’s yielding prefix was absent at startup).
-   The existing prefix snapshot cannot establish this.
+   Scope the five-binding readback to launches that observed Moono’s yielding prefix at startup.
+   Verify publication of the active Harmony detours for the selected pickup path at readback and game load.
+   A class unpatch can change the executable wrapper before it publishes the corresponding registry entry.
    Recheck Moono’s live identity, `active == false`, `state` (`Off` or `Unchecked`, never `On`), live `ignored` set and absence of Harmony patches on all proof methods via the plan verifier’s post-install mode.
    An installation-wide lock owned by Supercooled does not serialize Moono.
    The `Unchecked` path requires evidence that a first check cannot already be in progress or overtake registration.
@@ -225,6 +232,8 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Pre-existing registrations sharing a target method with distinct `PatchMethod`s are preserved safely by exact `(TargetMethod, PatchMethod)` rollback, whereas a pre-existing registration already sharing the exact `(TargetMethod, PatchMethod)` pair would be removed by `Unpatch`.
    Detect exact pre-existing `(TargetMethod, PatchMethod)` collisions before patching or treat them as ambiguous ownership: never call `Unpatch` on a pre-existing identical pair, report the residual and withhold the installed plan.
    For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
+   Match the registered patch kind as well as the method and owner.
+   If a throwing call left no matching registry entry, compare its executable detour with the pre-call observation and report any unproved rollback as requiring a restart.
    Hold Harmony’s mutation, shared registry and detour monitors in that order for the known installer path.
    A class unpatch reads the same registry.
    Holding the shared monitor from preflight through compensation keeps it from copying registrations that exist only during a failed attempt.
@@ -383,6 +392,8 @@ Require the correct failing target and DEC-04 scope in each case.
 When a transient extra patch is removed, a distinct game can pass the original plan again.
 The cached decision for the rejected game stands.
 Use the existing installed-assembly fixture pattern for synthetic branches and the installed Harmony probe for live registration changes.
+Exercise the released default offset-table transpiler alongside the yielded grouping callbacks from both inspected releases.
+Exercise duplicate module instances, callback inspection with a foreign transpiler factory, and an executable wrapper changed before Harmony publishes its registry entry.
 Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of Harmony and Klei references, and update all affected callers and source-contract tests: `FastTrackRuntimeAuthorityIntegrationInspectorTests`, `FastTrackCoherentActivationContractTests`, `InstalledGripFetchCompatibilityTests`, `DeliveryTemperatureRuntimePatchPlanTests`, `SupportReportingSourceBoundaryTests` and `HarmonyRollbackProbe`.
 [Authority tests](../../mods/delivery-temperature-limit-supercooled/Tests/RuntimePatchInstallation/DeliveryTemperatureRuntimePatchPlanTests.cs) · [Grip fixture](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledGripFetchCompatibilityTests.cs) · [Collector callers](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackRuntimeAuthorityIntegrationInspectorTests.cs) · [Activation source contracts](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackCoherentActivationContractTests.cs)
 

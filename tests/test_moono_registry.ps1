@@ -63,5 +63,8 @@ try {
     refusedUnchecked = $true
     refusedOuterSkippingPrefix = $true
     refusedPatchedMoonoCallbacks = $true
+    keptDefaultFastOffsetTables = $true
+    refusedPatchedOffsetHelper = $true
+    inspectedWithoutInvokingFactory = $true
     refusedMissingKleiBinding = $true
 } | ConvertTo-Json -Compress

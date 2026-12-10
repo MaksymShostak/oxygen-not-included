@@ -1,5 +1,7 @@
+using System.Collections;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.Loader;
 using DeliveryTemperatureLimit.Tests.OniModPipelineIntegration;
 
 namespace DeliveryTemperatureLimit.Tests.HarmonyTranspilerInfrastructure;
@@ -8,6 +10,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
 {
     private const BindingFlags HiddenStatic = BindingFlags.Static | BindingFlags.NonPublic;
     private const string MoonoOwner = "OniMoono.Host.GameTweaks.fetch-by-cell";
+    private const string StatsOwner = "OniMoono.Host.GameTweaks.fetch-stats";
     private const string MoonoType = "OniMoono.GameTweaks.FetchByCell";
 
     private static InstalledModAssemblyContext InstalledGame =>
@@ -101,6 +104,24 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    [Arguments("OtherPickupPost", MoonoOwner)]
+    [Arguments("StatsItemPost", StatsOwner)]
+    public async Task RejectsUnknownOrChangedMoonoPickupCallback(string method, string owner)
+    {
+        var target = ResolveGroupTarget();
+        var fixture = EmitHost(target, "MoonoFixtureExtra" + method);
+        object proof = Inspect(Describe(target, fixture))!;
+        SetOff(fixture);
+
+        VerifyLive(proof, MakeRegistry(target, fixture));
+        object extra = MakePatch(fixture, method, owner, "Postfix");
+
+        var rejected = await Assert.That(() => VerifyLive(proof, MakeRegistry(target, fixture, [extra])))
+            .ThrowsExactly<TargetInvocationException>();
+        await Assert.That(rejected!.InnerException!.Message).Contains("unverified pickup callback " + method);
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     public async Task ShippedMoonoManagedReleaseHasTheRecognizedInactiveBehavior()
     {
         string? path = Environment.GetEnvironmentVariable("MOONO_FETCH_COMPATIBILITY_ASSEMBLY_PATH");
@@ -111,7 +132,35 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         var assembly = InstalledGame.LoadFromAssemblyPath(Path.GetFullPath(path!));
         var fixture = assembly.GetType(MoonoType, throwOnError: true)!;
 
-        await Assert.That(Inspect(Describe(target, fixture))).IsNotNull();
+        object registration = Describe(target, fixture);
+        object? proof = Inspect(registration);
+        await Assert.That(proof).IsNotNull();
+
+        // Both official releases can add fetch-stats independently of fetch-by-cell.
+        SetOff(fixture);
+        object registry = MakeRegistry(target, fixture, [
+            MakePatch(fixture, "StatsItemPre", StatsOwner, "Prefix"),
+            MakePatch(fixture, "StatsItemPost", StatsOwner, "Postfix"),
+        ], [
+            MakePatch(fixture, "StatsMainPre", StatsOwner, "Prefix"),
+            MakePatch(fixture, "StatsMainPost", StatsOwner, "Postfix"),
+        ]);
+        VerifyLive(proof!, registry);
+
+        var secondContext = new AssemblyLoadContext("MoonoDuplicateModule", isCollectible: true);
+        try
+        {
+            Assembly duplicate = secondContext.LoadFromAssemblyPath(Path.GetFullPath(path!));
+            await Assert.That(duplicate.ManifestModule.ModuleVersionId).IsEqualTo(fixture.Module.ModuleVersionId);
+            await Assert.That(Inspect(registration)).IsNull();
+            var rejected = await Assert.That(() => VerifyLive(proof!, registry))
+                .ThrowsExactly<TargetInvocationException>();
+            await Assert.That(rejected!.InnerException!.Message).Contains("callback module is ambiguous");
+        }
+        finally
+        {
+            secondContext.Unload();
+        }
     }
 
     private static Type ProductType(string name) =>
@@ -139,6 +188,47 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     private static object? Inspect(object registration) =>
         ProductType("MoonoFetchByCellCompatibility").GetMethod("TryInspect", HiddenStatic)!
             .Invoke(null, [registration]);
+
+    private static void SetOff(Type fixture)
+    {
+        FieldInfo state = fixture.GetField("state", HiddenStatic)!;
+        state.SetValue(null, Enum.Parse(state.FieldType, "Off"));
+    }
+
+    private static object MakePatch(Type fixture, string method, string owner, string kind)
+    {
+        var patchKind = Enum.Parse(ProductType("HarmonyPatchContractKind"), kind);
+        return Construct("HarmonyRegistration", fixture.GetMethod(method, HiddenStatic)!, owner, patchKind, 0);
+    }
+
+    private static object MakeRegistry(
+        MethodInfo groupTarget, Type fixture, object[]? groupExtras = null, object[]? managerExtras = null)
+    {
+        var managerTarget = (MethodInfo)ProductType("KleiPickupTemperatureGroupingPatches")
+            .GetMethod("ResolvePickupDispatcherTarget", HiddenStatic)!.Invoke(null, null)!;
+        Type patchList = typeof(IReadOnlyList<>).MakeGenericType(ProductType("HarmonyRegistration"));
+        var table = (IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(
+            typeof(MethodBase), patchList))!;
+        table[groupTarget] = ProductArray("HarmonyRegistration", [
+            MakePatch(fixture, "GroupPre", MoonoOwner, "Prefix"),
+            MakePatch(fixture, "GroupPost", MoonoOwner, "Postfix"),
+            ..(groupExtras ?? []),
+        ]);
+        table[managerTarget] = ProductArray("HarmonyRegistration", [
+            MakePatch(fixture, "ManagerPre", MoonoOwner, "Prefix"),
+            MakePatch(fixture, "ManagerPost", MoonoOwner, "Postfix"),
+            ..(managerExtras ?? []),
+        ]);
+        return Construct("HarmonyRegistrySnapshot",
+            ProductArray("ActiveHarmonyPrefixDescriptor", Describe(groupTarget, fixture)), table, null!);
+    }
+
+    private static void VerifyLive(object proof, object registry)
+    {
+        var stage = Enum.Parse(ProductType("RuntimeAuthorityVerificationStage"), "BeforeInstallation");
+        proof.GetType().GetMethod("VerifyLive", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(proof, [stage, true, registry, ProductArray("HarmonyPatchContractBinding")]);
+    }
 
     private static Type EmitHost(MethodInfo target, string assemblyName, GuardChange change = GuardChange.None)
     {
@@ -244,6 +334,11 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         il.Emit(OpCodes.Nop);
         il.EndExceptionBlock();
         il.MarkLabel(done);
+        il.Emit(OpCodes.Ret);
+
+        Define(host, "OtherPickupPost", typeof(void)).GetILGenerator().Emit(OpCodes.Ret);
+        il = Define(host, "StatsItemPost", typeof(void)).GetILGenerator();
+        il.Emit(OpCodes.Call, typeof(GC).GetMethod(nameof(GC.Collect), Type.EmptyTypes)!);
         il.Emit(OpCodes.Ret);
 
         if (change is GuardChange.AlternateStateWriter or GuardChange.AddressOfState)
