@@ -258,6 +258,7 @@ namespace DeliveryTemperatureLimit
                 catch (HarmonyPatchContractViolationException exception)
                 {
                     CacheGameLoadAuthorityOutcome(game, wasAuthorized: false);
+                    RuntimeFailureReporting.QueueGameLoadWarning(game);
                     DeliveryTemperatureSupportReporter.Record(
                         "DTL-GAME-LOAD-AUTHORITY-REJECTED",
                         SupportDiagnosticSeverity.Error,
@@ -305,7 +306,9 @@ namespace DeliveryTemperatureLimit
                         targetMethod,
                         patchMethod,
                         prefix.owner,
-                        prefix.priority));
+                        prefix.priority,
+                        patchMethod.ReturnType == typeof(bool) &&
+                            Harmony.GetPatchInfo(patchMethod)?.Owners.Count > 0));
                 }
             }
 

@@ -12,11 +12,12 @@ public sealed class InstalledGripFetchCompatibilityTests
 
     // The production installer serializes Harmony preflight against the loaded game assemblies.
     [Test, NotInParallel(nameof(InstalledGripFetchCompatibilityTests))]
-    [Arguments(false, true)]
-    [Arguments(true, true)]
-    [Arguments(false, false)]
+    [Arguments(false, true, false)]
+    [Arguments(true, true, false)]
+    [Arguments(false, false, false)]
+    [Arguments(false, true, true)]
     public async Task FetchAuthorityAcceptsOnlyTheVerifiedVetoFromTheActiveMod(
-        bool approvesPickupWhenSkipping, bool isGripActive)
+        bool approvesPickupWhenSkipping, bool isGripActive, bool prefixPatchedAtStartup)
     {
         var game = InstalledGame.Value;
         const BindingFlags members = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
@@ -36,9 +37,9 @@ public sealed class InstalledGripFetchCompatibilityTests
         var unityObject = game.LoadFromAssemblyName(new("UnityEngine.CoreModule"))
             .GetType("UnityEngine.Object", true)!;
         var prefix = EmitGripPrefix(target, unityObject, approvesPickupWhenSkipping);
-        object Describe(MethodInfo method) =>
-            Construct("ActiveHarmonyPrefixDescriptor", target, method, gripId, 400);
-        var veto = Describe(prefix);
+        object Describe(MethodInfo method, bool isPatched = false) =>
+            Construct("ActiveHarmonyPrefixDescriptor", target, method, gripId, 400, isPatched);
+        var veto = Describe(prefix, prefixPatchedAtStartup);
         var mod = Construct("LoadedModCandidate", isGripActive, gripId, new[] { prefix.DeclaringType!.Assembly });
         var inspection = Construct("LoadedModInspectionContext",
             ToProductArray("LoadedModCandidate", mod), ToProductArray("ActiveHarmonyPrefixDescriptor", veto));
@@ -53,7 +54,7 @@ public sealed class InstalledGripFetchCompatibilityTests
         void CheckAuthority(params object[] patches) =>
             verify.Invoke(plan, [ToProductArray("ActiveHarmonyPrefixDescriptor", patches)]);
 
-        if (approvesPickupWhenSkipping || !isGripActive)
+        if (approvesPickupWhenSkipping || !isGripActive || prefixPatchedAtStartup)
         {
             var rejected = await Assert.That(() => CheckAuthority(veto)).ThrowsExactly<TargetInvocationException>();
             await Assert.That(rejected!.InnerException!.Message).Contains("klei-direct-delivery-eligibility");
@@ -63,6 +64,11 @@ public sealed class InstalledGripFetchCompatibilityTests
 
         CheckAuthority(veto);
         CheckAuthority();
+
+        var patchedVeto = Describe(prefix, isPatched: true);
+        var patched = await Assert.That(() => CheckAuthority(patchedVeto)).ThrowsExactly<TargetInvocationException>();
+        await Assert.That(patched!.InnerException!.Message).Contains(gripId);
+        CheckAuthority(veto);
 
         var otherPrefix = Describe(typeof(object).GetMethod(nameof(ReferenceEquals))!);
         var changed = await Assert.That(() => CheckAuthority(veto, otherPrefix)).ThrowsExactly<TargetInvocationException>();

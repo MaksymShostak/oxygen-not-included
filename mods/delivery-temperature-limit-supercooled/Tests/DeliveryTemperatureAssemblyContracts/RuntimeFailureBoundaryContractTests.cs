@@ -2,6 +2,7 @@ using System.Collections;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
 using DeliveryTemperatureLimit.Tests.OniModPipelineIntegration;
 
 namespace DeliveryTemperatureLimit.Tests.DeliveryTemperatureAssemblyContracts;
@@ -59,12 +60,46 @@ public sealed class RuntimeFailureBoundaryContractTests
         await Assert.That(errors).Contains(stageCode);
         await Assert.That(errors).Contains("DTL-GAMEPLAY-DISABLED");
 
-        var takeWarning = ProductType("RuntimeFailureReporting").GetMethod("TakePendingWarning", hidden);
-        Assert.NotNull(takeWarning);
-        var warning = ((string? Title, string Message)?)takeWarning.Invoke(null, null);
-        await Assert.That(warning?.Title).IsEqualTo("Delivery temperature limits are off");
-        await Assert.That(warning?.Message).Contains("Make a copy of your colony save");
-        await Assert.That(takeWarning.Invoke(null, null)).IsNull();
+        var present = ProductType("RuntimeFailureReporting").GetMethod("PresentPendingWarning", hidden)!;
+        Action<string?, string> fail = (_, _) => throw new InvalidOperationException("Menu dialog failed.");
+        await Assert.That(() => present.Invoke(null, [null, fail])).ThrowsExactly<TargetInvocationException>();
+
+        var colony = RuntimeHelpers.GetUninitializedObject(present.GetParameters()[0].ParameterType);
+        var warnings = new List<(string? Title, string Message)>();
+        Action<string?, string> getWarning = (title, message) => warnings.Add((title, message));
+        present.Invoke(null, [colony, getWarning]);
+        present.Invoke(null, [null, getWarning]);
+        var warning = warnings.Single();
+        await Assert.That(warning.Title).IsEqualTo("Delivery temperature limits are off");
+        await Assert.That(warning.Message).Contains("Make a copy of your colony save");
+    }
+
+    [Test]
+    public async Task GameLoadRefusalWarnsOnlyTheRejectedColonyAndDoesNotDisableFutureLoads()
+    {
+        using var game = new InstalledModAssemblyContext();
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        var reporting = game.Candidate.GetType("DeliveryTemperatureLimit.RuntimeFailureReporting", true)!;
+        var queue = reporting.GetMethod("QueueGameLoadWarning", hidden)!;
+        var present = reporting.GetMethod("PresentPendingWarning", hidden)!;
+        Type gameType = queue.GetParameters()[0].ParameterType;
+        var rejected = RuntimeHelpers.GetUninitializedObject(gameType);
+        var other = RuntimeHelpers.GetUninitializedObject(gameType);
+        var warnings = new List<string?>();
+        Action<string?, string> collect = (title, _) => warnings.Add(title);
+
+        queue.Invoke(null, [rejected]);
+        present.Invoke(null, [null, collect]);
+        present.Invoke(null, [other, collect]);
+        await Assert.That(warnings).IsEmpty();
+        present.Invoke(null, [rejected, collect]);
+        present.Invoke(null, [rejected, collect]);
+        await Assert.That(warnings.Single()).IsEqualTo("Delivery temperature limits are off");
+
+        var host = game.Candidate.GetType("DeliveryTemperatureLimit.DeliveryTemperatureGameSessionHost", true)!;
+        var state = host.GetField("RuntimeFailure", hidden)!.GetValue(null)!;
+        await Assert.That((bool)state.GetType().GetProperty("HasFailed", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(state)!).IsFalse();
     }
 
     [Test]
@@ -82,10 +117,13 @@ public sealed class RuntimeFailureBoundaryContractTests
 
         var update = Calls("RuntimeFailureNotification", "Update");
         int menu = Array.FindIndex(update, name => name is "MainMenu.Instance" or "MainMenu.get_Instance");
-        int claim = Array.IndexOf(update, "DeliveryTemperatureLimit.RuntimeFailureReporting.TakePendingWarning");
-        int dismissButton = Array.IndexOf(update, "STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU");
-        int dialog = Array.IndexOf(update, "KMod.Manager.Dialog");
-        await Assert.That(menu >= 0 && menu < claim && claim < dismissButton && dismissButton < dialog).IsTrue();
+        int present = Array.IndexOf(update, "DeliveryTemperatureLimit.RuntimeFailureReporting.PresentPendingWarning");
+        await Assert.That(menu >= 0 && menu < present).IsTrue();
+
+        var showWarning = Calls("RuntimeFailureNotification", "ShowMenuWarning");
+        int dismissButton = Array.IndexOf(showWarning, "STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU");
+        int dialog = Array.IndexOf(showWarning, "KMod.Manager.Dialog");
+        await Assert.That(dismissButton >= 0 && dismissButton < dialog).IsTrue();
     }
 
     [Test]

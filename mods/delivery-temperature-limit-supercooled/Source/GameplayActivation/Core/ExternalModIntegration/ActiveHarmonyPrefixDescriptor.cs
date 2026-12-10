@@ -15,7 +15,8 @@ namespace DeliveryTemperatureLimit
             MethodBase targetMethod,
             MethodInfo prefixMethod,
             string harmonyOwner,
-            int priority)
+            int priority,
+            bool isPrefixMethodPatched = false)
         {
             TargetMethod = targetMethod ??
                 throw new ArgumentNullException(nameof(targetMethod));
@@ -28,6 +29,7 @@ namespace DeliveryTemperatureLimit
                     256,
                     "An active Harmony prefix owner");
             Priority = priority;
+            IsPrefixMethodPatched = isPrefixMethodPatched;
         }
 
         internal MethodBase TargetMethod { get; }
@@ -37,5 +39,7 @@ namespace DeliveryTemperatureLimit
         internal string HarmonyOwner { get; }
 
         internal int Priority { get; }
+
+        internal bool IsPrefixMethodPatched { get; }
     }
 }

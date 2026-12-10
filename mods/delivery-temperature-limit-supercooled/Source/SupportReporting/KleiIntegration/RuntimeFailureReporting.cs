@@ -7,6 +7,9 @@ namespace DeliveryTemperatureLimit
     /// <summary>Contains mod failures without invoking player UI from worker callbacks.</summary>
     internal static class RuntimeFailureReporting
     {
+        // The game-load boundary and warning presenter both run on the Unity thread.
+        private static WeakReference<Game>? gameWithPendingLoadWarning;
+
         internal static readonly RuntimeFailureState UserInterfaceFailure = new RuntimeFailureState();
         internal static bool IsUserInterfaceEnabled =>
             !UserInterfaceFailure.HasFailed && !DeliveryTemperatureGameSessionHost.RuntimeFailure.HasFailed;
@@ -28,27 +31,49 @@ namespace DeliveryTemperatureLimit
             }
         }
 
-        internal static (string? Title, string Message)? TakePendingWarning()
+        internal static void QueueGameLoadWarning(Game game) =>
+            gameWithPendingLoadWarning = new WeakReference<Game>(game);
+
+        internal static bool HasPendingWarning =>
+            DeliveryTemperatureGameSessionHost.RuntimeFailure.HasPendingWarning ||
+            UserInterfaceFailure.HasPendingWarning ||
+            gameWithPendingLoadWarning?.TryGetTarget(out _) == true;
+
+        internal static void PresentPendingWarning(Game? game, Action<string?, string> present)
         {
-            if (DeliveryTemperatureGameSessionHost.RuntimeFailure.TryTakeWarning())
+            RuntimeFailureState gameplayFailure = DeliveryTemperatureGameSessionHost.RuntimeFailure;
+            bool runtimeWarningPending = gameplayFailure.HasPendingWarning;
+            bool rejectedGameWarningPending = game is { } &&
+                gameWithPendingLoadWarning?.TryGetTarget(out var rejectedGame) == true &&
+                ReferenceEquals(game, rejectedGame);
+            if (runtimeWarningPending || rejectedGameWarningPending)
             {
-                // Disabling enforcement also disables its controls. One message covers both.
-                UserInterfaceFailure.TryTakeWarning();
-                return (STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE,
+                present(STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE,
                     STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE);
+                if (runtimeWarningPending)
+                {
+                    // Disabling enforcement also disables its controls. One message covers both.
+                    gameplayFailure.TryTakeWarning();
+                    UserInterfaceFailure.TryTakeWarning();
+                }
+                if (rejectedGameWarningPending)
+                    gameWithPendingLoadWarning = null;
+                return;
             }
 
-            if (UserInterfaceFailure.TryTakeWarning())
-                return (null, STRINGS.DELIVERY_TEMPERATURE_LIMIT.USER_INTERFACE_FAILURE);
-
-            return null;
+            if (UserInterfaceFailure.HasPendingWarning)
+            {
+                present(null, STRINGS.DELIVERY_TEMPERATURE_LIMIT.USER_INTERFACE_FAILURE);
+                UserInterfaceFailure.TryTakeWarning();
+            }
         }
     }
 
     /// <summary>Delivers failure warnings at the main menu or in a colony on the Unity thread.</summary>
     internal sealed class RuntimeFailureNotification : UnityEngine.MonoBehaviour
     {
-        private bool presentationFailed;
+        private WeakReference<MainMenu>? menuWithFailedPresentation;
+        private WeakReference<Game>? colonyWithFailedPresentation;
 
         internal static void EnsureInstalled(Game? loadingGame = null)
         {
@@ -69,46 +94,66 @@ namespace DeliveryTemperatureLimit
 
         private void Update()
         {
-            if (presentationFailed ||
-                (!DeliveryTemperatureGameSessionHost.RuntimeFailure.HasPendingWarning &&
-                 !RuntimeFailureReporting.UserInterfaceFailure.HasPendingWarning)) return;
+            if (!RuntimeFailureReporting.HasPendingWarning) return;
+            Game? game = null;
+            MainMenu? menu = null;
             try
             {
-                var game = Game.Instance;
+                game = Game.Instance;
                 if (game == null)
                 {
-                    var menu = MainMenu.Instance;
-                    if (menu == null || !menu.gameObject.activeInHierarchy ||
+                    game = null;
+                    menu = MainMenu.Instance;
+                    if (menu == null ||
+                        (menuWithFailedPresentation?.TryGetTarget(out var failedMenu) == true &&
+                            ReferenceEquals(failedMenu, menu)) ||
+                        !menu.gameObject.activeInHierarchy ||
                         KScreenManager.Instance == null || ScreenPrefabs.Instance == null ||
                         ScreenPrefabs.Instance.ConfirmDialogScreen == null)
                         return;
 
-                    if (RuntimeFailureReporting.TakePendingWarning() is { } warning)
-                    {
-                        KMod.Manager.Dialog(menu.gameObject,
-                            warning.Title ?? STRINGS.DELIVERY_TEMPERATURE_LIMIT.SIDESCREEN.TITLE,
-                            warning.Message, confirm_text: STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU);
-                    }
+                    RuntimeFailureReporting.PresentPendingWarning(null, (title, message) =>
+                        ShowMenuWarning(menu, title, message));
                     return;
                 }
 
-                Notifier notifier = game.gameObject.AddOrGet<Notifier>();
-                if (notifier == null) return;
-                notifier.InitializeComponent();
-                if (RuntimeFailureReporting.TakePendingWarning() is { } colonyWarning)
-                    Notify(notifier, colonyWarning.Title ?? colonyWarning.Message, colonyWarning.Message);
+                if ((colonyWithFailedPresentation?.TryGetTarget(out var failedColony) == true &&
+                        ReferenceEquals(failedColony, game)) || !game.GameStarted()) return;
+
+                RuntimeFailureReporting.PresentPendingWarning(game, (title, message) =>
+                    Notify(game, title ?? message, message));
             }
             catch (Exception exception)
             {
-                // Feedback must never become a second failure loop.
-                presentationFailed = true;
-                DeliveryTemperatureSupportReporter.Record("DTL-WARNING-FAILED",
+                // Leave the warning queued for another surface if this one failed.
+                string code;
+                if (game is null)
+                {
+                    if (menu is { })
+                        menuWithFailedPresentation = new WeakReference<MainMenu>(menu);
+                    code = "DTL-MENU-WARNING-FAILED";
+                }
+                else
+                {
+                    colonyWithFailedPresentation = new WeakReference<Game>(game);
+                    code = "DTL-WARNING-FAILED";
+                }
+                DeliveryTemperatureSupportReporter.Record(code,
                     SupportDiagnosticSeverity.Error, "The failure warning could not be displayed.", exception);
             }
         }
 
-        private static void Notify(Notifier notifier, string title, string message)
+        private static void ShowMenuWarning(MainMenu menu, string? title, string message) =>
+            KMod.Manager.Dialog(menu.gameObject,
+                title ?? STRINGS.DELIVERY_TEMPERATURE_LIMIT.SIDESCREEN.TITLE,
+                message, confirm_text: STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU);
+
+        private static void Notify(Game game, string title, string message)
         {
+            Notifier notifier = game.gameObject.AddOrGet<Notifier>();
+            if (notifier == null)
+                throw new InvalidOperationException("The colony notifier could not be attached.");
+            notifier.InitializeComponent();
             notifier.Add(new Notification(title, NotificationType.BadMinor,
                 (notifications, data) => message, expires: false));
         }

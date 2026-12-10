@@ -42,6 +42,7 @@ namespace DeliveryTemperatureLimit
                     string.Equals(method.DeclaringType?.FullName, PrefixType, StringComparison.Ordinal) &&
                     method.Name == "Prefix" && method.IsPublic && method.IsStatic &&
                     !method.IsGenericMethod && method.ReturnType == typeof(bool) &&
+                    !prefix.IsPrefixMethodPatched &&
                     HasVetoSignature(method) &&
                     HasVetoBody(method, gripAssembly))
                 {

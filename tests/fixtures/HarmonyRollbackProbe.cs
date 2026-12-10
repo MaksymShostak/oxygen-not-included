@@ -20,6 +20,14 @@ public static class HarmonyRollbackProbe
     public static void EarlierPrefix() { }
     public static void CurrentPrefix() { }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void VetoTarget() { }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static bool Veto() => false;
+
+    public static void ChangeVeto(ref bool __result) => __result = true;
+
     public static IEnumerable<CodeInstruction> StopSecondPatch(IEnumerable<CodeInstruction> instructions)
     {
         sawPartialBatch = Has(nameof(FirstTarget), CandidateOwner, nameof(CurrentPrefix));
@@ -85,5 +93,44 @@ public static class HarmonyRollbackProbe
         var second = Harmony.GetPatchInfo(Fixture(nameof(SecondTarget)));
         Require(second == null || second.Transpilers.Count == 0, "The failed transpiler remained registered.");
         Require(FirstTarget() == 1 && SecondTarget() == 2, "Fixture behavior changed.");
+
+        VerifyPatchedVetoSnapshot(candidate, foreign);
+    }
+
+    private static void VerifyPatchedVetoSnapshot(Assembly candidate, Harmony foreign)
+    {
+        var target = Fixture(nameof(VetoTarget));
+        var veto = Fixture(nameof(Veto));
+        var change = Fixture(nameof(ChangeVeto));
+        const BindingFlags hidden = BindingFlags.NonPublic;
+        var collect = candidate.GetType("DeliveryTemperatureLimit.DeliveryTemperatureRuntimePatchInstaller", true)
+            .GetMethod("CollectActiveHarmonyPrefixDescriptors", BindingFlags.Static | hidden);
+
+        bool IsVetoPatched()
+        {
+            var snapshot = (System.Collections.IEnumerable)collect.Invoke(null, null);
+            var registration = snapshot.Cast<object>().Single(descriptor =>
+                Equals(descriptor.GetType().GetProperty("TargetMethod", BindingFlags.Instance | hidden)
+                    .GetValue(descriptor), target) &&
+                Equals(descriptor.GetType().GetProperty("PrefixMethod", BindingFlags.Instance | hidden)
+                    .GetValue(descriptor), veto));
+            return (bool)registration.GetType().GetProperty("IsPrefixMethodPatched", BindingFlags.Instance | hidden)
+                .GetValue(registration);
+        }
+
+        foreign.Patch(target, prefix: new HarmonyMethod(veto));
+        try
+        {
+            Require(!IsVetoPatched(), "An unmodified veto was reported as patched.");
+            foreign.Patch(veto, postfix: new HarmonyMethod(change));
+            Require(IsVetoPatched(), "The snapshot missed a patch on the veto itself.");
+            foreign.Unpatch(veto, change);
+            Require(!IsVetoPatched(), "The snapshot reports a patch after removal.");
+        }
+        finally
+        {
+            foreign.Unpatch(veto, change);
+            foreign.Unpatch(target, veto);
+        }
     }
 }

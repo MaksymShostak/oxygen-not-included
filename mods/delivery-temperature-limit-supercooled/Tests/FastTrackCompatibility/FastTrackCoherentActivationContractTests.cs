@@ -128,6 +128,7 @@ public sealed class FastTrackCoherentActivationContractTests
                 "FastTrackCompatibilityInspector",
                 StringComparison.Ordinal)).IsFalse().Because("A game load rechecks owners but never reruns compatibility selection.");
         await Assert.That(gameLoadMethod).Contains("CacheGameLoadAuthorityOutcome(game, wasAuthorized: false)");
+        await Assert.That(gameLoadMethod).Contains("RuntimeFailureReporting.QueueGameLoadWarning(game)");
         await Assert.That(gameLoadMethod).Contains("CacheGameLoadAuthorityOutcome(game, wasAuthorized: true)");
     }
 

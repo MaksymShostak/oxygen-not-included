@@ -262,6 +262,7 @@ namespace DeliveryTemperatureLimit
                 }
 
                 bool matchesVerifiedVeto = verifiedVeto != null &&
+                    !activePatch.IsPrefixMethodPatched &&
                     Equals(activePatch.TargetMethod, verifiedVeto.TargetMethod) &&
                     Equals(activePatch.PrefixMethod, verifiedVeto.PrefixMethod) &&
                     string.Equals(activePatch.HarmonyOwner, verifiedVeto.HarmonyOwner,
