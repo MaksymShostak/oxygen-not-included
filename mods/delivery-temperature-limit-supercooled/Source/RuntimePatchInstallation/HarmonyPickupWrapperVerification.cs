@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 
 namespace DeliveryTemperatureLimit
 {
@@ -18,9 +19,12 @@ namespace DeliveryTemperatureLimit
         private const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic |
             BindingFlags.DeclaredOnly | BindingFlags.Instance;
 
+        private static readonly ConditionalWeakTable<MethodBase, TargetComparison> comparisons =
+            new ConditionalWeakTable<MethodBase, TargetComparison>();
+
         internal static bool Verify(MethodBase original, MethodInfo active, Patches? patches,
             IReadOnlyList<HarmonyPatchContractBinding> bindings, MethodInfo? offsetTranspiler,
-            Func<MethodInfo, bool> isUnpatched)
+            byte[]? observedVersion, Func<MethodInfo, bool> isUnpatched)
         {
             if (Harmony.DEBUG || patches?.InnerPrefixes.Count > 0 || patches?.InnerPostfixes.Count > 0)
                 return false;
@@ -42,26 +46,44 @@ namespace DeliveryTemperatureLimit
                 if (prefixes == null || postfixes == null || finalizers == null || transpilers == null)
                     return false;
 
-                MethodInfo? expected;
                 if (offsetTranspiler != null)
                 {
                     if (transpilers.Count != 1 || !Equals(transpilers[0], offsetTranspiler))
                         return false;
-
-                    expected = MoonoFastOffsetTablesCompatibility.BuildExpectedWrapperWithOffset(offsetTranspiler,
-                        substitute => isUnpatched(substitute) ? Emit(new List<MethodInfo> { substitute }) : null);
                 }
-                else
+                else if (transpilers.Any(method => !isUnpatched(method) || !bindings.Any(binding =>
+                    binding.PatchKind == HarmonyPatchContractKind.Transpiler &&
+                    Equals(binding.TargetMethod, original) && Equals(binding.PatchMethod, method))))
                 {
-                    if (transpilers.Any(method => !isUnpatched(method) || !bindings.Any(binding =>
-                        binding.PatchKind == HarmonyPatchContractKind.Transpiler &&
-                        Equals(binding.TargetMethod, original) && Equals(binding.PatchMethod, method))))
-                        return false;
-
-                    expected = Emit(transpilers);
+                    return false;
                 }
 
-                return expected != null && HarmonyEmittedMethodComparison.AreEquivalent(active, expected);
+                if (observedVersion != null && comparisons.TryGetValue(original, out TargetComparison? target) &&
+                    target.Success is SuccessfulComparison cached &&
+                    cached.Matches(active, observedVersion, bindings, offsetTranspiler,
+                        prefixes, postfixes, transpilers, finalizers))
+                    return cached.Shadow == null || isUnpatched(cached.Shadow);
+
+                MethodInfo? shadow = null;
+                MethodInfo? expected = offsetTranspiler == null
+                    ? Emit(transpilers)
+                    : MoonoFastOffsetTablesCompatibility.BuildExpectedWrapperWithOffset(offsetTranspiler, substitute =>
+                    {
+                        shadow = substitute;
+                        return isUnpatched(substitute) ? Emit(new List<MethodInfo> { substitute }) : null;
+                    });
+                if (expected == null || !HarmonyEmittedMethodComparison.AreEquivalent(active, expected))
+                    return false;
+
+                if (observedVersion != null)
+                {
+                    // A Cecil preview can keep an assembly loaded. Retain one proof
+                    // per target and keep live authority checks outside the proof.
+                    comparisons.GetValue(original, _ => new TargetComparison()).Success =
+                        new SuccessfulComparison(active, observedVersion, bindings, offsetTranspiler, shadow,
+                            prefixes, postfixes, transpilers, finalizers);
+                }
+                return true;
 
                 MethodInfo? Emit(List<MethodInfo> verifiedTranspilers)
                 {
@@ -80,6 +102,50 @@ namespace DeliveryTemperatureLimit
             {
                 return false;
             }
+        }
+
+        private sealed class TargetComparison
+        {
+            internal volatile SuccessfulComparison? Success;
+        }
+
+        private sealed class SuccessfulComparison
+        {
+            private readonly MethodInfo active;
+            private readonly byte[] version;
+            private readonly IReadOnlyList<HarmonyPatchContractBinding> bindings;
+            private readonly MethodInfo? offset;
+            private readonly List<MethodInfo> prefixes;
+            private readonly List<MethodInfo> postfixes;
+            private readonly List<MethodInfo> transpilers;
+            private readonly List<MethodInfo> finalizers;
+
+            internal SuccessfulComparison(MethodInfo active, byte[] version,
+                IReadOnlyList<HarmonyPatchContractBinding> bindings, MethodInfo? offset, MethodInfo? shadow,
+                List<MethodInfo> prefixes, List<MethodInfo> postfixes,
+                List<MethodInfo> transpilers, List<MethodInfo> finalizers)
+            {
+                this.active = active;
+                this.version = version;
+                this.bindings = bindings;
+                this.offset = offset;
+                this.prefixes = prefixes;
+                this.postfixes = postfixes;
+                this.transpilers = transpilers;
+                this.finalizers = finalizers;
+                Shadow = shadow;
+            }
+
+            internal MethodInfo? Shadow { get; }
+
+            internal bool Matches(MethodInfo current, byte[] observedVersion,
+                IReadOnlyList<HarmonyPatchContractBinding> currentBindings, MethodInfo? offsetTranspiler,
+                List<MethodInfo> currentPrefixes, List<MethodInfo> currentPostfixes,
+                List<MethodInfo> currentTranspilers, List<MethodInfo> currentFinalizers) =>
+                ReferenceEquals(active, current) && ReferenceEquals(version, observedVersion) &&
+                ReferenceEquals(bindings, currentBindings) && Equals(offset, offsetTranspiler) &&
+                prefixes.SequenceEqual(currentPrefixes) && postfixes.SequenceEqual(currentPostfixes) &&
+                transpilers.SequenceEqual(currentTranspilers) && finalizers.SequenceEqual(currentFinalizers);
         }
 
         private static object? Create(Type type, params object?[] arguments) =>

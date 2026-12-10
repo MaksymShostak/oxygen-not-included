@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 
 namespace DeliveryTemperatureLimit
@@ -15,21 +16,24 @@ namespace DeliveryTemperatureLimit
         private readonly IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget;
         private readonly HashSet<MethodBase>? unpublishedWrapperTargets;
         private readonly Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper;
+        private readonly IEnumerable<MethodBase> targets;
 
         internal HarmonyRegistrySnapshot(
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
             IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget,
             HashSet<MethodBase>? unpublishedWrapperTargets = null,
-            Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper = null)
+            Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper = null,
+            IEnumerable<MethodBase>? wrapperTargets = null)
         {
             ActivePrefixes = activePrefixes;
             this.byTarget = byTarget;
             this.unpublishedWrapperTargets = unpublishedWrapperTargets;
             this.verifyPickupWrapper = verifyPickupWrapper;
+            targets = wrapperTargets == null ? byTarget.Keys : byTarget.Keys.Union(wrapperTargets);
         }
 
         internal IReadOnlyList<ActiveHarmonyPrefixDescriptor> ActivePrefixes { get; }
-        internal IEnumerable<MethodBase> Targets => byTarget.Keys;
+        internal IEnumerable<MethodBase> Targets => targets;
         internal bool HasUnpublishedWrapper(MethodBase target) =>
             unpublishedWrapperTargets?.Contains(target) == true;
         internal bool VerifyPickupWrapper(MethodBase target, IReadOnlyList<HarmonyPatchContractBinding> bindings,

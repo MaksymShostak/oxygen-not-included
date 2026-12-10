@@ -153,6 +153,23 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    public async Task RejectsTimingCallbackThatFormatsAnOutOfRangeArgument()
+    {
+        var target = ResolveGroupTarget();
+        var fixture = EmitHost(target, "MoonoFixtureStatsFormat");
+        var proof = Inspect(Describe(target, fixture))!;
+        SetOff(fixture);
+        var stats = MakePatch(fixture, "StatsMainPost", StatsOwner, "Postfix");
+        var invalidFormat = await Assert.That(() => fixture.GetMethod("StatsMainPost", HiddenStatic)!.Invoke(null, null))
+            .ThrowsExactly<TargetInvocationException>();
+        await Assert.That(invalidFormat!.InnerException is FormatException).IsTrue();
+
+        var rejected = await Assert.That(() => VerifyLive(proof, MakeRegistry(target, fixture, managerExtras: [stats])))
+            .ThrowsExactly<TargetInvocationException>();
+        await Assert.That(rejected!.InnerException!.Message).Contains("unverified pickup callback StatsMainPost");
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     public async Task RejectsAmbiguousModuleForAnInstalledBinding()
     {
         var target = ResolveGroupTarget();
@@ -310,7 +327,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
             typeof(InstalledMoonoFetchCompatibilityTests).GetMethod(nameof(AcceptFixtureWrapper), HiddenStatic)!);
         return Construct("HarmonyRegistrySnapshot",
             ProductArray("ActiveHarmonyPrefixDescriptor", includeCallbacks ? [Describe(groupTarget, fixture)] : []),
-            table, null!, fixtureWrapperVerifier);
+            table, null!, fixtureWrapperVerifier, null!);
     }
 
     private static bool AcceptFixtureWrapper(MethodBase target, object bindings, MethodInfo? offsetTranspiler) => true;
@@ -441,6 +458,22 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         il.Emit(OpCodes.Ldsfld, calls);
         il.Emit(OpCodes.Div);
         il.Emit(OpCodes.Stsfld, mainTicks);
+        il.Emit(OpCodes.Ret);
+
+        il = Define(host, "StatsMainPost", typeof(void)).GetILGenerator();
+        il.Emit(OpCodes.Ldstr, "FETCHSTATS f{0}: {1:F2} calls a frame; main wall {2:F3} ms a frame ({4:F3} a call); ");
+        il.Emit(OpCodes.Ldc_I4_4);
+        il.Emit(OpCodes.Newarr, typeof(object));
+        for (int index = 0; index < 4; index++)
+        {
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Ldc_I4, index);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Box, typeof(int));
+            il.Emit(OpCodes.Stelem_Ref);
+        }
+        il.Emit(OpCodes.Call, typeof(string).GetMethod(nameof(string.Format), [typeof(string), typeof(object[])])!);
+        il.Emit(OpCodes.Pop);
         il.Emit(OpCodes.Ret);
 
         if (change is GuardChange.AlternateStateWriter or GuardChange.AddressOfState)

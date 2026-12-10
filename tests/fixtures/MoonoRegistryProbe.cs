@@ -15,6 +15,7 @@ internal static class MoonoRegistryProbe
     private const BindingFlags HiddenInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string MoonoOwner = "OniMoono.Host.GameTweaks.fetch-by-cell";
     private const string OffsetOwner = "OniMoono.Host.GameTweaks.fast-offset-tables";
+    private const string JobOwner = "OniMoono.Host.GameTweaks.fast-jobs";
     private const string ProductOwner = "MaksymShostak.DeliveryTemperatureLimit";
     private static int proofTranspilerFactoryCalls;
 
@@ -66,6 +67,13 @@ internal static class MoonoRegistryProbe
         MethodInfo offsetTranspiler = offsets.GetMethod("UpdatePickupsTranspiler", HiddenStatic);
         var offsetHarmony = new Harmony(OffsetOwner);
         offsetHarmony.Patch(outer, transpiler: new HarmonyMethod(offsetTranspiler));
+
+        var instanceRunner = (MethodInfo)InvokeStatic(grouping, "ResolvePickupInstanceJobRunnerTarget");
+        var staticRunner = (MethodInfo)InvokeStatic(grouping, "ResolvePickupJobRunnerTarget");
+        Type fastJobs = moono.GetType("OniMoono.GameTweaks.FastJobs", throwOnError: true);
+        MethodInfo scheduler = fastJobs.GetMethod("Run", HiddenStatic);
+        var jobHarmony = new Harmony(JobOwner);
+        jobHarmony.Patch(instanceRunner, prefix: new HarmonyMethod(scheduler));
         var moonoHarmony = new Harmony(MoonoOwner);
         moonoHarmony.Patch(target, new HarmonyMethod(groupPrefix) { priority = Priority.Last },
             new HarmonyMethod(groupPostfix));
@@ -138,7 +146,7 @@ internal static class MoonoRegistryProbe
         var ownHarmony = new Harmony(ProductOwner);
         object verified = InvokeStatic(ProductType(product, "HarmonyPatchContractBindingVerifier"), "VerifyAll", bindings);
         InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified,
-            (Action)(() => Check(after, true)));
+            (System.Action)(() => Check(after, true)));
         Require(Harmony.GetPatchInfo(target).Prefixes.Any(prefix => prefix.owner == MoonoOwner && prefix.PatchMethod == groupPrefix),
             "Moono prefix did not remain registered.");
 
@@ -152,6 +160,37 @@ internal static class MoonoRegistryProbe
         foreign.Patch(outer, new HarmonyMethod(skipFactory));
         RequireRefusal(after, true, "skipping Harmony prefix or factory");
         foreign.Unpatch(outer, skipFactory);
+        Check(after, true);
+
+        foreign.Patch(instanceRunner, prefix: new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "replace the instance pickup job runner");
+        foreign.Unpatch(instanceRunner, skipDispatcher);
+        Check(after, true);
+
+        MethodInfo replaceInput = typeof(MoonoRegistryProbe).GetMethod(nameof(ReplaceJobInput), HiddenStatic);
+        foreign.Patch(staticRunner, prefix: new HarmonyMethod(replaceInput));
+        RequireRefusal(after, true, "replace a pickup dispatch argument");
+        foreign.Unpatch(staticRunner, replaceInput);
+        MethodInfo observeInput = typeof(MoonoRegistryProbe).GetMethod(nameof(ObserveJobInput), HiddenStatic);
+        foreign.Patch(staticRunner, prefix: new HarmonyMethod(observeInput));
+        Check(after, true);
+        foreign.Unpatch(staticRunner, observeInput);
+
+        // The metadata can say that the proof method is unpatched even while a
+        // previously published replacement still intercepts its execution.
+        MethodInfo staleProofWrapper = foreign.Patch(groupPrefix, prefix: new HarmonyMethod(skipDispatcher));
+        Type shared = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", throwOnError: true);
+        shared.GetMethod("UpdatePatchInfo", HiddenStatic | BindingFlags.Public)
+            .Invoke(null, new object[] { groupPrefix, staleProofWrapper, new PatchInfo() });
+        RequireRefusal(after, true, "Harmony changed Moono proof method", "GroupPre");
+        foreign.Unpatch(groupPrefix, skipDispatcher);
+        Check(after, true);
+
+        var groupingPrefix = (MethodInfo)bindingType.GetProperty("PatchMethod", HiddenInstance).GetValue(bindings[0]);
+        Require(groupingPrefix.Name == "UpdatePickupsPrefix", "The product group prefix binding moved.");
+        foreign.Patch(groupingPrefix, prefix: new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "could not verify its installed binding", groupingPrefix.Name);
+        foreign.Unpatch(groupingPrefix, skipDispatcher);
         Check(after, true);
 
         var pickupWorker = (MethodInfo)InvokeStatic(grouping, "ResolvePickupWorkerRunTarget");
@@ -216,6 +255,24 @@ internal static class MoonoRegistryProbe
         ownHarmony.Unpatch(lastTarget, lastPatch);
         RequireRefusal(after, false, "could not verify its installed binding",
             lastTarget.DeclaringType.FullName + "." + lastTarget.Name, lastPatch.Name);
+
+        var duplicate = new AssemblyLoadContext("duplicate-supercooled", isCollectible: true).LoadFromAssemblyPath(product.Location);
+        Require(duplicate.ManifestModule.ModuleVersionId == product.ManifestModule.ModuleVersionId && duplicate != product,
+            "Could not load a duplicate product module for the preflight control.");
+        var lastOnly = Array.CreateInstance(bindingType, 1);
+        lastOnly.SetValue(last, 0);
+        object verifyLastOnly = InvokeStatic(ProductType(product, "HarmonyPatchContractBindingVerifier"), "VerifyAll", lastOnly);
+        try
+        {
+            InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verifyLastOnly, null);
+            throw new InvalidOperationException("The duplicate product module was accepted before mutation.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("ambiguous before registration"))
+        {
+            Require(Harmony.GetPatchInfo(lastTarget)?.Transpilers.Any(patch => patch.owner == ProductOwner) != true,
+                "The duplicate product module added a binding before refusal.");
+        }
     }
 
     private static bool SkipDispatcher() => false;
@@ -246,6 +303,10 @@ internal static class MoonoRegistryProbe
     }
 
     private static void Observe() { }
+
+    private static void ReplaceJobInput(ref IWorkItemCollection __0) => __0 = null;
+
+    private static void ObserveJobInput(IWorkItemCollection __0) { }
 
     private static Type ProductType(Assembly product, string name) =>
         product.GetType("DeliveryTemperatureLimit." + name, throwOnError: true);

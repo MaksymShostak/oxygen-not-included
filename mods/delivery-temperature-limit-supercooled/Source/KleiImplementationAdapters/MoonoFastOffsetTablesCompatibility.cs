@@ -177,6 +177,12 @@ namespace DeliveryTemperatureLimit
             type.GetMethods(Declared).Cast<MethodBase>().Concat(type.GetConstructors(Declared))
                 .Concat(type.GetNestedTypes(Declared).SelectMany(ReadMethods));
 
+        internal static string? FingerprintTypeFamily(Type type, out MethodBase[] methods)
+        {
+            methods = ReadMethods(type).OrderBy(MemberIdentity, StringComparer.Ordinal).ToArray();
+            return ComputeFingerprint(methods);
+        }
+
         // Fingerprint complete in-memory bodies, substituting resolved member identities
         // and string values for build-local tokens. The digest covers the callback,
         // its search predicate, the replacement offset updater and the helper bodies it
@@ -298,9 +304,9 @@ namespace DeliveryTemperatureLimit
             Assembly assembly = type.Assembly;
             string? library = assembly == typeof(object).Assembly || assembly == typeof(Stopwatch).Assembly
                 ? "platform" : assembly.GetName().Name;
-            // Moono's release forwards UnityEngine.Object to its engine implementation.
-            // Match the exact type resolved by Supercooled's own Unity reference.
-            if (type == typeof(UnityEngine.Object) && library == "OniMoono.UnityEngine")
+            // These audited Unity types may be forwarded to Moono's engine implementation.
+            // Match the exact types resolved by Supercooled's own Unity references.
+            if (library == "OniMoono.UnityEngine" && (type == typeof(UnityEngine.Object) || type == typeof(UnityEngine.Time)))
                 library = "UnityEngine.CoreModule";
             if (!type.IsGenericType)
                 return library + ":" + type.FullName;

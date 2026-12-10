@@ -100,7 +100,7 @@ namespace DeliveryTemperatureLimit
                 MethodBase groupTarget = KleiPickupTemperatureGroupingPatches.ResolveFetchablesByPrefabIdUpdatePickupsTarget();
                 if (!Equals(registration.TargetMethod, groupTarget) || registration.HarmonyOwner != Owner ||
                     registration.IsPrefixMethodPatched || tweak?.FullName != FetchByCellTypeName ||
-                    !HasUniqueLoadedModule(groupPrefix.Module))
+                    !DeliveryTemperatureRuntimePatchInstaller.HasUniqueLoadedPatchModule(groupPrefix.Module))
                     return null;
 
                 if (!Equals(groupPrefix, PrivateMethod(tweak, "GroupPre", typeof(bool),
@@ -159,47 +159,42 @@ namespace DeliveryTemperatureLimit
             if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
                 VerifyInstalledBindings(bindings, registry);
 
-            MethodInfo outer = KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget();
-            MethodInfo worker = KleiPickupTemperatureGroupingPatches.ResolvePickupWorkerRunTarget();
+            var dispatch = (Outer: KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget(),
+                Worker: KleiPickupTemperatureGroupingPatches.ResolvePickupWorkerRunTarget(),
+                StaticRunner: KleiPickupTemperatureGroupingPatches.ResolvePickupJobRunnerTarget(),
+                InstanceRunner: KleiPickupTemperatureGroupingPatches.ResolvePickupInstanceJobRunnerTarget());
             var protectedTargets = new HashSet<MethodBase>(bindings.Select(binding => binding.TargetMethod))
             {
-                outer,
+                dispatch.Outer,
                 registration.TargetMethod,
-                worker,
-                KleiPickupTemperatureGroupingPatches.ResolvePickupJobRunnerTarget(),
+                dispatch.Worker,
+                dispatch.StaticRunner,
+                dispatch.InstanceRunner,
             };
             var companionDependencies = new HashSet<MethodBase>();
-            bool callbacksRemain = VerifyRegistrations(outer, worker, protectedTargets, registry, prefixPresent,
+            bool callbacksRemain = VerifyRegistrations(dispatch, protectedTargets, registry, prefixPresent,
                 companionDependencies, out MethodInfo? offsetTranspiler);
             if (callbacksRemain)
                 VerifyInactiveCallbacks(registry, companionDependencies);
 
             foreach (MethodBase target in protectedTargets)
             {
-                if (!registry.VerifyPickupWrapper(target, bindings, Equals(target, outer) ? offsetTranspiler : null))
+                if (!registry.VerifyPickupWrapper(target, bindings, Equals(target, dispatch.Outer) ? offsetTranspiler : null))
                     throw Refused(target, "the active pickup wrapper does not match the verified registrations");
             }
         }
 
         private void VerifyInactiveCallbacks(HarmonyRegistrySnapshot registry, HashSet<MethodBase> companionDependencies)
         {
-            if (!HasUniqueLoadedModule(registration.PrefixMethod.Module))
+            if (!DeliveryTemperatureRuntimePatchInstaller.HasUniqueLoadedPatchModule(registration.PrefixMethod.Module))
                 throw Refused(registration.TargetMethod, "Moono's callback module is ambiguous in the loaded assemblies");
 
-            foreach (MethodBase method in companionDependencies)
+            foreach (MethodBase method in companionDependencies.Concat(proofMethods)
+                .Concat(registry.Targets.Where(IsProofMethod)).Distinct())
             {
-                if (registry.HasUnpublishedWrapper(method) || registry.Read(method).Count != 0)
+                if (registry.HasUnpublishedWrapper(method) || registry.Read(method).Count != 0 ||
+                    !registry.VerifyPickupWrapper(method, Array.Empty<HarmonyPatchContractBinding>()))
                     throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + method.Name);
-            }
-            foreach (MethodBase method in proofMethods)
-            {
-                if (registry.HasUnpublishedWrapper(method) || registry.Read(method).Count != 0)
-                    throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + method.Name);
-            }
-            foreach (MethodBase target in registry.Targets)
-            {
-                if (IsProofMethod(target) && registry.Read(target).Count != 0)
-                    throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + target.Name);
             }
 
             try
@@ -217,13 +212,15 @@ namespace DeliveryTemperatureLimit
         }
 
         private bool VerifyRegistrations(
-            MethodBase outer, MethodBase worker, HashSet<MethodBase> protectedTargets, HarmonyRegistrySnapshot registry,
+            (MethodInfo Outer, MethodInfo Worker, MethodInfo StaticRunner, MethodInfo InstanceRunner) dispatch,
+            HashSet<MethodBase> protectedTargets, HarmonyRegistrySnapshot registry,
             bool prefixPresent, HashSet<MethodBase> companionDependencies, out MethodInfo? offsetTranspiler)
         {
             offsetTranspiler = null;
             // A duplicate elsewhere can execute before the approved outer callback.
             int managerPrefixes = 0, managerPostfixes = 0, groupPrefixes = 0, groupPostfixes = 0;
             bool callbacksRemain = false;
+            bool fastJobsSeen = false;
             MethodBase? potentiallySkippedTarget = null;
             var registeredStats = new HashSet<MethodInfo>();
             foreach (MethodBase target in registry.Targets)
@@ -231,12 +228,29 @@ namespace DeliveryTemperatureLimit
                 foreach (HarmonyRegistration patch in registry.Read(target))
                 {
                     // A transpiler or inner patch can change the worker's call to pickup grouping.
-                    if (Equals(target, worker) && (patch.Kind == HarmonyPatchContractKind.Transpiler || patch.Kind == null))
+                    if (Equals(target, dispatch.Worker) && (patch.Kind == HarmonyPatchContractKind.Transpiler || patch.Kind == null))
                         throw Refused(target, "an unverified Harmony patch can bypass the pickup worker dispatch");
+
+                    bool instanceRunner = Equals(target, dispatch.InstanceRunner);
+                    if (patch.Kind == HarmonyPatchContractKind.Prefix && (instanceRunner ||
+                        Equals(target, dispatch.StaticRunner) || Equals(target, dispatch.Outer) || Equals(target, dispatch.Worker)))
+                    {
+                        if (CanReplaceDispatchArgument(patch.Method))
+                            throw Refused(target, "an unverified Harmony prefix can replace a pickup dispatch argument");
+                        if (instanceRunner && ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.Method))
+                        {
+                            if (fastJobsSeen || !MoonoFastJobsCompatibility.TryVerify(target, patch,
+                                registration.PrefixMethod.Module, companionDependencies))
+                                throw Refused(target, "an unverified Harmony prefix can replace the instance pickup job runner");
+                            fastJobsSeen = true;
+                            callbacksRemain = true;
+                            continue;
+                        }
+                    }
 
                     // A non-void prefix may also be a factory that returns the effective
                     // Boolean prefix. Harmony's registration exposes the factory method.
-                    if ((Equals(target, outer) || Equals(target, registration.TargetMethod)) &&
+                    if ((Equals(target, dispatch.Outer) || Equals(target, registration.TargetMethod)) &&
                         patch.Kind == HarmonyPatchContractKind.Prefix &&
                         ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.Method) &&
                         !Equals(patch.Method, registration.PrefixMethod))
@@ -248,10 +262,10 @@ namespace DeliveryTemperatureLimit
                         if (!protectedTargets.Contains(target) || !IsMoonoCallback(patch))
                             continue;
 
-                        if (Equals(target, outer) && MoonoFastOffsetTablesCompatibility.TryVerify(
-                            outer, patch, registration.PrefixMethod.Module, registry, companionDependencies))
+                        if (Equals(target, dispatch.Outer) && MoonoFastOffsetTablesCompatibility.TryVerify(
+                            dispatch.Outer, patch, registration.PrefixMethod.Module, registry, companionDependencies))
                             offsetTranspiler = patch.Method;
-                        else if (!(TryVerifyStatsCallback(outer, target, patch, companionDependencies) &&
+                        else if (!(TryVerifyStatsCallback(dispatch.Outer, target, patch, companionDependencies) &&
                             registeredStats.Add(patch.Method)))
                             throw Refused(target, "Moono registered an unverified pickup callback " + patch.Method.Name);
                         callbacksRemain = true;
@@ -261,12 +275,12 @@ namespace DeliveryTemperatureLimit
                     if (patch.Owner != Owner)
                         throw Refused(target, "a Moono decision callback has an unexpected Harmony owner");
 
-                    if (Equals(patch.Method, managerPrefix) && Equals(target, outer) &&
+                    if (Equals(patch.Method, managerPrefix) && Equals(target, dispatch.Outer) &&
                         patch.Kind == HarmonyPatchContractKind.Prefix)
                     {
                         managerPrefixes++;
                     }
-                    else if (Equals(patch.Method, managerPostfix) && Equals(target, outer) &&
+                    else if (Equals(patch.Method, managerPostfix) && Equals(target, dispatch.Outer) &&
                         patch.Kind == HarmonyPatchContractKind.Postfix)
                     {
                         managerPostfixes++;
@@ -296,6 +310,10 @@ namespace DeliveryTemperatureLimit
 
             return callbacksRemain;
         }
+
+        private static bool CanReplaceDispatchArgument(MethodInfo prefix) =>
+            prefix.GetParameters().Any(parameter => parameter.Name == "__args" ||
+                (parameter.ParameterType.IsByRef && parameter.Name != "__state"));
 
         private bool IsMoonoCallback(HarmonyRegistration patch)
         {
@@ -334,33 +352,6 @@ namespace DeliveryTemperatureLimit
             }
         }
 
-        // Harmony stores a module MVID and metadata token for a patch. An identical
-        // DLL in another load context can have different static state.
-        private static bool HasUniqueLoadedModule(Module candidate)
-        {
-            try
-            {
-                bool foundCandidate = false;
-                Guid mvid = candidate.ModuleVersionId;
-                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    foreach (Module module in assembly.GetLoadedModules())
-                    {
-                        if (module.ModuleVersionId != mvid)
-                            continue;
-                        if (foundCandidate || !module.Equals(candidate))
-                            return false;
-                        foundCandidate = true;
-                    }
-                }
-                return foundCandidate;
-            }
-            catch (Exception exception) when (EvidenceUnavailable(exception))
-            {
-                return false;
-            }
-        }
-
         private bool IsDecisionMethod(MethodInfo method) =>
             Equals(method, check) || Equals(method, managerPrefix) || Equals(method, managerPostfix) ||
             Equals(method, groupPostfix) || Equals(method, registration.PrefixMethod);
@@ -378,14 +369,15 @@ namespace DeliveryTemperatureLimit
             foreach (HarmonyPatchContractBinding binding in bindings)
             {
                 Module module = binding.PatchMethod.Module;
-                if (verifiedModules.Add(module) && !HasUniqueLoadedModule(module))
+                if (verifiedModules.Add(module) && !DeliveryTemperatureRuntimePatchInstaller.HasUniqueLoadedPatchModule(module))
                     throw Refused(binding.TargetMethod, "Supercooled's callback module is ambiguous in the loaded assemblies");
 
                 HarmonyRegistration[] matching = registry.Read(binding.TargetMethod)
                     .Where(patch => Equals(patch.Method, binding.PatchMethod)).Take(2).ToArray();
                 if (registry.HasUnpublishedWrapper(binding.TargetMethod) ||
                     matching.Length != 1 || matching[0].Owner != DeliveryTemperatureRuntimePatchInstaller.HarmonyOwner ||
-                    matching[0].Kind != binding.PatchKind)
+                    matching[0].Kind != binding.PatchKind || registry.Read(binding.PatchMethod).Count != 0 ||
+                    !registry.VerifyPickupWrapper(binding.PatchMethod, Array.Empty<HarmonyPatchContractBinding>()))
                     throw Refused(binding.TargetMethod, "Supercooled could not verify its installed binding " +
                         binding.PatchMethod.Name);
             }

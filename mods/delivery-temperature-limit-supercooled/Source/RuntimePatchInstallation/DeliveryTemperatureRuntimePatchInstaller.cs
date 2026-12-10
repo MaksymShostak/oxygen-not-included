@@ -270,13 +270,21 @@ namespace DeliveryTemperatureLimit
                         "runtime patch installation.");
                 }
 
-                try
+                bool verifyExecutablePath = patchPlan.AuthorityRequirements.Any(requirement => requirement.VerifiedYieldingPrefix != null);
+                HarmonyRegistryBoundary? boundary = verifyExecutablePath ? ResolveRegistryBoundary() : null;
+                HarmonyPatchContractViolationException? refusal = null;
+                bool authorized;
+                if (boundary != null)
                 {
-                    HarmonyRegistrySnapshot registry = CaptureHarmonyRegistry(includeOtherKinds:
-                        patchPlan.AuthorityRequirements.Any(requirement => requirement.VerifiedYieldingPrefix != null));
-                    patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry);
+                    lock (boundary.Mutation)
+                    lock (boundary.State)
+                    lock (boundary.Detours)
+                        authorized = AuthorizeAndStart();
                 }
-                catch (HarmonyPatchContractViolationException exception)
+                else
+                    authorized = AuthorizeAndStart();
+
+                if (refusal != null)
                 {
                     CacheGameLoadAuthorityOutcome(game, wasAuthorized: false);
                     RuntimeFailureReporting.QueueGameLoadWarning(game);
@@ -286,16 +294,31 @@ namespace DeliveryTemperatureLimit
                         "Delivery Temperature Limit rejected this game load " +
                         "because selected patch authority changed. No game " +
                         "session or fallback was published.",
-                        exception);
-                    return false;
+                        refusal);
                 }
+                return authorized;
 
-                // EnsureGameSession is intentionally reachable only after the
-                // selected-owner verification above has returned successfully.
-                _ = DeliveryTemperatureGameSessionHost.EnsureGameSession(
-                    game.GetInstanceID());
-                CacheGameLoadAuthorityOutcome(game, wasAuthorized: true);
-                return true;
+                bool AuthorizeAndStart()
+                {
+                    try
+                    {
+                        if (verifyExecutablePath && boundary == null)
+                            throw new HarmonyPatchContractViolationException(
+                                "Could not capture and verify Moono pickup authority during game load.");
+                        HarmonyRegistrySnapshot registry = boundary == null ? CaptureHarmonyRegistry() :
+                            ReadHarmonyRegistry(includeOtherKinds: true, discoverMoono: false, boundary);
+                        patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry);
+                    }
+                    catch (HarmonyPatchContractViolationException exception)
+                    {
+                        refusal = exception;
+                        return false;
+                    }
+
+                    _ = DeliveryTemperatureGameSessionHost.EnsureGameSession(game.GetInstanceID());
+                    CacheGameLoadAuthorityOutcome(game, wasAuthorized: true);
+                    return true;
+                }
             }
         }
 
@@ -342,6 +365,7 @@ namespace DeliveryTemperatureLimit
             // are needed only to prove the live Moono grouping exception.
             includeOtherKinds |= discoverMoono && prefixes.Any(MoonoFetchByCellCompatibility.IsGroupingRegistration);
             HashSet<MethodBase>? unpublishedWrapperTargets = null;
+            IEnumerable<MethodBase>? wrapperTargets = null;
             Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper = null;
             if (includeOtherKinds)
             {
@@ -365,6 +389,7 @@ namespace DeliveryTemperatureLimit
                 unpublishedWrapperTargets = unpublished;
                 Dictionary<MethodBase, MethodInfo> wrappers = boundary.ReadPublishedWrappers(unpublished);
                 var registryVersions = new Dictionary<MethodBase, byte[]>(boundary.State);
+                wrapperTargets = wrappers.Keys.Concat(unpublished);
                 verifyPickupWrapper = (target, bindings, offsetTranspiler) =>
                 {
                     if (unpublished.Contains(target))
@@ -379,12 +404,13 @@ namespace DeliveryTemperatureLimit
                             return false;
                         observed.TryGetValue(target, out Patches? patches);
                         return replacement == null ? patches == null : HarmonyPickupWrapperVerification.Verify(
-                            target, replacement, patches, bindings, offsetTranspiler, boundary.HasNoPatchHistory);
+                            target, replacement, patches, bindings, offsetTranspiler, version, boundary.HasNoPatchHistory);
                     }
                 };
             }
 
-            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations, unpublishedWrapperTargets, verifyPickupWrapper);
+            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations, unpublishedWrapperTargets,
+                verifyPickupWrapper, wrapperTargets);
         }
 
         private static void AddRegistrations(
@@ -1084,6 +1110,13 @@ namespace DeliveryTemperatureLimit
                     Monitor.Enter(boundary.Detours, ref detoursLockTaken);
                 }
 
+                foreach (Module module in preparedPatches.Select(binding => binding.PatchMethod.Module).Distinct())
+                {
+                    if (!HasUniqueLoadedPatchModule(module))
+                        throw new HarmonyPatchContractViolationException(
+                            "Delivery Temperature Limit patch module is ambiguous before registration.");
+                }
+
                 foreach (HarmonyPatchContractBinding binding in preparedPatches)
                     RequireUnregistered(binding);
 
@@ -1211,6 +1244,34 @@ namespace DeliveryTemperatureLimit
             }
         }
 
+        // Harmony stores a module MVID and metadata token rather than an assembly instance.
+        internal static bool HasUniqueLoadedPatchModule(Module candidate)
+        {
+            try
+            {
+                Guid mvid = candidate.ModuleVersionId;
+                bool foundCandidate = false;
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    foreach (Module module in assembly.GetLoadedModules())
+                    {
+                        if (module.ModuleVersionId != mvid)
+                            continue;
+                        if (foundCandidate || !module.Equals(candidate))
+                            return false;
+                        foundCandidate = true;
+                    }
+                }
+                return foundCandidate;
+            }
+            catch (Exception exception) when (exception is TypeLoadException || exception is ArgumentException ||
+                exception is System.IO.IOException || exception is NotSupportedException ||
+                exception is MemberAccessException || exception is InvalidOperationException || exception is BadImageFormatException)
+            {
+                return false;
+            }
+        }
+
         private static void RegisterHarmonyPatch(Harmony harmony, HarmonyPatchContractBinding binding)
         {
             var method = new HarmonyMethod(binding.PatchMethod);
@@ -1240,6 +1301,11 @@ namespace DeliveryTemperatureLimit
                 HarmonyPatchContractBinding attempt = attemptedPatches[patchIndex];
                 try
                 {
+                    if (!HasUniqueLoadedPatchModule(attempt.PatchMethod.Module))
+                    {
+                        unresolved++;
+                        continue;
+                    }
                     var matches = GetRegistrations(attempt).ToArray();
                     if (matches.Length == 0)
                     {

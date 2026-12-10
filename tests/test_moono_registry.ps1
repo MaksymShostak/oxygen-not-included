@@ -45,6 +45,7 @@ try {
         'System.Runtime.Loader', 'System.Collections', 'System.Runtime.Serialization.Formatters', 'netstandard', 'mscorlib') |
         ForEach-Object { '/reference:' + (Join-Path $runtime.Path "$_.dll") }
     $references += "/reference:$harmonyPath"
+    $references += '/reference:' + (Join-Path $managed 'Assembly-CSharp-firstpass.dll')
     & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$fixture" $references (Join-Path $PSScriptRoot 'fixtures/MoonoRegistryProbe.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the isolated Moono registry probe.' }
 
@@ -111,7 +112,11 @@ try {
     refusedUnchecked = $true
     refusedOuterSkippingPrefix = $true
     refusedWorkerTranspiler = $true
+    keptDefaultFastJobs = $true
+    refusedUnknownJobReplacement = $true
     refusedPatchedMoonoCallbacks = $true
+    refusedPatchedProductCallback = $true
+    refusedDuplicateProductBeforeRegistration = $true
     keptDefaultFastOffsetTables = $true
     refusedPatchedOffsetHelper = $true
     refusedStaleOffsetDispatcher = $true
