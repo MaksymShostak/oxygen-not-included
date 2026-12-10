@@ -2,11 +2,12 @@
 param(
     [Parameter(Mandatory)] [string] $ModAssembly,
     [Parameter(Mandatory)] [string] $ManagedDirectory,
-    [Parameter(Mandatory)] [string] $MoonoAssembly
+    [Parameter(Mandatory)] [string] $MoonoAssembly,
+    [string] $MoonoReleaseArchive
 )
 
 # Use a fresh .NET 8 process for the installed Harmony registry and game types.
-# The fixture enables the in-process serializer and Cecil emitter for that process.
+# An optional official archive repeats the probe with Moono's shipped runtime and emitter.
 $ErrorActionPreference = 'Stop'
 $modPath = (Resolve-Path -LiteralPath $ModAssembly).Path
 $managed = (Resolve-Path -LiteralPath $ManagedDirectory).Path
@@ -15,8 +16,14 @@ $harmonyPath = Join-Path $managed '0Harmony.dll'
 $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) ("oni-moono-registry-" + [guid]::NewGuid().ToString('N'))
 $fixture = Join-Path $fixtureDirectory 'MoonoRegistryProbe.dll'
+$engineAssemblies = @{
+    'UnityEngine.dll' = 'oni-moono/player/engine/UnityEngine.dll'
+    'UnityEngine.CoreModule.dll' = 'oni-moono/player/engine/UnityEngine.CoreModule.dll'
+}
+$extractedFiles = [Collections.Generic.List[string]]::new()
 $oldToolsPath = $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH
 $oldCertificate = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE
+$releaseRuntime = $null
 try {
     [void] [IO.Directory]::CreateDirectory($fixtureDirectory)
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
@@ -43,10 +50,51 @@ try {
 
     & $dotnet exec --fx-version $runtime.Version.ToString() --runtimeconfig (Join-Path $compilerDirectory 'csc.runtimeconfig.json') $fixture $managed $modPath $moonoPath
     if ($LASTEXITCODE -ne 0) { throw 'The Moono Harmony registry probe failed.' }
+
+    if ($MoonoReleaseArchive) {
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+        }
+        $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $MoonoReleaseArchive).Path)
+        try {
+            foreach ($entry in $archive.Entries) {
+                if ($entry.FullName -match '^oni-moono/player/([a-zA-Z0-9_.-]+\.dll|OniMoono\.(?:deps|runtimeconfig)\.json)$') {
+                    $destination = Join-Path $fixtureDirectory $Matches[1]
+                    $extractedFiles.Add($destination)
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination)
+                }
+            }
+            foreach ($assembly in $engineAssemblies.GetEnumerator()) {
+                $entry = $archive.GetEntry($assembly.Value)
+                if ($null -eq $entry) { throw "Moono archive is missing $($assembly.Value)." }
+                $destination = Join-Path $fixtureDirectory $assembly.Key
+                $extractedFiles.Add($destination)
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination)
+            }
+        } finally {
+            $archive.Dispose()
+        }
+
+        # Use the release's dependency context with our fixture as the entry point.
+        $runtimeConfig = Join-Path $fixtureDirectory 'OniMoono.runtimeconfig.json'
+        $depsFile = Join-Path $fixtureDirectory 'OniMoono.deps.json'
+        $releaseMoonoPath = Join-Path $fixtureDirectory 'OniMoono.GameTweaks.dll'
+        if ((Get-FileHash -LiteralPath $releaseMoonoPath).Hash -ne (Get-FileHash -LiteralPath $moonoPath).Hash) {
+            throw 'The Moono DLL and release archive do not match.'
+        }
+        $releaseRuntime = & $dotnet exec --runtimeconfig $runtimeConfig --depsfile $depsFile $fixture $managed $modPath $releaseMoonoPath $fixtureDirectory
+        if ($LASTEXITCODE -ne 0) { throw 'The Moono Harmony registry probe with the release Unity engine failed.' }
+        if ($releaseRuntime -isnot [string] -or $releaseRuntime -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'The Moono Harmony registry probe did not identify its release runtime.'
+        }
+    }
 } finally {
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = $oldToolsPath
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = $oldCertificate
     [IO.File]::Delete($fixture)
+    foreach ($extractedFile in $extractedFiles) {
+        [IO.File]::Delete($extractedFile)
+    }
     if ([IO.Directory]::Exists($fixtureDirectory)) {
         [IO.Directory]::Delete($fixtureDirectory)
     }
@@ -62,9 +110,13 @@ try {
     admittedOff = $true
     refusedUnchecked = $true
     refusedOuterSkippingPrefix = $true
+    refusedWorkerTranspiler = $true
     refusedPatchedMoonoCallbacks = $true
     keptDefaultFastOffsetTables = $true
     refusedPatchedOffsetHelper = $true
+    refusedStaleOffsetDispatcher = $true
     inspectedWithoutInvokingFactory = $true
     refusedMissingKleiBinding = $true
+    verifiedReleaseUnityEngine = [bool] $MoonoReleaseArchive
+    verifiedReleaseRuntime = $releaseRuntime
 } | ConvertTo-Json -Compress

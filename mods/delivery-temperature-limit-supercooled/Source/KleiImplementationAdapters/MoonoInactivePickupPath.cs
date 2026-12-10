@@ -41,6 +41,16 @@ namespace DeliveryTemperatureLimit
             OpCodes.Ldloca, OpCodes.Ldloca_S, OpCodes.Stelem_Ref,
         };
 
+        private enum TimingStackValue
+        {
+            Unknown,
+            Int32,
+            Int64,
+            Floating,
+            PositiveInt32,
+            PositiveInt64,
+        }
+
         // The shipping optional fetch-stats callbacks use argument-free timing,
         // counters and logging. Validate the entire body before treating it as observational.
         internal static bool IsTimingCallback(MethodInfo method, HashSet<MethodBase> dependencies)
@@ -51,14 +61,19 @@ namespace DeliveryTemperatureLimit
                 body.LocalVariables.Any(local => !IsTimingValue(local.LocalType) && local.LocalType != typeof(TimeSpan)))
                 return false;
 
+            var stack = new Stack<TimingStackValue>();
+            var branchTargets = new HashSet<int>();
             int offset = 0;
             foreach (var instruction in PatchProcessor.ReadMethodBody(method))
             {
+                if (branchTargets.Remove(offset) && stack.Count != 0)
+                    return false;
                 OpCode op = instruction.Key;
                 object? operand = instruction.Value;
                 offset += op.Size + OperandSize(op.OperandType, operand);
-                if (TimingOperations.Contains(op) || TryReadConstant(op, operand, out _) ||
-                    TryLocal(op, operand, out _, out _))
+                if (offset > bytes.Length || !TrackTimingStack(body, stack, op, operand))
+                    return false;
+                if (TimingOperations.Contains(op) || TryReadConstant(op, operand, out _) || TryLocal(op, operand, out _, out _))
                     continue;
 
                 if ((op == OpCodes.Ldsfld || op == OpCodes.Stsfld || op == OpCodes.Ldsflda) &&
@@ -76,14 +91,102 @@ namespace DeliveryTemperatureLimit
                     (op == OpCodes.Box && operand is Type type && IsTimingValue(type)))
                     continue;
 
-                if ((op == OpCodes.Bge_S && unchecked((sbyte)bytes[offset - 1]) >= 0) ||
-                    (op == OpCodes.Bge && ReadInt32(bytes, offset - 4) >= 0))
+                // The released timing branches carry no stack values across control flow.
+                int displacement = op == OpCodes.Bge_S ? unchecked((sbyte)bytes[offset - 1]) :
+                    op == OpCodes.Bge ? ReadInt32(bytes, offset - 4) : -1;
+                if (stack.Count == 0 && displacement >= 0 && displacement < bytes.Length - offset)
+                {
+                    branchTargets.Add(offset + displacement);
                     continue;
+                }
 
                 return false;
             }
-            return offset == bytes.Length && offset != 0;
+            return offset == bytes.Length && offset != 0 && stack.Count == 0 && branchTargets.Count == 0;
         }
+
+        private static bool TrackTimingStack(MethodBody body, Stack<TimingStackValue> stack, OpCode op, object? operand)
+        {
+            if (op == OpCodes.Ret)
+                return stack.Count == 0;
+
+            MethodInfo? callee = (op == OpCodes.Call || op == OpCodes.Callvirt) ? operand as MethodInfo : null;
+            int pops;
+            switch (op.StackBehaviourPop)
+            {
+                case StackBehaviour.Pop0: pops = 0; break;
+                case StackBehaviour.Pop1:
+                case StackBehaviour.Popi:
+                case StackBehaviour.Popref: pops = 1; break;
+                case StackBehaviour.Pop1_pop1:
+                case StackBehaviour.Popi_popi: pops = 2; break;
+                case StackBehaviour.Popref_popi_popref: pops = 3; break;
+                case StackBehaviour.Varpop when callee != null:
+                    pops = callee.GetParameters().Length + (callee.IsStatic ? 0 : 1);
+                    break;
+                default: return false;
+            }
+            if (stack.Count < pops)
+                return false;
+
+            TimingStackValue right = pops >= 1 ? stack.Pop() : TimingStackValue.Unknown;
+            TimingStackValue left = pops >= 2 ? stack.Pop() : TimingStackValue.Unknown;
+            if (pops == 3)
+                stack.Pop();
+
+            TimingStackValue result = TimingStackValue.Unknown;
+            if (op == OpCodes.Div)
+            {
+                if (left == TimingStackValue.Floating && right == TimingStackValue.Floating)
+                    result = TimingStackValue.Floating;
+                // The integral heap conversion divides by a positive literal. Positivity
+                // excludes both zero and the signed overflow from division by minus one.
+                else if (right == TimingStackValue.PositiveInt32 && TimingNumericType(left) == TimingStackValue.Int32)
+                    result = TimingStackValue.Int32;
+                else if (right == TimingStackValue.PositiveInt64 && TimingNumericType(left) == TimingStackValue.Int64)
+                    result = TimingStackValue.Int64;
+                else
+                    return false;
+            }
+            else if (op == OpCodes.Dup)
+            {
+                stack.Push(right);
+                result = right;
+            }
+            else if (op == OpCodes.Conv_I8)
+                result = right == TimingStackValue.PositiveInt32 || right == TimingStackValue.PositiveInt64
+                    ? TimingStackValue.PositiveInt64 : TimingStackValue.Int64;
+            else if (op == OpCodes.Ldc_R8 || op == OpCodes.Conv_R8)
+                result = TimingStackValue.Floating;
+            else if (callee != null)
+                result = TimingNumericType(callee.ReturnType);
+            else if (op == OpCodes.Ldsfld && operand is FieldInfo field)
+                result = TimingNumericType(field.FieldType);
+            else if (op == OpCodes.Add || op == OpCodes.Sub || op == OpCodes.Mul)
+                result = TimingNumericType(left) == TimingNumericType(right) ? TimingNumericType(left) : TimingStackValue.Unknown;
+            else if (TryReadConstant(op, operand, out int constant))
+                result = constant > 0 ? TimingStackValue.PositiveInt32 : TimingStackValue.Int32;
+            else if (TryLocal(op, operand, out int local, out bool store))
+            {
+                if (local < 0 || local >= body.LocalVariables.Count)
+                    return false;
+                if (!store)
+                    result = TimingNumericType(body.LocalVariables[local].LocalType);
+            }
+
+            if (op.StackBehaviourPush != StackBehaviour.Push0 && callee?.ReturnType != typeof(void))
+                stack.Push(result);
+            return true;
+        }
+
+        private static TimingStackValue TimingNumericType(Type type) =>
+            type == typeof(double) ? TimingStackValue.Floating :
+            type == typeof(long) ? TimingStackValue.Int64 :
+            type == typeof(int) ? TimingStackValue.Int32 : TimingStackValue.Unknown;
+
+        private static TimingStackValue TimingNumericType(TimingStackValue value) =>
+            value == TimingStackValue.PositiveInt32 ? TimingStackValue.Int32 :
+            value == TimingStackValue.PositiveInt64 ? TimingStackValue.Int64 : value;
 
         private static bool IsTimingValue(Type type) =>
             type == typeof(int) || type == typeof(long) || type == typeof(double);

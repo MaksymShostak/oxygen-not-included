@@ -342,6 +342,7 @@ namespace DeliveryTemperatureLimit
             // are needed only to prove the live Moono grouping exception.
             includeOtherKinds |= discoverMoono && prefixes.Any(MoonoFetchByCellCompatibility.IsGroupingRegistration);
             HashSet<MethodBase>? unpublishedWrapperTargets = null;
+            Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper = null;
             if (includeOtherKinds)
             {
                 if (boundary == null)
@@ -360,10 +361,30 @@ namespace DeliveryTemperatureLimit
                     registrations.Add(target.Key, targetRegistrations.AsReadOnly());
                 }
 
-                unpublishedWrapperTargets = boundary.ReadUnpublishedWrapperTargets();
+                HashSet<MethodBase> unpublished = boundary.ReadUnpublishedWrapperTargets();
+                unpublishedWrapperTargets = unpublished;
+                Dictionary<MethodBase, MethodInfo> wrappers = boundary.ReadPublishedWrappers(unpublished);
+                var registryVersions = new Dictionary<MethodBase, byte[]>(boundary.State);
+                verifyPickupWrapper = (target, bindings, offsetTranspiler) =>
+                {
+                    if (unpublished.Contains(target))
+                        return false;
+                    lock (boundary.Mutation)
+                    lock (boundary.State)
+                    lock (boundary.Detours)
+                    {
+                        registryVersions.TryGetValue(target, out byte[]? version);
+                        wrappers.TryGetValue(target, out MethodInfo? replacement);
+                        if (!boundary.MatchesObservation(target, version, replacement))
+                            return false;
+                        observed.TryGetValue(target, out Patches? patches);
+                        return replacement == null ? patches == null : HarmonyPickupWrapperVerification.Verify(
+                            target, replacement, patches, bindings, offsetTranspiler, boundary.HasNoPatchHistory);
+                    }
+                };
             }
 
-            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations, unpublishedWrapperTargets);
+            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations, unpublishedWrapperTargets, verifyPickupWrapper);
         }
 
         private static void AddRegistrations(
@@ -566,7 +587,8 @@ namespace DeliveryTemperatureLimit
                 foreach (MethodInfo upstream in new[]
                 {
                     KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget(),
-                    KleiPickupTemperatureGroupingPatches.ResolvePickupWorkerRunTarget()
+                    KleiPickupTemperatureGroupingPatches.ResolvePickupWorkerRunTarget(),
+                    KleiPickupTemperatureGroupingPatches.ResolvePickupJobRunnerTarget()
                 })
                     requirements.Add(new RuntimeAuthorityRequirement(upstream,
                         RuntimeAuthorityRequirementKind.KleiOriginal, requiredHarmonyOwner: null,
@@ -1051,9 +1073,9 @@ namespace DeliveryTemperatureLimit
             bool detoursLockTaken = false;
             try
             {
-                if (boundary == null && verifyInstallation != null)
+                if (boundary == null)
                     throw new HarmonyPatchContractViolationException(
-                        "Could not verify the registry and executable wrappers for this Moono pickup installation.");
+                        "Delivery Temperature Limit cannot establish safe Harmony rollback before patching.");
 
                 if (boundary != null)
                 {
@@ -1369,6 +1391,34 @@ namespace DeliveryTemperatureLimit
                     return new HashSet<MethodBase>(State.Keys.Concat(Detours.Keys.Cast<MethodBase>())
                         .Where(method => !HasPublishedWrapper(method)));
             }
+
+            internal Dictionary<MethodBase, MethodInfo> ReadPublishedWrappers(HashSet<MethodBase> unpublished)
+            {
+                var result = new Dictionary<MethodBase, MethodInfo>();
+                foreach (DictionaryEntry entry in Detours)
+                {
+                    if (entry.Key is MethodBase method && !unpublished.Contains(method) &&
+                        detourTarget.GetValue(entry.Value) is MethodInfo replacement)
+                        result.Add(method, replacement);
+                }
+                return result;
+            }
+
+            internal bool MatchesObservation(MethodBase method, byte[]? version, MethodInfo? replacement)
+            {
+                State.TryGetValue(method, out byte[]? currentVersion);
+                if (!ReferenceEquals(currentVersion, version))
+                    return false;
+
+                var current = ReadDetour(method);
+                return replacement == null ? current.Instance == null : current.IsApplied &&
+                    ReferenceEquals(detourTarget.GetValue(current.Instance), replacement);
+            }
+
+            // Preview generation actually calls our transpilers. Only call them
+            // when the same monitored Harmony instance has never wrapped them.
+            internal bool HasNoPatchHistory(MethodInfo method) =>
+                !State.ContainsKey(method) && !Detours.Contains(method);
         }
     }
 }

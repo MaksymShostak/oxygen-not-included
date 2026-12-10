@@ -34,6 +34,14 @@ namespace DeliveryTemperatureLimit
                 typeof(FetchManager), nameof(FetchManager.UpdatePickups),
                 DeclaredMemberVisibility.Public, typeof(void), new[] { typeof(Navigator), typeof(WorkerBase) });
 
+        internal static MethodInfo ResolvePickupJobRunnerTarget() =>
+            HarmonyPatchContractVerifier.RequireStaticMethod(
+                typeof(GlobalJobManager),
+                nameof(GlobalJobManager.Run),
+                DeclaredMemberVisibility.Public,
+                typeof(void),
+                new[] { typeof(IWorkItemCollection) });
+
         internal static MethodInfo ResolvePickupWorkerRunTarget()
         {
             Type workerType = HarmonyPatchContractVerifier.RequireNestedType(

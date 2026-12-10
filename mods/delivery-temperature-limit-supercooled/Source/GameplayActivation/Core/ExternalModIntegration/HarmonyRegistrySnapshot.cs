@@ -14,21 +14,26 @@ namespace DeliveryTemperatureLimit
     {
         private readonly IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget;
         private readonly HashSet<MethodBase>? unpublishedWrapperTargets;
+        private readonly Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper;
 
         internal HarmonyRegistrySnapshot(
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
             IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget,
-            HashSet<MethodBase>? unpublishedWrapperTargets = null)
+            HashSet<MethodBase>? unpublishedWrapperTargets = null,
+            Func<MethodBase, IReadOnlyList<HarmonyPatchContractBinding>, MethodInfo?, bool>? verifyPickupWrapper = null)
         {
             ActivePrefixes = activePrefixes;
             this.byTarget = byTarget;
             this.unpublishedWrapperTargets = unpublishedWrapperTargets;
+            this.verifyPickupWrapper = verifyPickupWrapper;
         }
 
         internal IReadOnlyList<ActiveHarmonyPrefixDescriptor> ActivePrefixes { get; }
         internal IEnumerable<MethodBase> Targets => byTarget.Keys;
         internal bool HasUnpublishedWrapper(MethodBase target) =>
             unpublishedWrapperTargets?.Contains(target) == true;
+        internal bool VerifyPickupWrapper(MethodBase target, IReadOnlyList<HarmonyPatchContractBinding> bindings,
+            MethodInfo? offsetTranspiler = null) => verifyPickupWrapper?.Invoke(target, bindings, offsetTranspiler) == true;
 
 
         internal IReadOnlyList<HarmonyRegistration> Read(MethodBase target) =>

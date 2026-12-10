@@ -284,10 +284,12 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
-    [Arguments("BeforeInstallation")]
-    [Arguments("AfterInstallation")]
-    public async Task VerifySelectedAuthority_WhenInstalledKleiPickupWorkerCanBeSkipped_RejectsThePrefix(
-        string verificationStage)
+    [Arguments("Assembly-CSharp", "FetchManager+UpdatePickupWorkItem", "BeforeInstallation")]
+    [Arguments("Assembly-CSharp", "FetchManager+UpdatePickupWorkItem", "AfterInstallation")]
+    [Arguments("Assembly-CSharp-firstpass", "GlobalJobManager", "BeforeInstallation")]
+    [Arguments("Assembly-CSharp-firstpass", "GlobalJobManager", "AfterInstallation")]
+    public async Task VerifySelectedAuthority_WhenInstalledKleiPickupJobCanBeSkipped_RejectsThePrefix(
+        string assemblyName, string declaringTypeName, string verificationStage)
     {
         var game = InstalledModAssemblyContext.HarmonyMetadata.Value;
         const BindingFlags members = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
@@ -301,12 +303,11 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             return array;
         }
 
-        var worker = game.LoadFromAssemblyName(new("Assembly-CSharp"))
-            .GetType("FetchManager+UpdatePickupWorkItem", true)!;
-        var target = worker.GetMethod("Run", [typeof(object), typeof(int)])!;
-        const string workerPrefixOwner = "Unknown.PickupWorkerReplacement";
+        var target = game.LoadFromAssemblyName(new(assemblyName))
+            .GetType(declaringTypeName, true)!.GetMethod("Run")!;
+        const string prefixOwner = "Unknown.PickupJobReplacement";
         var prefix = Construct("ActiveHarmonyPrefixDescriptor",
-            target, RequireMethod(nameof(UnknownSkippingPrefix)), workerPrefixOwner, 400, false);
+            target, RequireMethod(nameof(UnknownSkippingPrefix)), prefixOwner, 400, false);
         var inspection = Construct("LoadedModInspectionContext",
             ToProductArray("LoadedModCandidate"), ToProductArray("ActiveHarmonyPrefixDescriptor"));
         var definitions = ProductType("DeliveryTemperatureRuntimePatchInstaller")
@@ -324,8 +325,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             .ThrowsExactly<TargetInvocationException>();
         await Assert.That(rejected!.InnerException!.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
         await Assert.That(rejected.InnerException.Message).Contains("klei-pickup-temperature-grouping");
-        await Assert.That(rejected.InnerException.Message).Contains("FetchManager+UpdatePickupWorkItem.Run");
-        await Assert.That(rejected.InnerException.Message).Contains(workerPrefixOwner);
+        await Assert.That(rejected.InnerException.Message).Contains(declaringTypeName + ".Run");
+        await Assert.That(rejected.InnerException.Message).Contains(prefixOwner);
     }
 
     [Test]

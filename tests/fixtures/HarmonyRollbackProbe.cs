@@ -45,6 +45,12 @@ public static class HarmonyRollbackProbe
         return false;
     }
 
+    public static bool ReplaceReadbackResult(ref int __result)
+    {
+        __result = 80;
+        return false;
+    }
+
     public static IEnumerable<CodeInstruction> MarkThirdTargetTranspilation(IEnumerable<CodeInstruction> instructions)
     {
         markThirdTargetTranspilation?.Invoke();
@@ -254,9 +260,27 @@ public static class HarmonyRollbackProbe
         object pickupBinding = VerifyBindings(Bind(nameof(ReadbackTarget), nameof(ReplaceThirdResult), "Prefix"));
         void CheckPickupReadback() =>
             readback.Invoke(null, new[] { pickupBinding, capture.Invoke(null, new object[] { true, false }) });
-        productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
+        bool CheckExecutableReadback()
+        {
+            object registry = capture.Invoke(null, new object[] { true, false });
+            return (bool)registry.GetType().GetMethod("VerifyPickupWrapper", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(registry, new[] { readbackTarget, pickupBinding, null });
+        }
+
+        MethodInfo published = productHarmony.Patch(readbackTarget, prefix: new HarmonyMethod(replaceResult));
         CheckPickupReadback();
-        Require(ReadbackTarget() == 30, "Published fixture prefix did not run.");
+        Require(ReadbackTarget() == 30 && CheckExecutableReadback(), "Published fixture wrapper did not match its registry.");
+
+        var shared = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", true);
+        const BindingFlags sharedAccess = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var priorRegistrations = shared.GetMethod("GetPatchInfo", sharedAccess).Invoke(null, new[] { readbackTarget });
+        var newPrefix = Fixture(nameof(ReplaceReadbackResult));
+        foreign.Patch(readbackTarget, prefix: new HarmonyMethod(newPrefix) { priority = Priority.First });
+        shared.GetMethod("UpdatePatchInfo", sharedAccess).Invoke(null, new[] { readbackTarget, published, priorRegistrations });
+        Require(ReadbackTarget() == 80 && !Has(nameof(ReadbackTarget), foreign.Id, nameof(ReplaceReadbackResult)),
+            "Could not retain a published wrapper whose active prefix differs from the later metadata.");
+        Require(!CheckExecutableReadback(), "Readback admitted a published wrapper generated from different registrations.");
+
         // A class unpatch uses these same Harmony operations with a copy of the
         // old PatchInfo. Pause before it publishes the out-of-date metadata.
         UpdateWrapper(readbackTarget, new PatchInfo());
@@ -268,6 +292,15 @@ public static class HarmonyRollbackProbe
         VerifyInFlightClassUnpatch(foreign, check => InstallWithReadback(check,
             Bind(nameof(ThirdTarget), nameof(ReplaceThirdResult), "Prefix")));
         VerifyPatchedVetoSnapshot(candidate, foreign);
+
+        // A second processor invalidates the mutation monitors before an ordinary batch starts.
+        var duplicate = Assembly.Load(System.IO.File.ReadAllBytes(typeof(Harmony).Assembly.Location));
+        Require(duplicate.GetType(typeof(PatchProcessor).FullName, true) != typeof(PatchProcessor),
+            "Could not load a separate Harmony processor for the refusal control.");
+        Exception rollbackUnavailable = ExpectRefusal("rollback monitors unavailable", () => Install(firstAddition));
+        Require(rollbackUnavailable.Message.Contains("safe Harmony rollback before patching") &&
+            !Has(nameof(FirstTarget), own.Id, nameof(CurrentPrefix)),
+            "The ordinary batch began mutating Harmony before rollback ownership could be established.");
     }
 
     private static void VerifyInFlightClassUnpatch(Harmony foreign, Action<Action> install)

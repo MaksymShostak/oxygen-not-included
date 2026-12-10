@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using HarmonyLib;
@@ -21,15 +22,30 @@ internal static class MoonoRegistryProbe
     {
         // Stock ONI Harmony uses this serializer for its own in-process patch metadata.
         AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", true);
-        AppContext.SetData("MonoMod.DMDType", "cecil");
         string managedDirectory = args[0];
+        string releaseEngineDirectory = args.Length == 4 ? args[3] : null;
+        AppContext.SetData("MonoMod.DMDType", releaseEngineDirectory == null ? "cecil" : "dynamicmethod");
         AssemblyLoadContext.Default.Resolving += (context, name) =>
         {
+            if (releaseEngineDirectory != null)
+            {
+                string releasePath = Path.Combine(releaseEngineDirectory, name.Name + ".dll");
+                if (File.Exists(releasePath))
+                    return context.LoadFromAssemblyPath(releasePath);
+            }
             string path = Path.Combine(managedDirectory, name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
+        if (releaseEngineDirectory != null)
+        {
+            Type unityObject = Type.GetType("UnityEngine.Object, UnityEngine.CoreModule", throwOnError: true);
+            Require(unityObject.Assembly.GetName().Name == "OniMoono.UnityEngine",
+                "The release UnityEngine.Object forwarder did not bind to Moono's engine.");
+        }
         Run(AssemblyLoadContext.Default.LoadFromAssemblyPath(args[1]),
             AssemblyLoadContext.Default.LoadFromAssemblyPath(args[2]));
+        if (releaseEngineDirectory != null)
+            Console.WriteLine(Environment.Version);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -138,11 +154,34 @@ internal static class MoonoRegistryProbe
         foreign.Unpatch(outer, skipFactory);
         Check(after, true);
 
+        var pickupWorker = (MethodInfo)InvokeStatic(grouping, "ResolvePickupWorkerRunTarget");
+        MethodInfo skipWorker = typeof(MoonoRegistryProbe).GetMethod(nameof(SkipWorkerInstructions), HiddenStatic);
+        foreign.Patch(pickupWorker, transpiler: new HarmonyMethod(skipWorker));
+        RequireRefusal(after, true, "unverified Harmony patch", "pickup worker dispatch");
+        foreign.Unpatch(pickupWorker, skipWorker);
+        Check(after, true);
+
         MethodInfo observe = typeof(MoonoRegistryProbe).GetMethod(nameof(Observe), HiddenStatic);
         MethodInfo offsetHelper = offsets.GetMethod("FixOffsets", HiddenStatic);
         foreign.Patch(offsetHelper, new HarmonyMethod(observe));
         RequireRefusal(after, true, "Harmony changed Moono proof method", "FixOffsets");
         foreign.Unpatch(offsetHelper, observe);
+        Check(after, true);
+
+        void RebuildDispatcher()
+        {
+            moonoHarmony.Unpatch(outer, managerPostfix);
+            moonoHarmony.Patch(outer, postfix: new HarmonyMethod(managerPostfix));
+        }
+
+        MethodInfo bypassPickupJob = typeof(MoonoRegistryProbe).GetMethod(nameof(BypassPickupJob), HiddenStatic);
+        foreign.Patch(offsetTranspiler, postfix: new HarmonyMethod(bypassPickupJob));
+        RebuildDispatcher();
+        foreign.Unpatch(offsetTranspiler, bypassPickupJob);
+        Require(Harmony.GetPatchInfo(offsetTranspiler)?.Postfixes.Any() != true,
+            "The offset transpiler still has the fixture postfix.");
+        RequireRefusal(after, true, "active pickup wrapper", "FetchManager.UpdatePickups");
+        RebuildDispatcher();
         Check(after, true);
 
         foreign.Patch(managerPrefix, new HarmonyMethod(observe));
@@ -191,6 +230,20 @@ internal static class MoonoRegistryProbe
     }
 
     private static IEnumerable<CodeInstruction> ObserveInstructions(IEnumerable<CodeInstruction> instructions) => instructions;
+
+    private static IEnumerable<CodeInstruction> SkipWorkerInstructions(IEnumerable<CodeInstruction> instructions) =>
+        new[] { new CodeInstruction(OpCodes.Ret) };
+
+    private static void BypassPickupJob(ref IEnumerable<CodeInstruction> __result)
+    {
+        var code = __result.ToList();
+        var pickupJob = code.Single(instruction => instruction.opcode == OpCodes.Call &&
+            instruction.operand is MethodInfo method && method.DeclaringType?.Name == "GlobalJobManager" &&
+            method.Name == "Run");
+        pickupJob.opcode = OpCodes.Pop;
+        pickupJob.operand = null;
+        __result = code;
+    }
 
     private static void Observe() { }
 
