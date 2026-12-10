@@ -294,6 +294,28 @@ Establish from the host lifecycle and a cold-launch trace the order of `OnAllMod
 Inspect which code can make that first call, including its thread.
 Two successive observations of `Unchecked` alone cannot exclude an in-flight check.
 
+#### Managed artifact findings
+
+The official Moono Windows assemblies for `v2026.12.08.03` and `v2026.12.09.02` expose the same grouping prefix and guard structure under different managed DLL identities.
+In the newer assembly, the only direct call to `Check` is in `ManagerPre`, and `Check` is the only writer of the full tweak state.
+The outer prefix and postfix write the per-call `active` field.
+The inner prefix returns to Klei if it is inactive.
+Bind the actual outer Harmony registrations as well as the inner prefix.
+A new caller could move the first decision even when the inner prefix body is unchanged.
+Use resolved instruction operands, control flow and the methods that own the guard to recognize an equivalent rebuilt module.
+[Moono standalone grouping](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.GameTweaks/FetchByCell.cs#L201-L362)
+
+In the locally installed ONI `766087` assembly, `Global.Awake` dispatches all mod-load callbacks before colony initialization.
+`Game.OnPrefabInit` initializes the fetch manager.
+The ordinary outer pickup caller is `PickupableSensor.Update`, which gets that manager from `Game.Instance`.
+Moono’s resume command enters through the main menu.
+The host installs the tweak before startup.
+The live ordering check must account for Moono’s rewritten game assembly and shared Harmony registry on the qualified build.
+These observations support the existing startup and game-load boundaries.
+A complete cold player trace and both required delivery runs on `766861` are outstanding.
+The licensed game available in this checkout is the historical `766087` build.
+[Moono loader ordering](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.Host/ModLoaderInlining.cs#L9-L49) · [Menu resume](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.GameTweaks/LoadSaveAtStart.cs#L8-L46)
+
 Use the unmodified Grip baseline to reproduce the authority refusal.
 Expect the diagnostic and disabled enforcement to identify failure even if the menu opens.
 In a separate diagnostic trial, establish how a known foreign patch causes Moono to yield.
