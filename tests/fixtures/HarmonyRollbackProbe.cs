@@ -6,6 +6,9 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using HarmonyLib;
 
+// A facade over the loaded PatchProcessor is still the same registry implementation.
+[assembly: TypeForwardedTo(typeof(PatchProcessor))]
+
 // Loaded only in a disposable qualification process, with the installed game's Harmony DLL.
 public static class HarmonyRollbackProbe
 {
@@ -13,14 +16,36 @@ public static class HarmonyRollbackProbe
     private const string ForeignOwner = "oni.fixture.foreign";
     private static bool sawPartialBatch;
     private static bool sawThrowingRegistration;
+    private static Action markThirdTargetTranspilation;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int FirstTarget() => 1;
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int SecondTarget() => 2;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int ThirdTarget() => 3;
     public static void ForeignPrefix() { }
     public static void EarlierPrefix() { }
     public static void CurrentPrefix() { }
+
+    [HarmonyPatch(typeof(HarmonyRollbackProbe), nameof(ThirdTarget))]
+    private static class RemovableThirdPatch
+    {
+        [HarmonyPrefix]
+        public static void Prefix() { }
+    }
+
+    public static bool ReplaceThirdResult(ref int __result)
+    {
+        __result = 30;
+        return false;
+    }
+
+    public static IEnumerable<CodeInstruction> MarkThirdTargetTranspilation(IEnumerable<CodeInstruction> instructions)
+    {
+        markThirdTargetTranspilation?.Invoke();
+        return instructions;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void VetoTarget() { }
@@ -68,7 +93,7 @@ public static class HarmonyRollbackProbe
         if (!condition) throw new InvalidOperationException(reason);
     }
 
-    // Use the actual candidate verifier and installer. Only the two method bodies being patched are fixtures.
+    // Use the actual candidate verifier, installer and Harmony. Only the patched targets are fixtures.
     public static void Run(Assembly candidate)
     {
         var foreign = new Harmony(ForeignOwner);
@@ -166,7 +191,78 @@ public static class HarmonyRollbackProbe
         foreign.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
         ExpectRefusal("a second owner of the prepared binding", CheckReadback);
 
+        VerifyInFlightClassUnpatch(foreign, check => InstallWithReadback(check,
+            Bind(nameof(ThirdTarget), nameof(ReplaceThirdResult), "Prefix")));
         VerifyPatchedVetoSnapshot(candidate, foreign);
+    }
+
+    private static void VerifyInFlightClassUnpatch(Harmony foreign, Action<Action> install)
+    {
+        var third = Fixture(nameof(ThirdTarget));
+        foreign.Patch(third, transpiler: new HarmonyMethod(Fixture(nameof(MarkThirdTargetTranspilation))));
+        var classHarmony = new Harmony("oni.fixture.class-unpatch");
+        var classProcessor = classHarmony.CreateClassProcessor(typeof(RemovableThirdPatch));
+        classProcessor.Patch();
+        Require(Harmony.GetPatchInfo(third).Prefixes.Any(patch => patch.owner == classHarmony.Id),
+            "The class prefix to be removed was not installed.");
+
+        var detours = typeof(Harmony).Assembly.GetType("HarmonyLib.PatchTools", true)
+            .GetField("detours", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        var timeout = TimeSpan.FromSeconds(10);
+        using var unpatchReadState = new ManualResetEventSlim();
+        using var releaseUnpatch = new ManualResetEventSlim();
+        using var unpatchTriedDetours = new ManualResetEventSlim();
+        Exception unpatchFailure = null;
+        bool acquiredDetours = false;
+        var actor = new Thread(() =>
+        {
+            try
+            {
+                classProcessor.Unpatch();
+            }
+            catch (Exception exception)
+            {
+                unpatchFailure = exception;
+            }
+        }) { IsBackground = true };
+        markThirdTargetTranspilation = () =>
+        {
+            if (Thread.CurrentThread != actor)
+                return;
+
+            // Harmony invokes this retained transpiler after reading PatchInfo
+            // and before replacing the native detour for the resulting wrapper.
+            unpatchReadState.Set();
+            Require(releaseUnpatch.Wait(timeout), "Installation never released the paused class unpatch.");
+            acquiredDetours = Monitor.TryEnter(detours);
+            if (acquiredDetours)
+                Monitor.Exit(detours);
+            unpatchTriedDetours.Set();
+        };
+
+        actor.Start();
+        try
+        {
+            Require(unpatchReadState.Wait(timeout), "The class unpatch never read the original registry state.");
+            install(() =>
+            {
+                releaseUnpatch.Set();
+                Require(unpatchTriedDetours.Wait(timeout), "The stale class unpatch did not reach the detour monitor.");
+                Require(!acquiredDetours, "A stale class unpatch could replace the wrapper during installer readback.");
+                Require(ThirdTarget() == 30, "The newly installed prefix was not executing during readback.");
+            });
+        }
+        finally
+        {
+            releaseUnpatch.Set();
+            bool stopped = actor.Join(timeout);
+            markThirdTargetTranspilation = null;
+            Require(stopped, "The class unpatch did not finish after installer readback.");
+        }
+
+        Require(unpatchFailure == null, "Class unpatch failed: " + unpatchFailure);
+        Require(!Harmony.GetPatchInfo(third).Prefixes.Any(patch => patch.owner == classHarmony.Id),
+            "The class unpatch did not remove its fixture prefix.");
     }
 
     private static void VerifyPatchedVetoSnapshot(Assembly candidate, Harmony foreign)

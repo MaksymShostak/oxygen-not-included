@@ -306,6 +306,7 @@ namespace DeliveryTemperatureLimit
             {
                 lock (monitors.Value.Mutation)
                 lock (monitors.Value.State)
+                lock (monitors.Value.Detours)
                     return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, consistent: true);
             }
 
@@ -553,6 +554,16 @@ namespace DeliveryTemperatureLimit
                     Array.Empty<string>(),
                     Equals(targetMethod, verifiedVeto?.TargetMethod) ? verifiedVeto : null,
                     Equals(targetMethod, verifiedYieldingPrefix?.Registration.TargetMethod) ? verifiedYieldingPrefix : null));
+            }
+
+            if (capabilityId.Equals(RuntimeCapabilityId.PickupTemperatureGrouping))
+            {
+                // The outer update schedules the group job. Losing its original
+                // body bypasses the selected Klei pickup grouping implementation.
+                requirements.Add(new RuntimeAuthorityRequirement(
+                    KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget(),
+                    RuntimeAuthorityRequirementKind.KleiOriginal, requiredHarmonyOwner: null,
+                    requiredPrefixMethod: null, Array.Empty<string>()));
             }
 
             if (capabilityId.Equals(RuntimeCapabilityId.DirectDeliveryEligibility))
@@ -1028,12 +1039,18 @@ namespace DeliveryTemperatureLimit
             var monitors = ResolveRegistryMonitors();
             bool mutationLockTaken = false;
             bool stateLockTaken = false;
+            bool detoursLockTaken = false;
             try
             {
+                if (!monitors.HasValue && verifyInstallation != null)
+                    throw new HarmonyPatchContractViolationException(
+                        "Could not verify the registry and executable wrappers for this Moono pickup installation.");
+
                 if (monitors.HasValue)
                 {
                     Monitor.Enter(monitors.Value.Mutation, ref mutationLockTaken);
                     Monitor.Enter(monitors.Value.State, ref stateLockTaken);
+                    Monitor.Enter(monitors.Value.Detours, ref detoursLockTaken);
                 }
 
                 foreach (HarmonyPatchContractBinding binding in preparedPatches)
@@ -1059,7 +1076,7 @@ namespace DeliveryTemperatureLimit
             catch (Exception installationException)
             {
                 int unresolved = RollBackExactInstalledMethods(harmony, attemptedPatches,
-                    mutationLockTaken && stateLockTaken && HasSingleHarmonyProcessor());
+                    mutationLockTaken && stateLockTaken && detoursLockTaken && HasSingleHarmonyProcessor());
                 if (unresolved == 0 && installationException is
                     HarmonyPatchContractViolationException)
                 {
@@ -1075,6 +1092,8 @@ namespace DeliveryTemperatureLimit
             }
             finally
             {
+                if (detoursLockTaken)
+                    Monitor.Exit(monitors!.Value.Detours);
                 if (stateLockTaken)
                     Monitor.Exit(monitors!.Value.State);
                 if (mutationLockTaken)
@@ -1091,13 +1110,13 @@ namespace DeliveryTemperatureLimit
                     "A prepared patch already has a registration on " + GetMethodDisplayName(attempt.TargetMethod) + ".");
         }
 
-        private static (object Mutation, object State)? ResolveRegistryMonitors()
+        private static (object Mutation, object State, object Detours)? ResolveRegistryMonitors()
         {
             Type processor = typeof(PatchProcessor);
-            // Keep Harmony's lock order. Class unpatches can read the registry
-            // without the mutation monitor. Holding the state monitor from
-            // preflight through compensation keeps them from copying an addition
-            // that exists only during a failed attempt.
+            // Class unpatches use the state and detour monitors separately.
+            // Hold both in Harmony's mutation order so an in-flight class job
+            // cannot change the active wrapper during verification or acquire
+            // a copy of the entries that exist only during a failed attempt.
             if (!Equals(processor.Assembly.GetName().Version, new Version(2, 4, 2, 0)) ||
                 !HasSingleHarmonyProcessor())
                 return null;
@@ -1105,24 +1124,38 @@ namespace DeliveryTemperatureLimit
             const BindingFlags members = BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.NonPublic;
             FieldInfo? locker = processor.GetField("locker", members);
             FieldInfo? state = processor.Assembly.GetType("HarmonyLib.HarmonySharedState")?.GetField("state", members);
+            FieldInfo? detours = processor.Assembly.GetType("HarmonyLib.PatchTools")?.GetField("detours", members);
             if (locker == null || !locker.IsInitOnly || locker.FieldType != typeof(object) ||
-                state == null || !state.IsInitOnly || state.FieldType != typeof(Dictionary<MethodBase, byte[]>))
+                state == null || !state.IsInitOnly || state.FieldType != typeof(Dictionary<MethodBase, byte[]>) ||
+                detours == null || !detours.IsInitOnly || !IsNativeDetourDictionary(detours.FieldType))
                 return null;
 
             object? mutationMonitor = locker.GetValue(null);
             object? stateMonitor = state.GetValue(null);
-            return mutationMonitor != null && stateMonitor != null ? (mutationMonitor, stateMonitor) :
-                ((object, object)?)null;
+            object? detourMonitor = detours.GetValue(null);
+            if (mutationMonitor == null || stateMonitor == null || detourMonitor == null)
+                return null;
+            return (mutationMonitor, stateMonitor, detourMonitor);
+        }
+
+        private static bool IsNativeDetourDictionary(Type type)
+        {
+            if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(Dictionary<,>))
+                return false;
+            Type[] arguments = type.GetGenericArguments();
+            return arguments[0] == typeof(MethodBase) && arguments[1].FullName == "MonoMod.Core.ICoreDetour";
         }
 
         private static bool HasSingleHarmonyProcessor()
         {
             try
             {
+                Type processor = typeof(PatchProcessor);
                 foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
                 {
-                    if (assembly != typeof(PatchProcessor).Assembly &&
-                        assembly.GetType(typeof(PatchProcessor).FullName!, throwOnError: false) != null)
+                    if (assembly != processor.Assembly &&
+                        assembly.GetType(processor.FullName!, throwOnError: false) is Type other &&
+                        other != processor)
                         return false;
                 }
                 return true;

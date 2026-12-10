@@ -379,6 +379,23 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
     private static bool OtherSkippingPrefix() => false;
 
     [Test]
+    public async Task VerifySelectedAuthority_RejectsAnUnverifiedPickupPrefixFactory()
+    {
+        var factory = new ActiveHarmonyPrefixDescriptor(
+            RequireMethod(nameof(PickupGroupingTarget)),
+            RequireMethod(nameof(CreatePickupPrefix)),
+            "OniMoono.Host.GameTweaks.fetch-by-cell", 0);
+        var plan = CreatePlan(false);
+
+        var rejection = await Assert.That(() => plan.VerifySelectedAuthority([factory]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+        await Assert.That(rejection!.Message).Contains(nameof(CreatePickupPrefix));
+    }
+
+    private static MethodInfo CreatePickupPrefix(MethodBase original) =>
+        RequireMethod(nameof(OtherSkippingPrefix));
+
+    [Test]
     public async Task VerifySelectedAuthority_KeepsMoonoAndGripEvidenceOnTheirOwnTargets()
     {
         var pickupTarget = RequireMethod(nameof(PickupGroupingTarget));

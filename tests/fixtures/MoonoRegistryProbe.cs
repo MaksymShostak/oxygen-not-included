@@ -139,8 +139,9 @@ internal static class MoonoRegistryProbe
         moonoHarmony.Unpatch(target, groupPostfix);
         moonoHarmony.Unpatch(outer, managerPrefix);
         moonoHarmony.Unpatch(outer, managerPostfix);
-        foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
         Check(after, false);
+        foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, false, "skipping Harmony prefix");
         foreign.Unpatch(outer, skipDispatcher);
 
         object last = bindings[bindings.Count - 1];

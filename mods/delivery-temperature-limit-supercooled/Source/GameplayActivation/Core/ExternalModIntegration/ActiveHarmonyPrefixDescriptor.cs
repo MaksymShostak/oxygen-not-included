@@ -2,13 +2,13 @@
 
 using System;
 using System.Reflection;
+using System.Reflection.Emit;
 
 namespace DeliveryTemperatureLimit
 {
     /// <summary>
     /// Immutable BCL-only copy of the authority facts for one active Harmony
-    /// prefix. The authority verifier distinguishes Boolean prefixes that can skip
-    /// the original from observers that cannot.
+    /// prefix. Harmony may resolve a factory to a skipping prefix when building the wrapper.
     /// </summary>
     internal sealed class ActiveHarmonyPrefixDescriptor
     {
@@ -47,5 +47,19 @@ namespace DeliveryTemperatureLimit
             Equals(TargetMethod, other.TargetMethod) &&
             Equals(PrefixMethod, other.PrefixMethod) &&
             string.Equals(HarmonyOwner, other.HarmonyOwner, StringComparison.Ordinal);
+
+        internal static bool MaySkipOriginal(MethodInfo method)
+        {
+            Type result = method.ReturnType;
+            if (result == typeof(bool))
+                return true;
+            if (!method.IsStatic || (result != typeof(MethodInfo) && result != typeof(DynamicMethod)))
+                return false;
+
+            // Harmony invokes this factory signature internally. Its registration
+            // cannot prove the effective prefix without executing foreign code.
+            ParameterInfo[] parameters = method.GetParameters();
+            return parameters.Length == 1 && parameters[0].ParameterType == typeof(MethodBase);
+        }
     }
 }

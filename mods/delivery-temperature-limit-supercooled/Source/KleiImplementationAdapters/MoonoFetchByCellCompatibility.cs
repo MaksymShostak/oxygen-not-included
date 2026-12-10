@@ -76,7 +76,7 @@ namespace DeliveryTemperatureLimit
             if (registration.TargetMethod.DeclaringType != typeof(FetchManager.FetchablesByPrefabId) ||
                 registration.TargetMethod.Name != "UpdatePickups" || registration.HarmonyOwner != Owner ||
                 registration.PrefixMethod.DeclaringType?.FullName != FetchByCellTypeName ||
-                registration.PrefixMethod.Name != "GroupPre")
+                registration.PrefixMethod.Name != "GroupPre" || registration.PrefixMethod.ReturnType != typeof(bool))
                 return false;
 
             ParameterInfo[] parameters = registration.TargetMethod.GetParameters();
@@ -155,10 +155,7 @@ namespace DeliveryTemperatureLimit
             if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
                 VerifyInstalledBindings(bindings, registry);
 
-            MethodInfo? outer = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
-                new[] { typeof(Navigator), typeof(WorkerBase) });
-            if (outer == null)
-                throw Refused(registration.TargetMethod, "the outer pickup dispatcher was unavailable");
+            MethodInfo outer = KleiPickupTemperatureGroupingPatches.ResolvePickupDispatcherTarget();
 
             bool callbacksRemain = VerifyRegistrations(outer, registry, prefixPresent);
             if (!callbacksRemain)
@@ -197,7 +194,8 @@ namespace DeliveryTemperatureLimit
                     // A non-void prefix may also be a factory that returns the effective
                     // Boolean prefix. Harmony's registration exposes the factory method.
                     if ((Equals(target, outer) || Equals(target, registration.TargetMethod)) &&
-                        patch.Kind == HarmonyPatchContractKind.Prefix && patch.Method.ReturnType != typeof(void) &&
+                        patch.Kind == HarmonyPatchContractKind.Prefix &&
+                        ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.Method) &&
                         !Equals(patch.Method, registration.PrefixMethod))
                         potentiallySkippedTarget = target;
 
@@ -238,7 +236,7 @@ namespace DeliveryTemperatureLimit
                 (prefixPresent && (managerPrefixes != 1 || managerPostfixes != 1 || groupPostfixes != 1)))
                 throw Refused(registration.TargetMethod, "Moono's pickup callback registrations are incomplete or duplicated");
 
-            if (callbacksRemain && potentiallySkippedTarget != null)
+            if (potentiallySkippedTarget != null)
                 throw Refused(potentiallySkippedTarget, "a skipping Harmony prefix or factory can bypass the pickup path");
 
             return callbacksRemain;

@@ -205,6 +205,8 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    The plan verifier remains the owner of the admission decision at startup (invoked in pre-install mode before Supercooled’s patches exist) and game load (invoked in post-install mode).
    Preserve the other selected requirements and all existing binding and IL checks.
    Apply the exception only to the exact group update.
+   The selected Klei pickup capability also requires the outer dispatcher.
+   Refuse unproved skipping prefixes and prefix factories on the selected pickup path even after Moono unregisters.
    FastTrack’s replacement path keeps its existing exact-owner check and therefore intentionally refuses an enabled Moono `fetch-by-cell` prefix until separately qualified.
 2. **Install and observe.**
    Use the current batch of Supercooled-owned patches.
@@ -223,9 +225,10 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Pre-existing registrations sharing a target method with distinct `PatchMethod`s are preserved safely by exact `(TargetMethod, PatchMethod)` rollback, whereas a pre-existing registration already sharing the exact `(TargetMethod, PatchMethod)` pair would be removed by `Unpatch`.
    Detect exact pre-existing `(TargetMethod, PatchMethod)` collisions before patching or treat them as ambiguous ownership: never call `Unpatch` on a pre-existing identical pair, report the residual and withhold the installed plan.
    For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
-   Hold Harmony’s mutation monitor and then its shared registry monitor for the known installer path.
+   Hold Harmony’s mutation, shared registry and detour monitors in that order for the known installer path.
    A class unpatch reads the same registry.
    Holding the shared monitor from preflight through compensation keeps it from copying registrations that exist only during a failed attempt.
+   Holding the detour monitor prevents an in-flight class unpatch from replacing the executable wrapper during readback.
    If multiple Harmony copies or an unavailable monitor make exact ownership uncertain, withhold the plan and retain the unresolved registrations for restart.
    Isolate each entry in the rollback loop with its own `try`/`catch` so an unpatch error on one entry never leaks earlier entries or masks the original installation or readback cause; record any residual or rollback error alongside the original cause.
    Keep `FastTrackCoherentActivationContractTests` and `HarmonyRollbackProbe` aligned if `ApplyPreparedPatchesWithExactRollback`’s signature, single-unpatch-site structure or `TryStartAuthorizedGameSession` markers change.
@@ -325,6 +328,13 @@ These observations support the existing startup and game-load boundaries.
 A complete cold player trace and both required delivery runs on `766861` are outstanding.
 The licensed game available in this checkout is the historical `766087` build.
 [Moono loader ordering](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.Host/ModLoaderInlining.cs#L9-L49) · [Menu resume](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.GameTweaks/LoadSaveAtStart.cs#L8-L46)
+
+In separate managed processes for the two Moono DLLs above, the diagnostic trial installed all five Klei bindings before calling the released `ManagerPre` directly.
+Moono’s own log named Supercooled’s registration on `FetchablesByPrefabId.UpdatePickups`.
+Moono moved from `Unchecked` to `Off`, left `active` false and kept its prefix registered.
+The prefix returned true so the original could run.
+This exercised the managed transition through stock Harmony.
+The isolated player trial still owns scheduling, native pickup execution and colony evidence.
 
 The installed `766087` assembly also fails the existing current-build contract because the repository’s selected build is still `764025`.
 The same check failed on the Grip baseline before the Moono edits.

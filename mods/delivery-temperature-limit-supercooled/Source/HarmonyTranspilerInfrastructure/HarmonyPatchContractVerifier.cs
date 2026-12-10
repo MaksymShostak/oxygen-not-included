@@ -253,12 +253,10 @@ namespace DeliveryTemperatureLimit
                 }
 
                 if (!Equals(activePatch.TargetMethod, targetMethod) ||
-                    activePatch.PrefixMethod.ReturnType != typeof(bool))
+                    !ActiveHarmonyPrefixDescriptor.MaySkipOriginal(activePatch.PrefixMethod))
                 {
-                    // The installer supplies active prefixes only. A prefix can
-                    // suppress the original Klei body only when it targets this
-                    // exact method and returns bool; priority alone proves no
-                    // authority and is deliberately ignored here.
+                    // Consider only prefixes that can suppress this exact target.
+                    // A factory's own return type does not establish delegation.
                     continue;
                 }
 

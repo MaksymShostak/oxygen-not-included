@@ -29,6 +29,11 @@ namespace DeliveryTemperatureLimit
         private static PickupTemperatureGroupingSession?
             reusableThreadGroupingSession;
 
+        internal static MethodInfo ResolvePickupDispatcherTarget() =>
+            HarmonyPatchContractVerifier.RequireInstanceMethod(
+                typeof(FetchManager), nameof(FetchManager.UpdatePickups),
+                DeclaredMemberVisibility.Public, typeof(void), new[] { typeof(Navigator), typeof(WorkerBase) });
+
         internal static MethodInfo
             ResolveFetchablesByPrefabIdUpdatePickupsTarget() =>
             HarmonyPatchContractVerifier.RequireInstanceMethod(
