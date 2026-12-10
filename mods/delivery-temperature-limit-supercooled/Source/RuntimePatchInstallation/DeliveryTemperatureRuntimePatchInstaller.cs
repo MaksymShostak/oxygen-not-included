@@ -291,17 +291,7 @@ namespace DeliveryTemperatureLimit
                     authorized = AuthorizeAndStart();
 
                 if (refusal != null)
-                {
-                    CacheGameLoadAuthorityOutcome(game, wasAuthorized: false);
-                    RuntimeFailureReporting.QueueGameLoadWarning(game);
-                    DeliveryTemperatureSupportReporter.Record(
-                        "DTL-GAME-LOAD-AUTHORITY-REJECTED",
-                        SupportDiagnosticSeverity.Error,
-                        "Delivery Temperature Limit rejected this game load " +
-                        "because selected patch authority changed. No game " +
-                        "session or fallback was published.",
-                        refusal);
-                }
+                    ReportGameLoadRefusal(game, refusal);
                 return authorized;
 
                 bool AuthorizeAndStart()
@@ -326,6 +316,19 @@ namespace DeliveryTemperatureLimit
                     return true;
                 }
             }
+        }
+
+        private static void ReportGameLoadRefusal(Game game, HarmonyPatchContractViolationException refusal)
+        {
+            CacheGameLoadAuthorityOutcome(game, wasAuthorized: false);
+            RuntimeFailureReporting.QueueGameLoadWarning(game);
+            DeliveryTemperatureSupportReporter.Record(
+                "DTL-GAME-LOAD-AUTHORITY-REJECTED",
+                SupportDiagnosticSeverity.Error,
+                "Delivery Temperature Limit rejected this game load " +
+                "because selected patch authority changed. No game " +
+                "session or fallback was published.",
+                refusal);
         }
 
         internal static HarmonyRegistrySnapshot CaptureHarmonyRegistry(

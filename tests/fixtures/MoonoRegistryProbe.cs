@@ -238,6 +238,18 @@ internal static class MoonoRegistryProbe
             "The released timing siblings were removed along with the grouping callbacks.");
         Check(after, false);
 
+        // A later game must still reach Klei's pickup path after Moono unregisters.
+        foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
+        try
+        {
+            RequireRefusal(after, false, "FetchManager.UpdatePickups", "skipping Harmony prefix");
+        }
+        finally
+        {
+            foreign.Unpatch(outer, skipDispatcher);
+        }
+        Check(after, false);
+
         // A later boundary observes re-registered callbacks and a fresh decision.
         RegisterCoreCallbacks();
         RequireRefusal(after, true, "have yet to yield");

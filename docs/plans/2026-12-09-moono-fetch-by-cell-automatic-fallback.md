@@ -384,6 +384,36 @@ Use the existing installed-assembly fixture pattern for synthetic branches and t
 Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of Harmony and Klei references, and update all affected callers and source-contract tests: `FastTrackRuntimeAuthorityIntegrationInspectorTests`, `FastTrackCoherentActivationContractTests`, `InstalledGripFetchCompatibilityTests`, `DeliveryTemperatureRuntimePatchPlanTests`, `SupportReportingSourceBoundaryTests` and `HarmonyRollbackProbe`.
 [Authority tests](../../mods/delivery-temperature-limit-supercooled/Tests/RuntimePatchInstallation/DeliveryTemperatureRuntimePatchPlanTests.cs) · [Grip fixture](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledGripFetchCompatibilityTests.cs) · [Collector callers](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackRuntimeAuthorityIntegrationInspectorTests.cs) · [Activation source contracts](../../mods/delivery-temperature-limit-supercooled/Tests/FastTrackCompatibility/FastTrackCoherentActivationContractTests.cs)
 
+#### Review follow-up evidence
+
+- Clean Moono removal leaves the installed pickup bindings eligible at a later boundary.
+  The installed-assembly test publishes a constrained request and checks that a pickup within its limits is eligible and a hot pickup is refused.
+  The released-host probe also refuses a newly observed outer skipping prefix after removal and accepts a later boundary once the prefix is gone.
+  [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs) · [Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs)
+- The observed-registration fixture supplies an unresolved postfix factory on each watched target.
+  The verifier refuses it without invoking the factory.
+  The ordinary warning test delivers the resulting warning only to the refused colony.
+  [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs)
+- The terminal decision test accepts harmless `nop` instructions and still refuses a later state write or an incoming jump into the decision sequence.
+  [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs)
+- The receipt carries the SHA-256 of the tested `Assembly-CSharp.dll` and, for the released-host lane, the SHA-256 of the extracted release archive.
+  The archive digest is computed from the stream used by the probe.
+  [Receipt script](../../tests/test_moono_registry.ps1)
+
+#### Open maintainer validation
+
+The stock Harmony 2.4.2 fixture shows that an older class unpatch reaches the detour monitor and cannot replace a live fixture wrapper during installer readback.
+The comparer case still needs evidence at the game-load decision when wrapper replacement has completed and publication of `PatchInfo` is pending.
+The maintainer needs to verify the executing comparer and the registration snapshot at that same boundary, then determine whether a targeted refusal is reliable.
+General wrapper replay requires a separate design decision.
+[Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
+
+The rollback fixture preserves reentrant replacements with a changed kind or priority and reports missing metadata when a completed patch still executes.
+The identical re-registration case remains open.
+The maintainer needs to establish whether Harmony supplies reliable ownership evidence when the method, owner, kind, index, and ordering are identical.
+An ambiguous replacement must be preserved and reported as requiring a restart.
+[Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

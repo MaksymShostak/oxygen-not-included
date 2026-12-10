@@ -24,37 +24,40 @@ namespace DeliveryTemperatureLimit
 
             var code = PatchProcessor.ReadMethodBody(check).ToArray();
             int[]? offsets = ReadOffsets(code, bytes.Length);
-            int store = Array.FindIndex(code, IsStateStore);
-            if (offsets == null || store < 0 || Array.FindIndex(code, store + 1, IsStateStore) >= 0)
+            int rawStore = Array.FindIndex(code, IsStateStore);
+            if (offsets == null || rawStore < 0 || Array.FindIndex(code, rawStore + 1, IsStateStore) >= 0)
                 return false;
 
             bool IsStateStore(KeyValuePair<OpCode, object> instruction) =>
                 instruction.Key == OpCodes.Stsfld && Equals(instruction.Value, state);
 
-            int next = store + 1;
+            int next = rawStore + 1;
             while (next < code.Length && code[next].Key == OpCodes.Nop)
                 next++;
             if (next < code.Length && code[next].Key == OpCodes.Ret)
-                return OutsideExceptionRegions(store, next);
+                return OutsideExceptionRegions(rawStore, next);
 
             // Both released Check bodies use the same local to choose between Off and On
             // and then to return after logging Off. The On tail can check another feature.
+            // Match the decision without NOPs, but check control flow at raw IL offsets.
+            int[] decision = Enumerable.Range(0, code.Length).Where(index => code[index].Key != OpCodes.Nop).ToArray();
+            int store = Array.BinarySearch(decision, rawStore);
             int entry = store - 5;
             int offReturn = store + 8;
-            if (entry < 0 || offReturn + 1 >= code.Length || !OutsideExceptionRegions(entry, offReturn) ||
-                !TryLocal(code[entry].Key, code[entry].Value, out int reason, out bool writesReason) ||
+            if (entry < 0 || offReturn + 1 >= decision.Length || !OutsideExceptionRegions(decision[entry], decision[offReturn]) ||
+                !TryLocal(InstructionAt(entry).Key, InstructionAt(entry).Value, out int reason, out bool writesReason) ||
                 writesReason || reason < 0 || reason >= body.LocalVariables.Count ||
                 body.LocalVariables[reason].LocalType != typeof(string) ||
                 !BranchesTo(entry + 1, OpCodes.Brfalse, OpCodes.Brfalse_S, store - 1) ||
-                !TryReadConstant(code[store - 3].Key, code[store - 3].Value, out int offValue) || offValue != off ||
+                !ReadsConstant(store - 3, out int offValue) || offValue != off ||
                 !BranchesTo(store - 2, OpCodes.Br, OpCodes.Br_S, store) ||
-                !TryReadConstant(code[store - 1].Key, code[store - 1].Value, out int otherValue) || otherValue == off ||
+                !ReadsConstant(store - 1, out int otherValue) || otherValue == off ||
                 !LoadsReason(store + 1) ||
                 !BranchesTo(store + 2, OpCodes.Brfalse, OpCodes.Brfalse_S, offReturn + 1) ||
-                code[store + 3].Key != OpCodes.Ldstr || !LoadsReason(store + 4) || code[store + 5].Key != OpCodes.Ldstr ||
+                InstructionAt(store + 3).Key != OpCodes.Ldstr || !LoadsReason(store + 4) || InstructionAt(store + 5).Key != OpCodes.Ldstr ||
                 !Calls(store + 6, typeof(string), nameof(string.Concat), typeof(string), typeof(string), typeof(string)) ||
                 !Calls(store + 7, typeof(global::Debug), nameof(global::Debug.Log), typeof(object)) ||
-                code[offReturn].Key != OpCodes.Ret)
+                InstructionAt(offReturn).Key != OpCodes.Ret)
                 return false;
 
             // No other edge can enter between the decision load and the Off return.
@@ -68,7 +71,8 @@ namespace DeliveryTemperatureLimit
                     continue;
 
                 int target = BranchOffset(index);
-                if (target > offsets[entry] && target <= offsets[offReturn] && index != entry + 1 && index != store - 2)
+                if (target > offsets[decision[entry]] && target <= offsets[decision[offReturn]] &&
+                    index != decision[entry + 1] && index != decision[store - 2])
                     return false;
             }
             return true;
@@ -83,11 +87,24 @@ namespace DeliveryTemperatureLimit
                 return true;
             }
 
-            bool LoadsReason(int index) =>
-                TryLocal(code[index].Key, code[index].Value, out int local, out bool write) && !write && local == reason;
+            KeyValuePair<OpCode, object> InstructionAt(int index) => code[decision[index]];
 
-            bool BranchesTo(int index, OpCode longForm, OpCode shortForm, int target) =>
-                (code[index].Key == longForm || code[index].Key == shortForm) && BranchOffset(index) == offsets[target];
+            bool ReadsConstant(int index, out int value) =>
+                TryReadConstant(InstructionAt(index).Key, InstructionAt(index).Value, out value);
+
+            bool LoadsReason(int index) =>
+                TryLocal(InstructionAt(index).Key, InstructionAt(index).Value, out int local, out bool write) && !write && local == reason;
+
+            bool BranchesTo(int index, OpCode longForm, OpCode shortForm, int target)
+            {
+                OpCode op = InstructionAt(index).Key;
+                if (op != longForm && op != shortForm)
+                    return false;
+
+                int rawTarget = Array.BinarySearch(offsets, BranchOffset(decision[index]));
+                // A branch can land on its exact destination or preceding NOPs only.
+                return rawTarget > decision[target - 1] && rawTarget <= decision[target];
+            }
 
             int BranchOffset(int index)
             {
@@ -99,7 +116,7 @@ namespace DeliveryTemperatureLimit
             }
 
             bool Calls(int index, Type type, string name, params Type[] parameters) =>
-                code[index].Key == OpCodes.Call && Equals(code[index].Value, AccessTools.Method(type, name, parameters));
+                InstructionAt(index).Key == OpCodes.Call && Equals(InstructionAt(index).Value, AccessTools.Method(type, name, parameters));
         }
 
         internal static bool ReturnsInactive(

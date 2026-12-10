@@ -48,16 +48,17 @@ namespace DeliveryTemperatureLimit
             Equals(PrefixMethod, other.PrefixMethod) &&
             string.Equals(HarmonyOwner, other.HarmonyOwner, StringComparison.Ordinal);
 
-        internal static bool MaySkipOriginal(MethodInfo method)
+        internal static bool MaySkipOriginal(MethodInfo method) =>
+            method.ReturnType == typeof(bool) || IsPatchMethodFactory(method);
+
+        internal static bool IsPatchMethodFactory(MethodInfo method)
         {
             Type result = method.ReturnType;
-            if (result == typeof(bool))
-                return true;
             if (!method.IsStatic || (result != typeof(MethodInfo) && result != typeof(DynamicMethod)))
                 return false;
 
-            // Harmony invokes this factory signature internally. Its registration
-            // cannot prove the effective prefix without executing foreign code.
+            // Harmony invokes this factory signature for patch methods. The
+            // registration itself does not identify the effective callback.
             ParameterInfo[] parameters = method.GetParameters();
             return parameters.Length == 1 && parameters[0].ParameterType == typeof(MethodBase);
         }

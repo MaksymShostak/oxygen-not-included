@@ -13,6 +13,7 @@ $modPath = (Resolve-Path -LiteralPath $ModAssembly).Path
 $managed = (Resolve-Path -LiteralPath $ManagedDirectory).Path
 $moonoPath = (Resolve-Path -LiteralPath $MoonoAssembly).Path
 $harmonyPath = Join-Path $managed '0Harmony.dll'
+$gameAssemblyPath = (Resolve-Path -LiteralPath (Join-Path $managed 'Assembly-CSharp.dll')).Path
 $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) ("oni-moono-registry-" + [guid]::NewGuid().ToString('N'))
 $fixture = Join-Path $fixtureDirectory 'MoonoRegistryProbe.dll'
@@ -24,8 +25,13 @@ $extractedFiles = [Collections.Generic.List[string]]::new()
 $oldToolsPath = $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH
 $oldCertificate = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE
 $releaseRuntime = $null
+$gameAssembly = $null
+$releaseArchiveSha256 = $null
 try {
     [void] [IO.Directory]::CreateDirectory($fixtureDirectory)
+    # Keep the hashed installed assembly stable while both probe processes load it.
+    $gameAssembly = [IO.File]::Open($gameAssemblyPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    [string] $gameAssemblySha256 = (Get-FileHash -Algorithm SHA256 -InputStream $gameAssembly).Hash
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
     $sdk = & $dotnet --version
@@ -53,10 +59,16 @@ try {
 
     if ($MoonoReleaseArchive) {
         if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Add-Type -AssemblyName System.IO.Compression
             Add-Type -AssemblyName System.IO.Compression.FileSystem
         }
-        $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $MoonoReleaseArchive).Path)
+        $archivePath = (Resolve-Path -LiteralPath $MoonoReleaseArchive).Path
+        $archiveStream = [IO.File]::Open($archivePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $archive = $null
         try {
+            [string] $releaseArchiveSha256 = (Get-FileHash -Algorithm SHA256 -InputStream $archiveStream).Hash
+            $archiveStream.Position = 0
+            $archive = [IO.Compression.ZipArchive]::new($archiveStream, [IO.Compression.ZipArchiveMode]::Read, $true)
             foreach ($entry in $archive.Entries) {
                 if ($entry.FullName -match '^oni-moono/player/([a-zA-Z0-9_.-]+\.dll|OniMoono\.(?:deps|runtimeconfig)\.json)$') {
                     $destination = Join-Path $fixtureDirectory $Matches[1]
@@ -72,7 +84,10 @@ try {
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination)
             }
         } finally {
-            $archive.Dispose()
+            if ($null -ne $archive) {
+                $archive.Dispose()
+            }
+            $archiveStream.Dispose()
         }
 
         # Use the release's dependency context with our fixture as the entry point.
@@ -91,6 +106,9 @@ try {
         $releaseRuntime = $reportedRuntime[0].Substring('ONI fixture release runtime '.Length)
     }
 } finally {
+    if ($null -ne $gameAssembly) {
+        $gameAssembly.Dispose()
+    }
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = $oldToolsPath
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = $oldCertificate
     [IO.File]::Delete($fixture)
@@ -102,9 +120,10 @@ try {
     }
 }
 
-[pscustomobject]@{
+$receipt = [ordered]@{
     candidateSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $modPath).Hash
     moonoSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $moonoPath).Hash
+    gameAssemblySha256 = $gameAssemblySha256
     harmonyVersion = [Reflection.AssemblyName]::GetAssemblyName($harmonyPath).Version.ToString()
     harmonySha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $harmonyPath).Hash
     runtime = $runtime.Version.ToString()
@@ -124,4 +143,8 @@ try {
     verifiedReleaseUnityEngine = [bool] $MoonoReleaseArchive
     verifiedReleaseRuntime = $releaseRuntime
     verifiedReleaseWrapperHooks = [bool] $MoonoReleaseArchive
-} | ConvertTo-Json -Compress
+}
+if ($MoonoReleaseArchive) {
+    $receipt.releaseArchiveSha256 = $releaseArchiveSha256
+}
+[pscustomobject] $receipt | ConvertTo-Json -Compress

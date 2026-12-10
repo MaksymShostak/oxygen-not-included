@@ -200,12 +200,20 @@ namespace DeliveryTemperatureLimit
             {
                 foreach (HarmonyRegistration patch in registry.Read(target))
                 {
-                    // A non-void prefix may also be a factory that returns the effective
-                    // Boolean prefix. Harmony's registration exposes the factory method.
-                    if ((Equals(target, outer) || Equals(target, registration.TargetMethod)) &&
-                        patch.Kind == HarmonyPatchContractKind.Prefix && ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.Method) &&
-                        !Equals(patch.Method, registration.PrefixMethod))
-                        potentiallySkippedTarget = target;
+                    if (Equals(target, outer) || Equals(target, registration.TargetMethod))
+                    {
+                        if (patch.Kind == HarmonyPatchContractKind.Prefix)
+                        {
+                            if (ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.Method) &&
+                                !Equals(patch.Method, registration.PrefixMethod))
+                                potentiallySkippedTarget = target;
+                        }
+                        else if (ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.Method))
+                        {
+                            string kind = patch.Kind?.ToString().ToLowerInvariant() ?? "callback";
+                            throw Refused(target, "the effective Harmony " + kind + " factory callback could not be established");
+                        }
+                    }
 
                     if (!IsDecisionMethod(patch.Method))
                     {
@@ -248,7 +256,7 @@ namespace DeliveryTemperatureLimit
                 (prefixPresent && (managerPrefixes != 1 || managerPostfixes != 1 || groupPostfixes != 1)))
                 throw Refused(registration.TargetMethod, "Moono's pickup callback registrations are incomplete or duplicated");
 
-            if (callbacksRemain && potentiallySkippedTarget != null)
+            if (potentiallySkippedTarget != null)
                 throw Refused(potentiallySkippedTarget, "a skipping Harmony prefix or factory can bypass the pickup path");
 
             return callbacksRemain;
