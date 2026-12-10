@@ -39,31 +39,32 @@ namespace DeliveryTemperatureLimit
             UserInterfaceFailure.HasPendingWarning ||
             gameWithPendingLoadWarning?.TryGetTarget(out _) == true;
 
-        internal static void PresentPendingWarning(Game? game, Action<string?, string> present)
+        internal static void PresentPendingWarning(Game? game, Func<string?, string, bool> present)
         {
             RuntimeFailureState gameplayFailure = DeliveryTemperatureGameSessionHost.RuntimeFailure;
             bool runtimeWarningPending = gameplayFailure.HasPendingWarning;
+            WeakReference<Game>? loadWarning = gameWithPendingLoadWarning;
             bool rejectedGameWarningPending = game is { } &&
-                gameWithPendingLoadWarning?.TryGetTarget(out var rejectedGame) == true &&
+                loadWarning?.TryGetTarget(out var rejectedGame) == true &&
                 ReferenceEquals(game, rejectedGame);
             if (runtimeWarningPending || rejectedGameWarningPending)
             {
-                present(STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE,
-                    STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE);
+                if (!present(STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE_TITLE,
+                    STRINGS.DELIVERY_TEMPERATURE_LIMIT.GAMEPLAY_FAILURE)) return;
                 if (runtimeWarningPending)
                 {
                     // Disabling enforcement also disables its controls. One message covers both.
                     gameplayFailure.TryTakeWarning();
                     UserInterfaceFailure.TryTakeWarning();
                 }
-                if (rejectedGameWarningPending)
+                if (rejectedGameWarningPending && ReferenceEquals(gameWithPendingLoadWarning, loadWarning))
                     gameWithPendingLoadWarning = null;
                 return;
             }
 
-            if (UserInterfaceFailure.HasPendingWarning)
+            if (UserInterfaceFailure.HasPendingWarning &&
+                present(null, STRINGS.DELIVERY_TEMPERATURE_LIMIT.USER_INTERFACE_FAILURE))
             {
-                present(null, STRINGS.DELIVERY_TEMPERATURE_LIMIT.USER_INTERFACE_FAILURE);
                 UserInterfaceFailure.TryTakeWarning();
             }
         }
@@ -94,7 +95,12 @@ namespace DeliveryTemperatureLimit
 
         private void Update()
         {
-            if (!RuntimeFailureReporting.HasPendingWarning) return;
+            if (RuntimeFailureReporting.HasPendingWarning)
+                PresentWarning();
+        }
+
+        private void PresentWarning()
+        {
             Game? game = null;
             MainMenu? menu = null;
             try
@@ -118,7 +124,9 @@ namespace DeliveryTemperatureLimit
                 }
 
                 if ((colonyWithFailedPresentation?.TryGetTarget(out var failedColony) == true &&
-                        ReferenceEquals(failedColony, game)) || !game.GameStarted()) return;
+                        ReferenceEquals(failedColony, game)) || !game.GameStarted() ||
+                    KScreenManager.Instance == null || NotificationManager.Instance == null ||
+                    KTime.Instance == null || DebugHandler.NotificationsDisabled) return;
 
                 RuntimeFailureReporting.PresentPendingWarning(game, (title, message) =>
                     Notify(game, title ?? message, message));
@@ -143,19 +151,25 @@ namespace DeliveryTemperatureLimit
             }
         }
 
-        private static void ShowMenuWarning(MainMenu menu, string? title, string message) =>
+        private static bool ShowMenuWarning(MainMenu menu, string? title, string message)
+        {
             KMod.Manager.Dialog(menu.gameObject,
                 title ?? STRINGS.DELIVERY_TEMPERATURE_LIMIT.SIDESCREEN.TITLE,
                 message, confirm_text: STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU);
+            return true;
+        }
 
-        private static void Notify(Game game, string title, string message)
+        private static bool Notify(Game game, string title, string message)
         {
             Notifier notifier = game.gameObject.AddOrGet<Notifier>();
             if (notifier == null)
                 throw new InvalidOperationException("The colony notifier could not be attached.");
             notifier.InitializeComponent();
-            notifier.Add(new Notification(title, NotificationType.BadMinor,
-                (notifications, data) => message, expires: false));
+            if (notifier.DisableNotifications) return false;
+            var warning = new Notification(title, NotificationType.BadMinor,
+                (notifications, data) => message, expires: false);
+            notifier.Add(warning);
+            return ReferenceEquals(warning.Notifier, notifier);
         }
     }
 }

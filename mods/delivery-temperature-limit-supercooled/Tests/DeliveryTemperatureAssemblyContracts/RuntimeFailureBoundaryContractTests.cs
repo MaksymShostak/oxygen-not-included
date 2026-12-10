@@ -61,12 +61,16 @@ public sealed class RuntimeFailureBoundaryContractTests
         await Assert.That(errors).Contains("DTL-GAMEPLAY-DISABLED");
 
         var present = ProductType("RuntimeFailureReporting").GetMethod("PresentPendingWarning", hidden)!;
-        Action<string?, string> fail = (_, _) => throw new InvalidOperationException("Menu dialog failed.");
+        Func<string?, string, bool> fail = (_, _) => throw new InvalidOperationException("Menu dialog failed.");
         await Assert.That(() => present.Invoke(null, [null, fail])).ThrowsExactly<TargetInvocationException>();
 
         var colony = RuntimeHelpers.GetUninitializedObject(present.GetParameters()[0].ParameterType);
         var warnings = new List<(string? Title, string Message)>();
-        Action<string?, string> getWarning = (title, message) => warnings.Add((title, message));
+        Func<string?, string, bool> getWarning = (title, message) =>
+        {
+            warnings.Add((title, message));
+            return true;
+        };
         present.Invoke(null, [colony, getWarning]);
         present.Invoke(null, [null, getWarning]);
         var warning = warnings.Single();
@@ -86,12 +90,24 @@ public sealed class RuntimeFailureBoundaryContractTests
         var rejected = RuntimeHelpers.GetUninitializedObject(gameType);
         var other = RuntimeHelpers.GetUninitializedObject(gameType);
         var warnings = new List<string?>();
-        Action<string?, string> collect = (title, _) => warnings.Add(title);
+        Func<string?, string, bool> collect = (title, _) =>
+        {
+            warnings.Add(title);
+            return true;
+        };
 
         queue.Invoke(null, [rejected]);
         present.Invoke(null, [null, collect]);
         present.Invoke(null, [other, collect]);
         await Assert.That(warnings).IsEmpty();
+        int declined = 0;
+        Func<string?, string, bool> drop = (_, _) =>
+        {
+            declined++;
+            return false;
+        };
+        present.Invoke(null, [rejected, drop]);
+        await Assert.That(declined).IsEqualTo(1);
         present.Invoke(null, [rejected, collect]);
         present.Invoke(null, [rejected, collect]);
         await Assert.That(warnings.Single()).IsEqualTo("Delivery temperature limits are off");
@@ -115,15 +131,27 @@ public sealed class RuntimeFailureBoundaryContractTests
         int attach = Array.IndexOf(startup, "DeliveryTemperatureLimit.RuntimeFailureNotification.EnsureInstalled");
         await Assert.That(attach >= 0 && attach < Array.IndexOf(startup, "KMod.UserMod2.OnLoad")).IsTrue();
 
-        var update = Calls("RuntimeFailureNotification", "Update");
-        int menu = Array.FindIndex(update, name => name is "MainMenu.Instance" or "MainMenu.get_Instance");
-        int present = Array.IndexOf(update, "DeliveryTemperatureLimit.RuntimeFailureReporting.PresentPendingWarning");
+        var update = DeliveryTemperatureAssemblyMetadataReader.ReadMethodBodies(
+                path, "DeliveryTemperatureLimit.RuntimeFailureNotification", "Update")
+            .Single().Instructions;
+        await Assert.That(update.Any(instruction => instruction.Operation == "newobj")).IsFalse();
+        await Assert.That(update.Any(instruction => instruction.ResolvedOperand ==
+            "DeliveryTemperatureLimit.RuntimeFailureNotification.PresentWarning")).IsTrue();
+
+        var presentation = Calls("RuntimeFailureNotification", "PresentWarning");
+        int menu = Array.FindIndex(presentation, name => name is "MainMenu.Instance" or "MainMenu.get_Instance");
+        int present = Array.IndexOf(presentation, "DeliveryTemperatureLimit.RuntimeFailureReporting.PresentPendingWarning");
         await Assert.That(menu >= 0 && menu < present).IsTrue();
 
         var showWarning = Calls("RuntimeFailureNotification", "ShowMenuWarning");
         int dismissButton = Array.IndexOf(showWarning, "STRINGS.DELIVERY_TEMPERATURE_LIMIT.BUTTON_BACK_TO_MAIN_MENU");
         int dialog = Array.IndexOf(showWarning, "KMod.Manager.Dialog");
         await Assert.That(dismissButton >= 0 && dismissButton < dialog).IsTrue();
+
+        var notify = Calls("RuntimeFailureNotification", "Notify");
+        int add = Array.IndexOf(notify, "Notifier.Add");
+        int accepted = Array.IndexOf(notify, "Notification.get_Notifier");
+        await Assert.That(add >= 0 && add < accepted).IsTrue();
     }
 
     [Test]
