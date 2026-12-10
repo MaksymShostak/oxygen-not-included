@@ -322,6 +322,10 @@ A complete cold player trace and both required delivery runs on `766861` are out
 The licensed game available in this checkout is the historical `766087` build.
 [Moono loader ordering](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.Host/ModLoaderInlining.cs#L9-L49) · [Menu resume](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.GameTweaks/LoadSaveAtStart.cs#L8-L46)
 
+The installed `766087` assembly also fails the existing current-build contract because the repository’s selected build is still `764025`.
+The same check failed on the Grip baseline before the Moono edits.
+Update release metadata against the qualified stable pair when that pair is available.
+
 Use the unmodified Grip baseline to reproduce the authority refusal.
 Expect the diagnostic and disabled enforcement to identify failure even if the menu opens.
 In a separate diagnostic trial, establish how a known foreign patch causes Moono to yield.
@@ -371,6 +375,8 @@ Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of 
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**
+The managed `Off` proof leaves this slice open.
+Until the ordering obligation can be verified in the player, keep the ordinary refusal for `Unchecked`.
 Carry a qualified `Unchecked` launch through preflight, exact registration, five-binding pickup-grouping readback, session publication and Moono’s first actual check.
 Reuse the local support reporter in `DiagnosticBuffer` (`DTL-MOONO-FETCH-BY-CELL-FALLBACK-PREPARED` while `Unchecked` and `DTL-MOONO-FETCH-BY-CELL-YIELDED` when observed `Off`), registered in `SupportReportingSourceBoundaryTests`.
 Moono’s first-check log or a later cold-boundary observation of `Off` establishes actual stand-down.

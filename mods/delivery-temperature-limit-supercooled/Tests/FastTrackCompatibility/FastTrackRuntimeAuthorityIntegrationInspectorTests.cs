@@ -24,7 +24,7 @@ public sealed class FastTrackRuntimeAuthorityIntegrationInspectorTests
         var requirements = installer.GetMethod("CreateKleiOriginalAuthorityRequirements", hiddenStatic)!;
         var direct = ModType("RuntimeCapabilityId").GetField("DirectDeliveryEligibility", hiddenStatic)!.GetValue(null);
         var bindings = Array.CreateInstance(ModType("HarmonyPatchContractBinding"), 0);
-        var gates = ((IEnumerable)requirements.Invoke(null, [direct, bindings, null])!).Cast<object>();
+        var gates = ((IEnumerable)requirements.Invoke(null, [direct, bindings, null, null])!).Cast<object>();
         MethodInfo Target(object gate) => (MethodInfo)gate.GetType().GetProperty("TargetMethod",
             BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(gate)!;
         var requirement = gates.Single(gate => Target(gate).DeclaringType!.Name == owner);
@@ -34,12 +34,13 @@ public sealed class FastTrackRuntimeAuthorityIntegrationInspectorTests
 
         var descriptor = ModType("ActiveHarmonyPrefixDescriptor");
         var verifier = ModType("DeliveryTemperatureRuntimePatchPlan").GetMethod("VerifyKleiOriginalAuthority", hiddenStatic)!;
-        verifier.Invoke(null, ["direct delivery", requirement, Array.CreateInstance(descriptor, 0)]);
+        var stage = Enum.Parse(ModType("RuntimeAuthorityVerificationStage"), "AfterInstallation");
+        verifier.Invoke(null, ["direct delivery", requirement, Array.CreateInstance(descriptor, 0), stage]);
         var prefixes = Array.CreateInstance(descriptor, 1);
         var prefix = GetType().GetMethod(nameof(SkipCollector), hiddenStatic)!;
         prefixes.SetValue(descriptor.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single()
             .Invoke([target, prefix, "fixture.unknown-owner", 400, false]), 0);
-        var failure = await Assert.That(() => verifier.Invoke(null, ["direct delivery", requirement, prefixes]))
+        var failure = await Assert.That(() => verifier.Invoke(null, ["direct delivery", requirement, prefixes, stage]))
             .ThrowsExactly<TargetInvocationException>();
         await Assert.That(failure!.InnerException!.Message).Contains("fixture.unknown-owner");
     }

@@ -3,6 +3,7 @@
 using HarmonyLib;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using UnityEngine;
 
@@ -191,9 +192,29 @@ namespace DeliveryTemperatureLimit
                     // Every target, member, IL anchor, Harmony argument binding,
                     // and owner has now been verified. Only this point may mutate
                     // Harmony.
-                    ApplyPreparedPatchesWithExactRollback(
-                        harmony,
-                        preparedPatches);
+                    VerifiedYieldingPrefix? yieldingPrefix = patchPlan.AuthorityRequirements
+                        .Select(requirement => requirement.VerifiedYieldingPrefix)
+                        .SingleOrDefault(prefix => prefix != null);
+                    System.Action? verifyInstallation = null;
+                    if (yieldingPrefix != null)
+                    {
+                        verifyInstallation = () =>
+                        {
+                            IReadOnlyList<ActiveHarmonyPrefixDescriptor> installedPrefixes =
+                                CollectActiveHarmonyPrefixDescriptors();
+                            patchPlan.VerifySelectedAuthority(installedPrefixes,
+                                RuntimeAuthorityVerificationStage.AfterInstallation);
+                            if (installedPrefixes.Any(prefix => prefix.IsSameRegistration(yieldingPrefix.Registration)))
+                            {
+                                DeliveryTemperatureSupportReporter.Record(
+                                    "DTL-MOONO-FETCH-BY-CELL-YIELDED",
+                                    SupportDiagnosticSeverity.Information,
+                                    "Moono yielded FetchablesByPrefabId.UpdatePickups to Klei and temperature grouping.",
+                                    mirrorToPlayerLog: false);
+                            }
+                        };
+                    }
+                    ApplyPreparedPatchesWithExactRollback(harmony, preparedPatches, verifyInstallation);
                     installedPatchPlan = patchPlan;
                     installedHarmony = harmony;
                     mostRecentlyEvaluatedGameLoad = null;
@@ -249,11 +270,11 @@ namespace DeliveryTemperatureLimit
                         "runtime patch installation.");
                 }
 
-                IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes =
-                    CollectActiveHarmonyPrefixDescriptors();
                 try
                 {
-                    patchPlan.VerifySelectedAuthority(activePrefixes);
+                    IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes =
+                        CollectActiveHarmonyPrefixDescriptors();
+                    patchPlan.VerifySelectedAuthority(activePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation);
                 }
                 catch (HarmonyPatchContractViolationException exception)
                 {
@@ -387,7 +408,8 @@ namespace DeliveryTemperatureLimit
                     RuntimeCapabilityId.PickupTemperatureGrouping,
                     RuntimeCapabilityCriticality.Required,
                     KleiPickupTemperatureGroupingPatchGroupId,
-                    PrepareKleiPickupTemperatureGroupingPatches),
+                    PrepareKleiPickupTemperatureGroupingPatches,
+                    loadedModInspectionContext),
                 CreateBuiltInRuntimeCapabilityDefinition(
                     RuntimeCapabilityId.DirectDeliveryEligibility,
                     RuntimeCapabilityCriticality.Required,
@@ -434,17 +456,21 @@ namespace DeliveryTemperatureLimit
             HarmonyPatchContractBindingVerifier.VerifiedBindings
                 verifiedBindings =
                     HarmonyPatchContractBindingVerifier.VerifyAll(bindings);
-            ActiveHarmonyPrefixDescriptor? verifiedVeto =
-                loadedModInspectionContext == null
-                    ? null
-                    : GripNowIncludedFetchCompatibility.FindVerifiedVeto(loadedModInspectionContext);
+            ActiveHarmonyPrefixDescriptor? verifiedVeto = loadedModInspectionContext != null &&
+                capabilityId.Equals(RuntimeCapabilityId.DirectDeliveryEligibility)
+                    ? GripNowIncludedFetchCompatibility.FindVerifiedVeto(loadedModInspectionContext)
+                    : null;
+            VerifiedYieldingPrefix? verifiedYieldingPrefix = loadedModInspectionContext != null &&
+                capabilityId.Equals(RuntimeCapabilityId.PickupTemperatureGrouping)
+                    ? MoonoFetchByCellCompatibility.Prepare(verifiedBindings, loadedModInspectionContext.ActiveHarmonyPrefixes)
+                    : null;
             return new PreparedRuntimeAuthorityContribution(
                 RuntimeAuthorityImplementationIdentity.KleiBaseline,
                 capabilityId,
                 new[] { patchGroupId },
                 RuntimeAuthorityObservation.OwnsCompatible,
                 verifiedBindings,
-                CreateKleiOriginalAuthorityRequirements(capabilityId, verifiedBindings, verifiedVeto),
+                CreateKleiOriginalAuthorityRequirements(capabilityId, verifiedBindings, verifiedVeto, verifiedYieldingPrefix),
                 diagnosticCode: null,
                 diagnosticMessage: null);
         }
@@ -453,7 +479,8 @@ namespace DeliveryTemperatureLimit
             CreateKleiOriginalAuthorityRequirements(
                 RuntimeCapabilityId capabilityId,
                 IReadOnlyList<HarmonyPatchContractBinding> bindings,
-                ActiveHarmonyPrefixDescriptor? verifiedVeto)
+                ActiveHarmonyPrefixDescriptor? verifiedVeto,
+                VerifiedYieldingPrefix? verifiedYieldingPrefix)
         {
             var requirements = new List<RuntimeAuthorityRequirement>(
                 bindings.Count);
@@ -474,7 +501,8 @@ namespace DeliveryTemperatureLimit
                     requiredHarmonyOwner: null,
                     requiredPrefixMethod: null,
                     Array.Empty<string>(),
-                    Equals(targetMethod, verifiedVeto?.TargetMethod) ? verifiedVeto : null));
+                    Equals(targetMethod, verifiedVeto?.TargetMethod) ? verifiedVeto : null,
+                    Equals(targetMethod, verifiedYieldingPrefix?.Registration.TargetMethod) ? verifiedYieldingPrefix : null));
             }
 
             if (capabilityId.Equals(RuntimeCapabilityId.DirectDeliveryEligibility))
@@ -935,9 +963,17 @@ namespace DeliveryTemperatureLimit
         private static void ApplyPreparedPatchesWithExactRollback(
             Harmony harmony,
             HarmonyPatchContractBindingVerifier.VerifiedBindings
-                preparedPatches)
+                preparedPatches,
+            System.Action? verifyInstallation = null) =>
+            ApplyPatchBatch(harmony, preparedPatches, RegisterHarmonyPatch, verifyInstallation);
+
+        private static void ApplyPatchBatch(
+            Harmony harmony,
+            HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches,
+            System.Action<Harmony, HarmonyPatchContractBinding> register,
+            System.Action? verifyInstallation)
         {
-            var installedPatches = new List<InstalledHarmonyPatch>(
+            var attemptedPatches = new List<InstalledHarmonyPatch>(
                 preparedPatches.Count);
             try
             {
@@ -947,73 +983,94 @@ namespace DeliveryTemperatureLimit
                 {
                     HarmonyPatchContractBinding preparedPatch =
                         preparedPatches[patchIndex];
-                    var harmonyMethod = new HarmonyMethod(
-                        preparedPatch.PatchMethod);
-                    switch (preparedPatch.PatchKind)
-                    {
-                        case HarmonyPatchContractKind.Prefix:
-                            harmony.Patch(
-                                preparedPatch.TargetMethod,
-                                prefix: harmonyMethod);
-                            break;
-                        case HarmonyPatchContractKind.Postfix:
-                            harmony.Patch(
-                                preparedPatch.TargetMethod,
-                                postfix: harmonyMethod);
-                            break;
-                        case HarmonyPatchContractKind.Transpiler:
-                            harmony.Patch(
-                                preparedPatch.TargetMethod,
-                                transpiler: harmonyMethod);
-                            break;
-                        case HarmonyPatchContractKind.Finalizer:
-                            harmony.Patch(
-                                preparedPatch.TargetMethod,
-                                finalizer: harmonyMethod);
-                            break;
-                        default:
-                            throw new ArgumentOutOfRangeException(
-                                nameof(preparedPatch.PatchKind),
-                                preparedPatch.PatchKind,
-                                "Unknown prepared Harmony patch kind.");
-                    }
+                    var attemptedPatch = new InstalledHarmonyPatch(preparedPatch.TargetMethod, preparedPatch.PatchMethod);
+                    // Harmony's exact-method unpatch removes every registration of that
+                    // method on this target. A pre-existing match cannot be ours to remove.
+                    if (GetRegistrations(attemptedPatch).Any())
+                        throw new HarmonyPatchContractViolationException(
+                            "A prepared patch already has a registration on " +
+                            GetMethodDisplayName(attemptedPatch.TargetMethod) + ".");
 
-                    installedPatches.Add(new InstalledHarmonyPatch(
-                        preparedPatch.TargetMethod,
-                        preparedPatch.PatchMethod));
+                    // Record the attempt before invoking Harmony. A throwing call may
+                    // already have updated the registry.
+                    attemptedPatches.Add(attemptedPatch);
+                    register(harmony, preparedPatch);
                 }
+                verifyInstallation?.Invoke();
             }
             catch (Exception installationException)
             {
-                RollBackExactInstalledMethods(harmony, installedPatches);
-                if (installationException is
+                int unresolved = RollBackExactInstalledMethods(harmony, attemptedPatches);
+                if (unresolved == 0 && installationException is
                     HarmonyPatchContractViolationException)
                 {
                     throw;
                 }
 
                 throw new HarmonyPatchContractViolationException(
-                    "Delivery Temperature Limit patch application failed after " +
-                    "verification. Only exact methods installed by this attempt " +
-                    "were removed.",
+                    "Delivery Temperature Limit patch application or readback failed. " +
+                    (unresolved == 0
+                        ? "Attempt-owned registrations were removed."
+                        : "Unresolved registrations require a fresh process. Count: " + unresolved + "."),
                     installationException);
             }
         }
 
-        private static void RollBackExactInstalledMethods(
-            Harmony harmony,
-            IReadOnlyList<InstalledHarmonyPatch> installedPatches)
+        private static void RegisterHarmonyPatch(Harmony harmony, HarmonyPatchContractBinding binding)
         {
-            for (int patchIndex = installedPatches.Count - 1;
+            var method = new HarmonyMethod(binding.PatchMethod);
+            switch (binding.PatchKind)
+            {
+                case HarmonyPatchContractKind.Prefix: harmony.Patch(binding.TargetMethod, prefix: method); break;
+                case HarmonyPatchContractKind.Postfix: harmony.Patch(binding.TargetMethod, postfix: method); break;
+                case HarmonyPatchContractKind.Transpiler: harmony.Patch(binding.TargetMethod, transpiler: method); break;
+                case HarmonyPatchContractKind.Finalizer: harmony.Patch(binding.TargetMethod, finalizer: method); break;
+                default: throw new ArgumentOutOfRangeException(nameof(binding.PatchKind), binding.PatchKind,
+                    "Unknown prepared Harmony patch kind.");
+            }
+        }
+
+        private static int RollBackExactInstalledMethods(
+            Harmony harmony,
+            IReadOnlyList<InstalledHarmonyPatch> attemptedPatches)
+        {
+            int unresolved = 0;
+            for (int patchIndex = attemptedPatches.Count - 1;
                  patchIndex >= 0;
                  patchIndex--)
             {
-                InstalledHarmonyPatch installedPatch =
-                    installedPatches[patchIndex];
-                harmony.Unpatch(
-                    installedPatch.TargetMethod,
-                    installedPatch.PatchMethod);
+                InstalledHarmonyPatch attempt = attemptedPatches[patchIndex];
+                try
+                {
+                    Patch[] matches = GetRegistrations(attempt).ToArray();
+                    if (matches.Length == 0)
+                        continue;
+                    if (matches.Length != 1 || matches[0].owner != harmony.Id)
+                    {
+                        unresolved++;
+                        continue;
+                    }
+
+                    harmony.Unpatch(attempt.TargetMethod, attempt.PatchMethod);
+                    if (GetRegistrations(attempt).Any())
+                        unresolved++;
+                }
+                catch (Exception)
+                {
+                    // An uninspectable entry must not prevent compensation of others.
+                    unresolved++;
+                }
             }
+            return unresolved;
+        }
+
+        private static IEnumerable<Patch> GetRegistrations(InstalledHarmonyPatch patch)
+        {
+            Patches? patches = Harmony.GetPatchInfo(patch.TargetMethod);
+            return patches == null ? Enumerable.Empty<Patch>() :
+                patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
+                    .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes)
+                    .Where(registration => Equals(registration.PatchMethod, patch.PatchMethod));
         }
 
         private static void CacheGameLoadAuthorityOutcome(

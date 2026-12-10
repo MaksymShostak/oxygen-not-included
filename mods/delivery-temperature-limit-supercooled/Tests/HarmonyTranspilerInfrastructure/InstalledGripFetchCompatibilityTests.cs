@@ -6,12 +6,8 @@ namespace DeliveryTemperatureLimit.Tests.HarmonyTranspilerInfrastructure;
 
 public sealed class InstalledGripFetchCompatibilityTests
 {
-    // Harmony's dynamically generated IL reader proxy retains its assembly for the process lifetime.
-    private static readonly Lazy<InstalledModAssemblyContext> InstalledGame =
-        new(() => new InstalledModAssemblyContext(isCollectible: false));
-
     // The production installer serializes Harmony preflight against the loaded game assemblies.
-    [Test, NotInParallel(nameof(InstalledGripFetchCompatibilityTests))]
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     [Arguments(false, true, false)]
     [Arguments(true, true, false)]
     [Arguments(false, false, false)]
@@ -19,7 +15,7 @@ public sealed class InstalledGripFetchCompatibilityTests
     public async Task FetchAuthorityAcceptsOnlyTheVerifiedVetoFromTheActiveMod(
         bool approvesPickupWhenSkipping, bool isGripActive, bool prefixPatchedAtStartup)
     {
-        var game = InstalledGame.Value;
+        var game = InstalledModAssemblyContext.HarmonyMetadata.Value;
         const BindingFlags members = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
         const string gripId = "ItemDropPrevention";
         Type ProductType(string name) => game.Candidate.GetType("DeliveryTemperatureLimit." + name, true)!;
@@ -52,7 +48,7 @@ public sealed class InstalledGripFetchCompatibilityTests
         var plan = planType.GetMethod("Create", members)!.Invoke(null, [true, selection]);
         var verify = planType.GetMethod("VerifySelectedAuthority", members)!;
         void CheckAuthority(params object[] patches) =>
-            verify.Invoke(plan, [ToProductArray("ActiveHarmonyPrefixDescriptor", patches)]);
+            verify.Invoke(plan, [ToProductArray("ActiveHarmonyPrefixDescriptor", patches), Type.Missing]);
 
         if (approvesPickupWhenSkipping || !isGripActive || prefixPatchedAtStartup)
         {

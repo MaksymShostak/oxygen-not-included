@@ -1,0 +1,242 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using DeliveryTemperatureLimit.Tests.OniModPipelineIntegration;
+
+namespace DeliveryTemperatureLimit.Tests.HarmonyTranspilerInfrastructure;
+
+public sealed class InstalledMoonoFetchCompatibilityTests
+{
+    private const BindingFlags HiddenStatic = BindingFlags.Static | BindingFlags.NonPublic;
+    private const string MoonoOwner = "OniMoono.Host.GameTweaks.fetch-by-cell";
+    private const string MoonoType = "OniMoono.GameTweaks.FetchByCell";
+
+    private static InstalledModAssemblyContext InstalledGame =>
+        InstalledModAssemblyContext.HarmonyMetadata.Value;
+
+    public enum GuardChange
+    {
+        None,
+        AlternateStateWriter,
+        AddressOfState,
+        ActiveWhileOff,
+        SkipWhenInactive,
+        ExceptionRegionWhenInactive,
+        PublicState,
+        PublicActive
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    public async Task ProvesInactiveBehaviorAcrossDistinctModulesWithoutRunningCheck()
+    {
+        var target = ResolveGroupTarget();
+        var first = EmitHost(target, "MoonoFixtureOne");
+        var second = EmitHost(target, "MoonoFixtureTwo");
+
+        await Assert.That(first.Module.ModuleVersionId).IsNotEqualTo(second.Module.ModuleVersionId);
+        foreach (Type fixture in new[] { first, second })
+        {
+            var state = fixture.GetField("state", HiddenStatic)!;
+            await Assert.That(Inspect(Describe(target, fixture))).IsNotNull();
+            await Assert.That(state.GetValue(null)!.ToString()).IsEqualTo("Unchecked");
+        }
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    [Arguments(GuardChange.AlternateStateWriter)]
+    [Arguments(GuardChange.AddressOfState)]
+    [Arguments(GuardChange.ActiveWhileOff)]
+    [Arguments(GuardChange.SkipWhenInactive)]
+    [Arguments(GuardChange.ExceptionRegionWhenInactive)]
+    [Arguments(GuardChange.PublicState)]
+    [Arguments(GuardChange.PublicActive)]
+    public async Task RejectsUnsafeInactiveBehaviorOrLayout(GuardChange change)
+    {
+        var target = ResolveGroupTarget();
+        var fixture = EmitHost(target, "MoonoFixtureUnsafe" + change, change);
+
+        await Assert.That(Inspect(Describe(target, fixture))).IsNull();
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    public async Task OrdinaryKleiAuthorityRejectsTheBooleanPrefixWithoutLiveEvidence()
+    {
+        var target = ResolveGroupTarget();
+        var fixture = EmitHost(target, "MoonoFixtureOrdinaryAuthority");
+        var registration = Describe(target, fixture);
+        Array prefixes = ProductArray("ActiveHarmonyPrefixDescriptor", registration);
+        var context = Construct("LoadedModInspectionContext", ProductArray("LoadedModCandidate"), prefixes);
+        var definitions = ProductType("DeliveryTemperatureRuntimePatchInstaller")
+            .GetMethod("CreateRuntimeCapabilityDefinitions", HiddenStatic)!.Invoke(null, [context]);
+        var selection = ProductType("RuntimePatchCapabilitySelector").GetMethod("Select", HiddenStatic)!
+            .Invoke(null, [definitions, ProductArray("PreparedRuntimeAuthorityContribution"),
+                ProductArray("ExternalModIntegrationOutcome")]);
+        var planType = ProductType("DeliveryTemperatureRuntimePatchPlan");
+        var plan = planType.GetMethod("Create", HiddenStatic)!.Invoke(null, [false, selection]);
+        var verify = planType.GetMethod("VerifySelectedAuthority", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        var rejected = await Assert.That(() => verify.Invoke(plan, [prefixes, Type.Missing]))
+            .ThrowsExactly<TargetInvocationException>();
+        await Assert.That(rejected!.InnerException!.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
+        await Assert.That(rejected.InnerException.Message).Contains(MoonoOwner);
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    public async Task ShippedMoonoManagedReleaseHasTheRecognizedInactiveBehavior()
+    {
+        string? path = Environment.GetEnvironmentVariable("MOONO_FETCH_COMPATIBILITY_ASSEMBLY_PATH");
+        if (string.IsNullOrWhiteSpace(path))
+            Skip.Test("Set MOONO_FETCH_COMPATIBILITY_ASSEMBLY_PATH to supply the separately retained Moono game-tweaks DLL.");
+
+        var target = ResolveGroupTarget();
+        var assembly = InstalledGame.LoadFromAssemblyPath(Path.GetFullPath(path!));
+        var fixture = assembly.GetType(MoonoType, throwOnError: true)!;
+
+        await Assert.That(Inspect(Describe(target, fixture))).IsNotNull();
+    }
+
+    private static Type ProductType(string name) =>
+        InstalledGame.Candidate.GetType("DeliveryTemperatureLimit." + name, throwOnError: true)!;
+
+    private static MethodInfo ResolveGroupTarget() =>
+        (MethodInfo)ProductType("KleiPickupTemperatureGroupingPatches")
+            .GetMethod("ResolveFetchablesByPrefabIdUpdatePickupsTarget", HiddenStatic)!.Invoke(null, null)!;
+
+    private static object Construct(string name, params object[] arguments) =>
+        Activator.CreateInstance(ProductType(name), BindingFlags.Instance | BindingFlags.NonPublic,
+            binder: null, arguments, culture: null)!;
+
+    private static Array ProductArray(string name, params object[] items)
+    {
+        var array = Array.CreateInstance(ProductType(name), items.Length);
+        items.CopyTo(array, 0);
+        return array;
+    }
+
+    private static object Describe(MethodInfo target, Type type) =>
+        Construct("ActiveHarmonyPrefixDescriptor", target, type.GetMethod("GroupPre", HiddenStatic)!,
+            MoonoOwner, 0, false);
+
+    private static object? Inspect(object registration) =>
+        ProductType("MoonoFetchByCellCompatibility").GetMethod("TryInspect", HiddenStatic)!
+            .Invoke(null, [registration]);
+
+    private static Type EmitHost(MethodInfo target, string assemblyName, GuardChange change = GuardChange.None)
+    {
+        var group = target.DeclaringType!;
+        var manager = group.DeclaringType!;
+        var navigator = target.GetParameters()[0].ParameterType;
+        var module = AssemblyBuilder.DefineDynamicAssembly(new(assemblyName), AssemblyBuilderAccess.Run)
+            .DefineDynamicModule(assemblyName);
+        var host = module.DefineType(MoonoType, TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        var stateType = host.DefineNestedType("State", TypeAttributes.NestedPrivate | TypeAttributes.Sealed, typeof(Enum));
+        stateType.DefineField("value__", typeof(int), FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName);
+        string[] stateNames = ["Unchecked", "On", "Off"];
+        for (int index = 0; index < stateNames.Length; index++)
+        {
+            stateType.DefineField(stateNames[index], stateType,
+                FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal).SetConstant(index);
+        }
+
+        var state = host.DefineField("state", stateType, FieldAttributes.Static |
+            (change == GuardChange.PublicState ? FieldAttributes.Public : FieldAttributes.Private));
+        var active = host.DefineField("active", typeof(bool), FieldAttributes.Static |
+            (change == GuardChange.PublicActive ? FieldAttributes.Public : FieldAttributes.Private));
+
+        var check = Define(host, "Check", typeof(void));
+        var il = check.GetILGenerator();
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stsfld, state);
+        il.Emit(OpCodes.Ret);
+
+        il = Define(host, "ManagerPre", typeof(void), (manager, "__instance"), (navigator, "navigator")).GetILGenerator();
+        var decided = il.DefineLabel();
+        var done = il.DefineLabel();
+        il.Emit(change == GuardChange.ActiveWhileOff ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, active);
+        il.Emit(OpCodes.Ldsfld, state);
+        il.Emit(OpCodes.Brtrue_S, decided);
+        il.Emit(OpCodes.Call, check);
+        il.MarkLabel(decided);
+        il.Emit(OpCodes.Ldsfld, state);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Bne_Un_S, done);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stsfld, active);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ret);
+
+        il = Define(host, "ManagerPost", typeof(void), (manager, "__instance")).GetILGenerator();
+        done = il.DefineLabel();
+        il.Emit(OpCodes.Ldsfld, active);
+        il.Emit(OpCodes.Brfalse_S, done);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, active);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ret);
+
+        il = Define(host, "GroupPre", typeof(bool), (group, "__instance"), (navigator, "worker_navigator"),
+            (typeof(int), "worker"), (typeof(bool), "__runOriginal")).GetILGenerator();
+        var runOriginal = il.DefineLabel();
+        il.Emit(OpCodes.Ldsfld, active);
+        il.Emit(OpCodes.Brfalse_S, runOriginal);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Brfalse_S, runOriginal);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(runOriginal);
+        if (change == GuardChange.SkipWhenInactive)
+        {
+            var originalAlreadySkipped = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Brfalse_S, originalAlreadySkipped);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(originalAlreadySkipped);
+        }
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+
+        il = Define(host, "GroupPost", typeof(void), (group, "__instance"), (navigator, "worker_navigator")).GetILGenerator();
+        done = il.DefineLabel();
+        il.Emit(OpCodes.Ldsfld, active);
+        il.Emit(change == GuardChange.ExceptionRegionWhenInactive ? OpCodes.Brtrue_S : OpCodes.Brfalse_S, done);
+        il.BeginExceptionBlock();
+        il.Emit(OpCodes.Nop);
+        il.BeginFinallyBlock();
+        il.Emit(OpCodes.Nop);
+        il.EndExceptionBlock();
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ret);
+
+        if (change is GuardChange.AlternateStateWriter or GuardChange.AddressOfState)
+        {
+            il = Define(host, "OtherStateAccess", typeof(void)).GetILGenerator();
+            if (change == GuardChange.AlternateStateWriter)
+            {
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Stsfld, state);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldsflda, state);
+                il.Emit(OpCodes.Pop);
+            }
+            il.Emit(OpCodes.Ret);
+        }
+
+        stateType.CreateType();
+        return host.CreateType()!;
+    }
+
+    private static MethodBuilder Define(TypeBuilder host, string name, Type returnType,
+        params (Type Type, string Name)[] parameters)
+    {
+        var method = host.DefineMethod(name, MethodAttributes.Private | MethodAttributes.Static,
+            returnType, parameters.Select(parameter => parameter.Type).ToArray());
+        for (int index = 0; index < parameters.Length; index++)
+        {
+            method.DefineParameter(index + 1, ParameterAttributes.None, parameters[index].Name);
+        }
+        return method;
+    }
+}

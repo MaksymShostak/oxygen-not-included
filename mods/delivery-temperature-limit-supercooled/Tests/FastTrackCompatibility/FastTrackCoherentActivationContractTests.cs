@@ -81,7 +81,7 @@ public sealed class FastTrackCoherentActivationContractTests
             "RuntimePatchInstallation",
             "DeliveryTemperatureRuntimePatchInstaller.cs");
 
-        await Assert.That(installerSource).Contains("private static void ApplyPreparedPatchesWithExactRollback(\n            Harmony harmony,\n            HarmonyPatchContractBindingVerifier.VerifiedBindings\n                preparedPatches)");
+        await Assert.That(installerSource).Contains("private static void ApplyPreparedPatchesWithExactRollback(\n            Harmony harmony,\n            HarmonyPatchContractBindingVerifier.VerifiedBindings\n                preparedPatches,");
         await Assert.That(CountOrdinalOccurrences(
                 installerSource,
                 "return HarmonyPatchContractBindingVerifier.VerifyAll(")).IsEqualTo(1).Because("Only the topology-independent transaction remains verified in the " +
@@ -107,7 +107,7 @@ public sealed class FastTrackCoherentActivationContractTests
             "CollectActiveHarmonyPrefixDescriptors()");
         int authorityVerificationIndex = await RequireIndex(
             gameLoadMethod,
-            "patchPlan.VerifySelectedAuthority(activePrefixes)");
+            "patchPlan.VerifySelectedAuthority(activePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation)");
         int namedCatchIndex = await RequireIndex(
             gameLoadMethod,
             "catch (HarmonyPatchContractViolationException exception)");
@@ -144,7 +144,7 @@ public sealed class FastTrackCoherentActivationContractTests
             fastTrackCompatibilitySource;
 
         await Assert.That(CountOrdinalOccurrences(combinedSource, "harmony.Unpatch(")).IsEqualTo(1).Because("Only the exact-method rollback loop may unpatch anything.");
-        await Assert.That(runtimeInstallationSource).Contains("harmony.Unpatch(\n                    installedPatch.TargetMethod,\n                    installedPatch.PatchMethod)");
+        await Assert.That(runtimeInstallationSource).Contains("harmony.Unpatch(attempt.TargetMethod, attempt.PatchMethod)");
         foreach (string forbiddenImplementation in new[]
                  {
                      "UnpatchAll(",

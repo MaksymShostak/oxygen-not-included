@@ -344,6 +344,38 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
     }
 
     [Test]
+    public async Task VerifySelectedAuthority_AllowsAnExactlyProvedYieldingPickupPrefix()
+    {
+        var yieldingPrefix = new ActiveHarmonyPrefixDescriptor(
+            RequireMethod(nameof(PickupGroupingTarget)),
+            RequireMethod(nameof(UnknownSkippingPrefix)),
+            "OniMoono.Host.GameTweaks.fetch-by-cell", priority: 0);
+        bool expectedBindingsPresent = true;
+        var evidence = new VerifiedYieldingPrefix(yieldingPrefix, (stage, _) =>
+            stage == RuntimeAuthorityVerificationStage.BeforeInstallation || expectedBindingsPresent);
+        var plan = CreatePlan(checkTemperatureForStatusItems: false, verifiedYieldingPrefix: evidence);
+
+        plan.VerifySelectedAuthority([yieldingPrefix]);
+        plan.VerifySelectedAuthority([yieldingPrefix], RuntimeAuthorityVerificationStage.AfterInstallation);
+        plan.VerifySelectedAuthority([], RuntimeAuthorityVerificationStage.AfterInstallation);
+
+        var another = new ActiveHarmonyPrefixDescriptor(yieldingPrefix.TargetMethod,
+            RequireMethod(nameof(OtherSkippingPrefix)), yieldingPrefix.HarmonyOwner, yieldingPrefix.Priority);
+        await Assert.That(() => plan.VerifySelectedAuthority([yieldingPrefix, yieldingPrefix]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+        await Assert.That(() => plan.VerifySelectedAuthority([another, yieldingPrefix]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+        await Assert.That(() => plan.VerifySelectedAuthority([yieldingPrefix, another]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+
+        expectedBindingsPresent = false;
+        await Assert.That(() => plan.VerifySelectedAuthority([], RuntimeAuthorityVerificationStage.AfterInstallation))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+    }
+
+    private static bool OtherSkippingPrefix() => false;
+
+    [Test]
     public async Task VerifySelectedAuthority_WhenUndeclaredOwnerSkipsSelectedTarget_RejectsWithoutCreatingOutcome()
     {
         DeliveryTemperatureRuntimePatchPlan plan = CreatePlan(
@@ -438,14 +470,16 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             RuntimeAuthorityObservation.DoesNotOwn,
         RuntimeAuthorityObservation directDeliveryAuthority =
             RuntimeAuthorityObservation.DoesNotOwn,
-        bool includeDeclaredIntegrationOutcome = true) =>
+        bool includeDeclaredIntegrationOutcome = true,
+        VerifiedYieldingPrefix? verifiedYieldingPrefix = null) =>
         DeliveryTemperatureRuntimePatchPlan.Create(
             checkTemperatureForStatusItems,
             CreateSelection(
                 worldInventoryAuthority,
                 pickupGroupingAuthority,
                 directDeliveryAuthority,
-                includeDeclaredIntegrationOutcome));
+                includeDeclaredIntegrationOutcome,
+                verifiedYieldingPrefix));
 
     private static RuntimePatchCapabilitySelection CreateSelection(
         RuntimeAuthorityObservation worldInventoryAuthority =
@@ -454,7 +488,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             RuntimeAuthorityObservation.DoesNotOwn,
         RuntimeAuthorityObservation directDeliveryAuthority =
             RuntimeAuthorityObservation.DoesNotOwn,
-        bool includeDeclaredIntegrationOutcome = true)
+        bool includeDeclaredIntegrationOutcome = true,
+        VerifiedYieldingPrefix? verifiedYieldingPrefix = null)
     {
         PreparedRuntimeAuthorityContribution gameSession =
             CreateKleiBaselineContribution(
@@ -485,7 +520,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             CreateKleiBaselineContribution(
                 RuntimeCapabilityId.PickupTemperatureGrouping,
                 "klei-pickup-temperature-grouping",
-                nameof(PickupGroupingTarget));
+                nameof(PickupGroupingTarget),
+                verifiedYieldingPrefix);
         PreparedRuntimeAuthorityContribution directDelivery =
             CreateKleiBaselineContribution(
                 RuntimeCapabilityId.DirectDeliveryEligibility,
@@ -562,7 +598,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         CreateKleiBaselineContribution(
             RuntimeCapabilityId capabilityId,
             string patchGroupId,
-            string targetMethodName)
+            string targetMethodName,
+            VerifiedYieldingPrefix? verifiedYieldingPrefix = null)
     {
         MethodInfo targetMethod = RequireMethod(targetMethodName);
         return new PreparedRuntimeAuthorityContribution(
@@ -584,7 +621,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
                     RuntimeAuthorityRequirementKind.KleiOriginal,
                     requiredHarmonyOwner: null,
                     requiredPrefixMethod: null,
-                    Array.Empty<string>())
+                    Array.Empty<string>(),
+                    verifiedYieldingPrefix: verifiedYieldingPrefix)
             },
             diagnosticCode: null,
             diagnosticMessage: null);

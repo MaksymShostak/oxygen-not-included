@@ -41,5 +41,10 @@ namespace DeliveryTemperatureLimit
         internal int Priority { get; }
 
         internal bool IsPrefixMethodPatched { get; }
+
+        internal bool IsSameRegistration(ActiveHarmonyPrefixDescriptor other) =>
+            Equals(TargetMethod, other.TargetMethod) &&
+            Equals(PrefixMethod, other.PrefixMethod) &&
+            string.Equals(HarmonyOwner, other.HarmonyOwner, StringComparison.Ordinal);
     }
 }

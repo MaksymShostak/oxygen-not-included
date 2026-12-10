@@ -6,6 +6,12 @@ namespace DeliveryTemperatureLimit.Tests.OniModPipelineIntegration;
 /// <summary>Loads the exact merged build and its installed game types for managed contract tests.</summary>
 internal sealed class InstalledModAssemblyContext : AssemblyLoadContext, IDisposable
 {
+    // MonoMod can retain the generated IL reader's generic types for the whole process.
+    // Readers that use the implicit generator must share this non-collectible context.
+    internal const string HarmonyMetadataTests = "InstalledHarmonyMetadata";
+    internal static readonly Lazy<InstalledModAssemblyContext> HarmonyMetadata =
+        new(() => new InstalledModAssemblyContext(isCollectible: false));
+
     private readonly string managed = Environment.GetEnvironmentVariable("ONI_MANAGED_ASSEMBLY_DIRECTORY")!;
     internal Assembly Candidate { get; }
     internal InstalledModAssemblyContext(bool isCollectible = true) : this(FindBuild(), isCollectible) { }

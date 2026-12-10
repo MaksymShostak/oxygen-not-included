@@ -294,6 +294,10 @@ public sealed class SupportReportingSourceBoundaryTests
                 "SupportDiagnosticSeverity.Error"),
             (
                 ["RuntimePatchInstallation", "DeliveryTemperatureRuntimePatchInstaller.cs"],
+                "DTL-MOONO-FETCH-BY-CELL-YIELDED",
+                "SupportDiagnosticSeverity.Information"),
+            (
+                ["RuntimePatchInstallation", "DeliveryTemperatureRuntimePatchInstaller.cs"],
                 "DTL-GAME-LOAD-AUTHORITY-REJECTED",
                 "SupportDiagnosticSeverity.Error"),
             (
