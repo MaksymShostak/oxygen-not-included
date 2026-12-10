@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using UnityEngine;
 
 namespace DeliveryTemperatureLimit
@@ -136,9 +137,8 @@ namespace DeliveryTemperatureLimit
 
                 try
                 {
-                    IReadOnlyList<ActiveHarmonyPrefixDescriptor>
-                        startupActivePrefixes =
-                            CollectActiveHarmonyPrefixDescriptors();
+                    HarmonyRegistrySnapshot startupRegistry = CaptureHarmonyRegistry();
+                    IReadOnlyList<ActiveHarmonyPrefixDescriptor> startupActivePrefixes = startupRegistry.ActivePrefixes;
                     LoadedModInspectionContext loadedModInspectionContext =
                         CreateLoadedModInspectionContext(
                             loadedMods,
@@ -184,7 +184,7 @@ namespace DeliveryTemperatureLimit
 
                     // This is the first authority pass. The plan owns the owner
                     // decision; the installer supplies only immutable descriptors.
-                    patchPlan.VerifySelectedAuthority(startupActivePrefixes);
+                    patchPlan.VerifySelectedAuthority(startupActivePrefixes, registry: startupRegistry);
                     HarmonyPatchContractBindingVerifier.VerifiedBindings
                         preparedPatches =
                         PrepareSelectedRuntimePatches(patchPlan);
@@ -200,11 +200,10 @@ namespace DeliveryTemperatureLimit
                     {
                         verifyInstallation = () =>
                         {
-                            IReadOnlyList<ActiveHarmonyPrefixDescriptor> installedPrefixes =
-                                CollectActiveHarmonyPrefixDescriptors();
-                            patchPlan.VerifySelectedAuthority(installedPrefixes,
-                                RuntimeAuthorityVerificationStage.AfterInstallation);
-                            if (installedPrefixes.Any(prefix => prefix.IsSameRegistration(yieldingPrefix.Registration)))
+                            HarmonyRegistrySnapshot installedRegistry = CaptureHarmonyRegistry(includeOtherKinds: true);
+                            patchPlan.VerifySelectedAuthority(installedRegistry.ActivePrefixes,
+                                RuntimeAuthorityVerificationStage.AfterInstallation, installedRegistry);
+                            if (installedRegistry.ActivePrefixes.Any(prefix => prefix.IsSameRegistration(yieldingPrefix.Registration)))
                             {
                                 DeliveryTemperatureSupportReporter.Record(
                                     "DTL-MOONO-FETCH-BY-CELL-YIELDED",
@@ -272,9 +271,9 @@ namespace DeliveryTemperatureLimit
 
                 try
                 {
-                    IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes =
-                        CollectActiveHarmonyPrefixDescriptors();
-                    patchPlan.VerifySelectedAuthority(activePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation);
+                    HarmonyRegistrySnapshot registry = CaptureHarmonyRegistry(includeOtherKinds:
+                        patchPlan.AuthorityRequirements.Any(requirement => requirement.VerifiedYieldingPrefix != null));
+                    patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry);
                 }
                 catch (HarmonyPatchContractViolationException exception)
                 {
@@ -299,41 +298,57 @@ namespace DeliveryTemperatureLimit
             }
         }
 
-        internal static IReadOnlyList<ActiveHarmonyPrefixDescriptor>
-            CollectActiveHarmonyPrefixDescriptors()
+        internal static HarmonyRegistrySnapshot CaptureHarmonyRegistry(bool includeOtherKinds = false)
         {
-            var descriptors = new List<ActiveHarmonyPrefixDescriptor>();
+            var observed = new Dictionary<MethodBase, Patches>();
             foreach (MethodBase targetMethod in Harmony.GetAllPatchedMethods())
             {
                 Patches? patchInformation = Harmony.GetPatchInfo(targetMethod);
-                if (patchInformation == null)
-                {
-                    continue;
-                }
-
-                foreach (Patch prefix in patchInformation.Prefixes)
-                {
-                    MethodInfo? patchMethod = prefix.PatchMethod;
-                    if (patchMethod == null)
-                    {
-                        throw new HarmonyPatchContractViolationException(
-                            "Harmony reported an active prefix without a patch " +
-                            "method for target " +
-                            GetMethodDisplayName(targetMethod) +
-                            ".");
-                    }
-
-                    descriptors.Add(new ActiveHarmonyPrefixDescriptor(
-                        targetMethod,
-                        patchMethod,
-                        prefix.owner,
-                        prefix.priority,
-                        patchMethod.ReturnType == typeof(bool) &&
-                            Harmony.GetPatchInfo(patchMethod)?.Owners.Count > 0));
-                }
+                if (patchInformation != null && patchInformation.Owners.Count != 0)
+                    observed.Add(targetMethod, patchInformation);
             }
 
-            return descriptors.AsReadOnly();
+            // The ordinary authority path resolves prefixes only. Moono additionally needs
+            // surviving callbacks, proof-method mutations and exact installed binding kinds.
+            includeOtherKinds |= observed.Values.Any(patches =>
+                patches.Prefixes.Any(prefix => prefix.owner == MoonoFetchByCellCompatibility.Owner));
+            var registrations = new Dictionary<MethodBase, IReadOnlyList<HarmonyRegistration>>();
+            var prefixes = new List<ActiveHarmonyPrefixDescriptor>();
+            foreach (KeyValuePair<MethodBase, Patches> target in observed)
+            {
+                var targetRegistrations = new List<HarmonyRegistration>();
+                AddRegistrations(targetRegistrations, target.Value.Prefixes, HarmonyPatchContractKind.Prefix, target.Key);
+                foreach (HarmonyRegistration prefix in targetRegistrations)
+                {
+                    prefixes.Add(new ActiveHarmonyPrefixDescriptor(target.Key, prefix.Method,
+                        prefix.Owner, prefix.Priority, observed.ContainsKey(prefix.Method)));
+                }
+
+                if (includeOtherKinds)
+                {
+                    AddRegistrations(targetRegistrations, target.Value.Postfixes, HarmonyPatchContractKind.Postfix, target.Key);
+                    AddRegistrations(targetRegistrations, target.Value.Transpilers, HarmonyPatchContractKind.Transpiler, target.Key);
+                    AddRegistrations(targetRegistrations, target.Value.Finalizers, HarmonyPatchContractKind.Finalizer, target.Key);
+                    AddRegistrations(targetRegistrations, target.Value.InnerPrefixes, null, target.Key);
+                    AddRegistrations(targetRegistrations, target.Value.InnerPostfixes, null, target.Key);
+                }
+                if (targetRegistrations.Count != 0)
+                    registrations.Add(target.Key, targetRegistrations.AsReadOnly());
+            }
+            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations);
+        }
+
+        private static void AddRegistrations(
+            List<HarmonyRegistration> registrations, IEnumerable<Patch> patches,
+            HarmonyPatchContractKind? kind, MethodBase target)
+        {
+            foreach (Patch patch in patches)
+            {
+                MethodInfo method = patch.PatchMethod ??
+                    throw new HarmonyPatchContractViolationException(
+                        "A Harmony registration could not resolve its patch method on " + GetMethodDisplayName(target) + ".");
+                registrations.Add(new HarmonyRegistration(method, patch.owner, kind, patch.priority));
+            }
         }
 
         private static LoadedModInspectionContext
@@ -975,8 +990,12 @@ namespace DeliveryTemperatureLimit
         {
             var attemptedPatches = new List<InstalledHarmonyPatch>(
                 preparedPatches.Count);
+            object? registryLock = ResolveRegistryMutationLock();
+            bool lockTaken = false;
             try
             {
+                if (registryLock != null)
+                    Monitor.Enter(registryLock, ref lockTaken);
                 for (int patchIndex = 0;
                      patchIndex < preparedPatches.Count;
                      patchIndex++)
@@ -1000,7 +1019,8 @@ namespace DeliveryTemperatureLimit
             }
             catch (Exception installationException)
             {
-                int unresolved = RollBackExactInstalledMethods(harmony, attemptedPatches);
+                int unresolved = RollBackExactInstalledMethods(harmony, attemptedPatches,
+                    lockTaken && HasSingleHarmonyProcessor());
                 if (unresolved == 0 && installationException is
                     HarmonyPatchContractViolationException)
                 {
@@ -1013,6 +1033,46 @@ namespace DeliveryTemperatureLimit
                         ? "Attempt-owned registrations were removed."
                         : "Unresolved registrations require a fresh process. Count: " + unresolved + "."),
                     installationException);
+            }
+            finally
+            {
+                if (lockTaken)
+                    Monitor.Exit(registryLock!);
+            }
+        }
+
+        private static object? ResolveRegistryMutationLock()
+        {
+            Type processor = typeof(PatchProcessor);
+            // Harmony 2.4.2 uses this monitor for direct patch/unpatch and class jobs
+            // that add registrations. An independent Supercooled monitor cannot
+            // protect the interval between reading ownership and removing a patch.
+            if (!Equals(processor.Assembly.GetName().Version, new Version(2, 4, 2, 0)) ||
+                !HasSingleHarmonyProcessor())
+                return null;
+
+            FieldInfo? locker = processor.GetField("locker",
+                BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.NonPublic);
+            return locker is { IsInitOnly: true } && locker.FieldType == typeof(object)
+                ? locker.GetValue(null) : null;
+        }
+
+        private static bool HasSingleHarmonyProcessor()
+        {
+            try
+            {
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (assembly != typeof(PatchProcessor).Assembly &&
+                        assembly.GetType(typeof(PatchProcessor).FullName!, throwOnError: false) != null)
+                        return false;
+                }
+                return true;
+            }
+            catch (Exception exception) when (exception is TypeLoadException ||
+                exception is System.IO.IOException || exception is NotSupportedException)
+            {
+                return false;
             }
         }
 
@@ -1032,7 +1092,8 @@ namespace DeliveryTemperatureLimit
 
         private static int RollBackExactInstalledMethods(
             Harmony harmony,
-            IReadOnlyList<InstalledHarmonyPatch> attemptedPatches)
+            IReadOnlyList<InstalledHarmonyPatch> attemptedPatches,
+            bool exclusiveRegistryMutation)
         {
             int unresolved = 0;
             for (int patchIndex = attemptedPatches.Count - 1;
@@ -1045,7 +1106,7 @@ namespace DeliveryTemperatureLimit
                     Patch[] matches = GetRegistrations(attempt).ToArray();
                     if (matches.Length == 0)
                         continue;
-                    if (matches.Length != 1 || matches[0].owner != harmony.Id)
+                    if (!exclusiveRegistryMutation || matches.Length != 1 || matches[0].owner != harmony.Id)
                     {
                         unresolved++;
                         continue;
@@ -1068,10 +1129,13 @@ namespace DeliveryTemperatureLimit
         {
             Patches? patches = Harmony.GetPatchInfo(patch.TargetMethod);
             return patches == null ? Enumerable.Empty<Patch>() :
-                patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
-                    .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes)
+                EnumerateRegistrations(patches)
                     .Where(registration => Equals(registration.PatchMethod, patch.PatchMethod));
         }
+
+        private static IEnumerable<Patch> EnumerateRegistrations(Patches patches) =>
+            patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
+                .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes);
 
         private static void CacheGameLoadAuthorityOutcome(
             Game game,

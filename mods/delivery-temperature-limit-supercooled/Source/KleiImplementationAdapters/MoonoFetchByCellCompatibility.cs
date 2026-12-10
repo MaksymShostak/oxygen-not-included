@@ -15,7 +15,7 @@ namespace DeliveryTemperatureLimit
     /// </summary>
     internal sealed class MoonoFetchByCellCompatibility
     {
-        private const string Owner = "OniMoono.Host.GameTweaks.fetch-by-cell";
+        internal const string Owner = "OniMoono.Host.GameTweaks.fetch-by-cell";
         private const string FetchByCellTypeName = "OniMoono.GameTweaks.FetchByCell";
         private const BindingFlags DeclaredStatic =
             BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -30,10 +30,12 @@ namespace DeliveryTemperatureLimit
         private readonly FieldInfo state;
         private readonly FieldInfo active;
         private readonly int off;
+        private readonly HashSet<MethodBase> proofMethods;
 
         private MoonoFetchByCellCompatibility(
             ActiveHarmonyPrefixDescriptor registration, MethodInfo managerPrefix, MethodInfo managerPostfix,
-            MethodInfo groupPostfix, MethodInfo check, FieldInfo state, FieldInfo active, int off)
+            MethodInfo groupPostfix, MethodInfo check, FieldInfo state, FieldInfo active, int off,
+            HashSet<MethodBase> proofMethods)
         {
             this.registration = registration;
             this.managerPrefix = managerPrefix;
@@ -43,6 +45,7 @@ namespace DeliveryTemperatureLimit
             this.state = state;
             this.active = active;
             this.off = off;
+            this.proofMethods = proofMethods;
         }
 
         internal static VerifiedYieldingPrefix? Prepare(
@@ -68,7 +71,7 @@ namespace DeliveryTemperatureLimit
                 return null;
             MoonoFetchByCellCompatibility? proof = TryInspect(candidate);
             return proof == null ? null : new VerifiedYieldingPrefix(candidate,
-                (stage, prefixPresent) => proof.VerifyLive(stage, prefixPresent, bindings));
+                (stage, prefixPresent, registry) => proof.VerifyLive(stage, prefixPresent, registry, bindings));
         }
 
         /// <summary>
@@ -100,13 +103,15 @@ namespace DeliveryTemperatureLimit
                 FieldInfo? state = tweak.GetField("state", DeclaredStatic);
                 FieldInfo? active = tweak.GetField("active", DeclaredStatic);
                 Type? stateType = tweak.GetNestedType("State", BindingFlags.NonPublic);
+                var inspectedMethods = new HashSet<MethodBase>();
                 if (managerPrefix == null || managerPostfix == null || groupPostfix == null || check == null ||
                     state == null || active == null || !state.IsPrivate || !active.IsPrivate ||
                     state.IsInitOnly || active.IsInitOnly || state.FieldType != stateType ||
+                    HasThreadOrContextStorage(state) || HasThreadOrContextStorage(active) ||
                     active.FieldType != typeof(bool) || stateType == null ||
                     !stateType.IsEnum || Enum.GetUnderlyingType(stateType) != typeof(int) ||
                     !TryGetOffValue(stateType, out int off) || HasUnexpectedStateAccess(tweak, state, active, check,
-                        managerPrefix, managerPostfix))
+                        managerPrefix, managerPostfix, inspectedMethods))
                     return null;
 
                 foreach (bool verify in new[] { false, true })
@@ -120,7 +125,7 @@ namespace DeliveryTemperatureLimit
                 }
 
                 return new MoonoFetchByCellCompatibility(registration, managerPrefix, managerPostfix,
-                    groupPostfix, check, state, active, off);
+                    groupPostfix, check, state, active, off, inspectedMethods);
             }
             catch (Exception exception) when (EvidenceUnavailable(exception))
             {
@@ -128,116 +133,122 @@ namespace DeliveryTemperatureLimit
             }
         }
 
-        private bool VerifyLive(
+        private void VerifyLive(
             RuntimeAuthorityVerificationStage stage,
             bool prefixPresent,
+            HarmonyRegistrySnapshot? registry,
             IReadOnlyList<HarmonyPatchContractBinding> bindings)
         {
+            if (registry == null)
+                throw Refused(registration.TargetMethod, "the current Harmony registry was unavailable");
+
+            if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
+                VerifyInstalledBindings(bindings, registry);
+
+            MethodInfo? outer = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
+                new[] { typeof(Navigator), typeof(WorkerBase) });
+            if (outer == null)
+                throw Refused(registration.TargetMethod, "the outer pickup dispatcher was unavailable");
+
+            bool callbacksRemain = VerifyRegistrations(outer, registry, prefixPresent);
+            if (!callbacksRemain)
+                return;
+
+            foreach (MethodBase method in proofMethods)
+            {
+                if (registry.IsPatched(method))
+                    throw Refused(registration.TargetMethod, "Harmony changed Moono proof method " + method.Name);
+            }
+
             try
             {
-                if (stage == RuntimeAuthorityVerificationStage.AfterInstallation && !AreBindingsInstalled(bindings))
-                    return false;
-                if (!prefixPresent)
-                    return true;
-
-                MethodInfo? outer = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
-                    new[] { typeof(Navigator), typeof(WorkerBase) });
-                if (outer == null || !HasExpectedRegistrations(outer) ||
-                    (Harmony.GetPatchInfo(registration.PrefixMethod)?.Owners.Count ?? 0) != 0 ||
-                    (Harmony.GetPatchInfo(managerPrefix)?.Owners.Count ?? 0) != 0 ||
-                    (Harmony.GetPatchInfo(managerPostfix)?.Owners.Count ?? 0) != 0 ||
-                    (Harmony.GetPatchInfo(groupPostfix)?.Owners.Count ?? 0) != 0)
-                    return false;
-
-                return Convert.ToInt32(state.GetValue(null)) == off && active.GetValue(null) is false;
+                if (state.GetValue(null) is Enum mode && Convert.ToInt32(mode) == off &&
+                    active.GetValue(null) is false)
+                    return;
             }
             catch (Exception exception) when (EvidenceUnavailable(exception))
             {
-                return false;
+                throw Refused(registration.TargetMethod, "Moono's live state could not be read");
             }
+
+            throw Refused(registration.TargetMethod, "Moono's pickup callbacks have yet to yield");
         }
 
-        private bool HasExpectedRegistrations(MethodBase outer)
+        private bool VerifyRegistrations(MethodBase outer, HarmonyRegistrySnapshot registry, bool prefixPresent)
         {
             // A duplicate elsewhere can execute before the approved outer callback.
             int managerPrefixes = 0, managerPostfixes = 0, groupPrefixes = 0, groupPostfixes = 0;
-            foreach (MethodBase target in Harmony.GetAllPatchedMethods())
+            bool callbacksRemain = false;
+            foreach (MethodBase target in registry.Targets)
             {
-                Patches? patches = Harmony.GetPatchInfo(target);
-                if (patches == null)
-                    continue;
-
-                foreach (Patch patch in patches.Prefixes)
+                foreach (HarmonyRegistration patch in registry.Read(target))
                 {
-                    if (Equals(patch.PatchMethod, managerPrefix))
+                    if (Equals(target, outer) && patch.Kind == HarmonyPatchContractKind.Prefix &&
+                        patch.Method.ReturnType == typeof(bool))
+                        throw Refused(target, "a skipping Harmony prefix can bypass the pickup dispatcher");
+
+                    callbacksRemain |= proofMethods.Contains(patch.Method);
+                    if (!IsDecisionMethod(patch.Method))
+                        continue;
+
+                    if (patch.Owner != Owner)
+                        throw Refused(target, "a Moono decision callback has an unexpected Harmony owner");
+
+                    if (Equals(patch.Method, managerPrefix) && Equals(target, outer) &&
+                        patch.Kind == HarmonyPatchContractKind.Prefix)
                     {
-                        if (!Equals(target, outer) || patch.owner != Owner)
-                            return false;
                         managerPrefixes++;
                     }
-                    else if (Equals(patch.PatchMethod, registration.PrefixMethod))
+                    else if (Equals(patch.Method, managerPostfix) && Equals(target, outer) &&
+                        patch.Kind == HarmonyPatchContractKind.Postfix)
                     {
-                        if (!Equals(target, registration.TargetMethod) || patch.owner != Owner)
-                            return false;
-                        groupPrefixes++;
-                    }
-                    else if (IsDecisionMethod(patch.PatchMethod))
-                        return false;
-                }
-
-                foreach (Patch patch in patches.Postfixes)
-                {
-                    if (Equals(patch.PatchMethod, managerPostfix))
-                    {
-                        if (!Equals(target, outer) || patch.owner != Owner)
-                            return false;
                         managerPostfixes++;
                     }
-                    else if (Equals(patch.PatchMethod, groupPostfix))
+                    else if (Equals(patch.Method, registration.PrefixMethod) && Equals(target, registration.TargetMethod) &&
+                        patch.Kind == HarmonyPatchContractKind.Prefix)
                     {
-                        if (!Equals(target, registration.TargetMethod) || patch.owner != Owner)
-                            return false;
+                        groupPrefixes++;
+                    }
+                    else if (Equals(patch.Method, groupPostfix) && Equals(target, registration.TargetMethod) &&
+                        patch.Kind == HarmonyPatchContractKind.Postfix)
+                    {
                         groupPostfixes++;
                     }
-                    else if (IsDecisionMethod(patch.PatchMethod))
-                        return false;
+                    else
+                        throw Refused(target, "a Moono decision callback is registered outside its expected role");
                 }
-
-                if (patches.Transpilers.Any(patch => IsDecisionMethod(patch.PatchMethod)) ||
-                    patches.Finalizers.Any(patch => IsDecisionMethod(patch.PatchMethod)) ||
-                    patches.InnerPrefixes.Any(patch => IsDecisionMethod(patch.PatchMethod)) ||
-                    patches.InnerPostfixes.Any(patch => IsDecisionMethod(patch.PatchMethod)))
-                    return false;
             }
-            return managerPrefixes == 1 && managerPostfixes == 1 && groupPrefixes == 1 && groupPostfixes == 1;
+
+            if (groupPrefixes != (prefixPresent ? 1 : 0) ||
+                managerPrefixes > 1 || managerPostfixes > 1 || groupPostfixes > 1 ||
+                (prefixPresent && (managerPrefixes != 1 || managerPostfixes != 1 || groupPostfixes != 1)))
+                throw Refused(registration.TargetMethod, "Moono's pickup callback registrations are incomplete or duplicated");
+
+            return callbacksRemain;
         }
 
         private bool IsDecisionMethod(MethodInfo method) =>
             Equals(method, check) || Equals(method, managerPrefix) || Equals(method, managerPostfix) ||
             Equals(method, groupPostfix) || Equals(method, registration.PrefixMethod);
 
-        private static bool AreBindingsInstalled(IReadOnlyList<HarmonyPatchContractBinding> bindings)
+        private static void VerifyInstalledBindings(
+            IReadOnlyList<HarmonyPatchContractBinding> bindings, HarmonyRegistrySnapshot registry)
         {
             foreach (HarmonyPatchContractBinding binding in bindings)
             {
-                Patches? patches = Harmony.GetPatchInfo(binding.TargetMethod);
-                if (patches == null)
-                    return false;
-                IEnumerable<Patch> registrations;
-                switch (binding.PatchKind)
-                {
-                    case HarmonyPatchContractKind.Prefix: registrations = patches.Prefixes; break;
-                    case HarmonyPatchContractKind.Postfix: registrations = patches.Postfixes; break;
-                    case HarmonyPatchContractKind.Transpiler: registrations = patches.Transpilers; break;
-                    case HarmonyPatchContractKind.Finalizer: registrations = patches.Finalizers; break;
-                    default: return false;
-                }
-                if (registrations.Count(patch => patch.owner == DeliveryTemperatureRuntimePatchInstaller.HarmonyOwner &&
-                    Equals(patch.PatchMethod, binding.PatchMethod)) != 1)
-                    return false;
+                HarmonyRegistration[] matching = registry.Read(binding.TargetMethod)
+                    .Where(patch => Equals(patch.Method, binding.PatchMethod)).Take(2).ToArray();
+                if (matching.Length != 1 || matching[0].Owner != DeliveryTemperatureRuntimePatchInstaller.HarmonyOwner ||
+                    matching[0].Kind != binding.PatchKind)
+                    throw Refused(binding.TargetMethod, "Supercooled could not verify its installed binding " +
+                        binding.PatchMethod.Name);
             }
-            return true;
         }
+
+        private static HarmonyPatchContractViolationException Refused(MethodBase target, string reason) =>
+            new HarmonyPatchContractViolationException(
+                "Pickup grouping authority failed for " + target.DeclaringType?.FullName + "." + target.Name +
+                " because " + reason + ".");
 
         private static MethodInfo? PrivateMethod(Type type, string name, Type result, params Type[] parameters)
         {
@@ -248,6 +259,11 @@ namespace DeliveryTemperatureLimit
 
         private static bool HasNames(MethodInfo method, params string[] names) =>
             method.GetParameters().Select(parameter => parameter.Name).SequenceEqual(names);
+
+        // A Unity-thread observation must describe the flags that pickup workers read.
+        private static bool HasThreadOrContextStorage(FieldInfo field) =>
+            field.IsDefined(typeof(ThreadStaticAttribute), inherit: false) ||
+            field.IsDefined(typeof(ContextStaticAttribute), inherit: false);
 
         private static bool TryGetOffValue(Type state, out int off)
         {
@@ -264,13 +280,14 @@ namespace DeliveryTemperatureLimit
 
         private static bool HasUnexpectedStateAccess(
             Type type, FieldInfo state, FieldInfo active, MethodInfo check,
-            MethodInfo managerPrefix, MethodInfo managerPostfix)
+            MethodInfo managerPrefix, MethodInfo managerPostfix, HashSet<MethodBase> inspectedMethods)
         {
             foreach (MethodBase method in type.GetMethods(DeclaredMembers).Cast<MethodBase>()
                 .Concat(type.GetConstructors(DeclaredMembers)))
             {
                 if (method.GetMethodBody() == null)
-                    continue;
+                    return true;
+                inspectedMethods.Add(method);
                 foreach (KeyValuePair<OpCode, object> instruction in PatchProcessor.ReadMethodBody(method))
                 {
                     if (Equals(instruction.Value, check) &&
@@ -290,7 +307,7 @@ namespace DeliveryTemperatureLimit
 
             foreach (Type child in type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
             {
-                if (HasUnexpectedStateAccess(child, state, active, check, managerPrefix, managerPostfix))
+                if (HasUnexpectedStateAccess(child, state, active, check, managerPrefix, managerPostfix, inspectedMethods))
                     return true;
             }
             return false;

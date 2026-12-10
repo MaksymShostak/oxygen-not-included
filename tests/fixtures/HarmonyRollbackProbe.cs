@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
 
 // Loaded only in a disposable qualification process, with the installed game's Harmony DLL.
@@ -40,6 +41,9 @@ public static class HarmonyRollbackProbe
         const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
         var target = (MethodBase)prepared.GetType().GetProperty("TargetMethod", members).GetValue(prepared);
         var method = (MethodInfo)prepared.GetType().GetProperty("PatchMethod", members).GetValue(prepared);
+        var mutationLock = typeof(PatchProcessor).GetField("locker",
+            BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        Require(Monitor.IsEntered(mutationLock), "The batch did not take Harmony's own mutation lock.");
         harmony.Patch(target, prefix: new HarmonyMethod(method));
         if (!Equals(target, Fixture(nameof(SecondTarget))))
             return;
@@ -147,6 +151,18 @@ public static class HarmonyRollbackProbe
             Has(nameof(FirstTarget), CandidateOwner, nameof(EarlierPrefix)),
             "A pre-existing exact method registration and the earlier batch must survive refusal.");
 
+        var productHarmony = new Harmony("MaksymShostak.DeliveryTemperatureLimit");
+        var readback = candidate.GetType("DeliveryTemperatureLimit.MoonoFetchByCellCompatibility", true)
+            .GetMethod("VerifyInstalledBindings", flags);
+        var capture = installer.GetMethod("CaptureHarmonyRegistry", flags);
+        object oneBinding = VerifyBindings(Bind(nameof(SecondTarget), nameof(EarlierPrefix), "Prefix"));
+        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true }) });
+        var earlier = new HarmonyMethod(Fixture(nameof(EarlierPrefix)));
+        productHarmony.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
+        CheckReadback();
+        foreign.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
+        ExpectRefusal("a second owner of the prepared binding", CheckReadback);
+
         VerifyPatchedVetoSnapshot(candidate, foreign);
     }
 
@@ -157,11 +173,13 @@ public static class HarmonyRollbackProbe
         var change = Fixture(nameof(ChangeVeto));
         const BindingFlags hidden = BindingFlags.NonPublic;
         var collect = candidate.GetType("DeliveryTemperatureLimit.DeliveryTemperatureRuntimePatchInstaller", true)
-            .GetMethod("CollectActiveHarmonyPrefixDescriptors", BindingFlags.Static | hidden);
+            .GetMethod("CaptureHarmonyRegistry", BindingFlags.Static | hidden);
 
         bool IsVetoPatched()
         {
-            var snapshot = (System.Collections.IEnumerable)collect.Invoke(null, null);
+            var registry = collect.Invoke(null, new object[] { false });
+            var snapshot = (System.Collections.IEnumerable)registry.GetType()
+                .GetProperty("ActivePrefixes", BindingFlags.Instance | hidden).GetValue(registry);
             var registration = snapshot.Cast<object>().Single(descriptor =>
                 Equals(descriptor.GetType().GetProperty("TargetMethod", BindingFlags.Instance | hidden)
                     .GetValue(descriptor), target) &&

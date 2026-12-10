@@ -17,19 +17,19 @@ namespace DeliveryTemperatureLimit
     /// </summary>
     internal sealed class VerifiedYieldingPrefix
     {
-        private readonly Func<RuntimeAuthorityVerificationStage, bool, bool> revalidate;
+        private readonly Action<RuntimeAuthorityVerificationStage, bool, HarmonyRegistrySnapshot?> verify;
 
         internal VerifiedYieldingPrefix(
             ActiveHarmonyPrefixDescriptor registration,
-            Func<RuntimeAuthorityVerificationStage, bool, bool> revalidate)
+            Action<RuntimeAuthorityVerificationStage, bool, HarmonyRegistrySnapshot?> verify)
         {
             Registration = registration ?? throw new ArgumentNullException(nameof(registration));
-            this.revalidate = revalidate ?? throw new ArgumentNullException(nameof(revalidate));
+            this.verify = verify ?? throw new ArgumentNullException(nameof(verify));
         }
 
         internal ActiveHarmonyPrefixDescriptor Registration { get; }
 
-        internal bool Revalidate(RuntimeAuthorityVerificationStage stage, bool prefixPresent) =>
-            revalidate(stage, prefixPresent);
+        internal void Verify(RuntimeAuthorityVerificationStage stage, bool prefixPresent, HarmonyRegistrySnapshot? registry) =>
+            verify(stage, prefixPresent, registry);
     }
 }

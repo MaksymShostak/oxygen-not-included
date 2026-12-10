@@ -14,8 +14,8 @@ namespace DeliveryTemperatureLimit
     }
 
     /// <summary>
-    /// Captures the exact prefix-owner evidence a selected runtime capability
-    /// requires before any Temperature Limit registration may begin.
+    /// Captures the exact prefix-owner evidence checked before installation
+    /// and revalidated before authorizing a colony session.
     /// </summary>
     internal sealed class RuntimeAuthorityRequirement
     {

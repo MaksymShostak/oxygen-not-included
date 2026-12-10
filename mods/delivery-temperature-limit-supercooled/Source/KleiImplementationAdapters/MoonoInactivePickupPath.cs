@@ -86,11 +86,18 @@ namespace DeliveryTemperatureLimit
                 {
                     if (index < 0 || index >= locals.Length)
                         return false;
+                    Type localType = body.LocalVariables[index].LocalType;
+                    if (localType != typeof(int) && localType != typeof(bool) && localType != state.FieldType)
+                        return false;
                     if (store)
                     {
                         if (stack.Count == 0)
                             return false;
-                        locals[index] = stack.Pop();
+                        int value = stack.Pop();
+                        // Narrow stores can change the value that a later branch observes.
+                        if (localType == typeof(bool) && value != 0 && value != 1)
+                            return false;
+                        locals[index] = value;
                     }
                     else
                     {

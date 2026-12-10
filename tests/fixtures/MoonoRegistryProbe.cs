@@ -1,0 +1,156 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+using HarmonyLib;
+
+internal static class MoonoRegistryProbe
+{
+    private const BindingFlags HiddenStatic = BindingFlags.Static | BindingFlags.NonPublic;
+    private const BindingFlags HiddenInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const string MoonoOwner = "OniMoono.Host.GameTweaks.fetch-by-cell";
+    private const string ProductOwner = "MaksymShostak.DeliveryTemperatureLimit";
+
+    private static void Main(string[] args)
+    {
+        // Stock ONI Harmony uses this serializer for its own in-process patch metadata.
+        AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", true);
+        AppContext.SetData("MonoMod.DMDType", "cecil");
+        string managedDirectory = args[0];
+        AssemblyLoadContext.Default.Resolving += (context, name) =>
+        {
+            string path = Path.Combine(managedDirectory, name.Name + ".dll");
+            return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
+        };
+        Run(AssemblyLoadContext.Default.LoadFromAssemblyPath(args[1]),
+            AssemblyLoadContext.Default.LoadFromAssemblyPath(args[2]));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Run(Assembly product, Assembly moono)
+    {
+        Type tweak = moono.GetType("OniMoono.GameTweaks.FetchByCell", throwOnError: true);
+        Type grouping = ProductType(product, "KleiPickupTemperatureGroupingPatches");
+        var target = (MethodInfo)InvokeStatic(grouping, "ResolveFetchablesByPrefabIdUpdatePickupsTarget");
+        Type worker = target.DeclaringType.Assembly.GetType("WorkerBase", throwOnError: true);
+        MethodInfo outer = target.DeclaringType.DeclaringType.GetMethod("UpdatePickups",
+            new[] { target.GetParameters()[0].ParameterType, worker });
+        MethodInfo groupPrefix = tweak.GetMethod("GroupPre", HiddenStatic);
+        MethodInfo groupPostfix = tweak.GetMethod("GroupPost", HiddenStatic);
+        MethodInfo managerPrefix = tweak.GetMethod("ManagerPre", HiddenStatic);
+        MethodInfo managerPostfix = tweak.GetMethod("ManagerPost", HiddenStatic);
+        var moonoHarmony = new Harmony(MoonoOwner);
+        moonoHarmony.Patch(target, new HarmonyMethod(groupPrefix) { priority = Priority.Last },
+            new HarmonyMethod(groupPostfix));
+        moonoHarmony.Patch(outer, new HarmonyMethod(managerPrefix), new HarmonyMethod(managerPostfix));
+
+        Type installer = ProductType(product, "DeliveryTemperatureRuntimePatchInstaller");
+        Type bindingType = ProductType(product, "HarmonyPatchContractBinding");
+        var bindings = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(bindingType));
+        InvokeStatic(installer, "PrepareKleiPickupTemperatureGroupingPatches", bindings);
+        Require(bindings.Count == 5, "Expected five actual Klei bindings.");
+
+        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true);
+        object startupRegistry = CaptureRegistry();
+        object prefixes = startupRegistry.GetType().GetProperty("ActivePrefixes", HiddenInstance).GetValue(startupRegistry);
+        Type compatibility = ProductType(product, "MoonoFetchByCellCompatibility");
+        object yielding = InvokeStatic(compatibility, "Prepare", bindings, prefixes);
+        Require(yielding != null, "Structural proof refused the released Moono methods.");
+        Type stageType = ProductType(product, "RuntimeAuthorityVerificationStage");
+        object before = Enum.Parse(stageType, "BeforeInstallation");
+        object after = Enum.Parse(stageType, "AfterInstallation");
+        MethodInfo verify = yielding.GetType().GetMethod("Verify", HiddenInstance);
+
+        void Check(object stage, bool prefixPresent)
+        {
+            verify.Invoke(yielding, new object[] { stage, prefixPresent, CaptureRegistry() });
+        }
+
+        void RequireRefusal(object stage, bool prefixPresent, params string[] reasons)
+        {
+            try
+            {
+                Check(stage, prefixPresent);
+            }
+            catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+                "HarmonyPatchContractViolationException" &&
+                reasons.All(reason => exception.InnerException.Message.Contains(reason, StringComparison.Ordinal)))
+            {
+                return;
+            }
+            throw new InvalidOperationException("Expected a pickup authority refusal for " + string.Join(", ", reasons) + ".");
+        }
+
+        var state = tweak.GetField("state", HiddenStatic);
+        Require(state.GetValue(null).ToString() == "Unchecked", "Fresh Moono state was already decided.");
+        RequireRefusal(before, true, "have yet to yield");
+        // Exercise the Off admission boundary without invoking the ONI player or its startup scheduler.
+        state.SetValue(null, Enum.Parse(state.FieldType, "Off"));
+        Check(before, true);
+        FieldInfo active = tweak.GetField("active", HiddenStatic);
+        active.SetValue(null, true);
+        RequireRefusal(before, true, "have yet to yield");
+        active.SetValue(null, false);
+        RequireRefusal(after, true, "could not verify its installed binding");
+
+        var ownHarmony = new Harmony(ProductOwner);
+        object verified = InvokeStatic(ProductType(product, "HarmonyPatchContractBindingVerifier"), "VerifyAll", bindings);
+        InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified,
+            (Action)(() => Check(after, true)));
+        Require(Harmony.GetPatchInfo(target).Prefixes.Any(prefix => prefix.owner == MoonoOwner && prefix.PatchMethod == groupPrefix),
+            "Moono prefix did not remain registered.");
+
+        var foreign = new Harmony("oni.fixture.moono-unapproved");
+        MethodInfo skipDispatcher = typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcher), HiddenStatic);
+        foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
+        RequireRefusal(after, true, "skipping Harmony prefix");
+        foreign.Unpatch(outer, skipDispatcher);
+        Check(after, true);
+
+        MethodInfo observe = typeof(MoonoRegistryProbe).GetMethod(nameof(Observe), HiddenStatic);
+        foreign.Patch(managerPrefix, new HarmonyMethod(observe));
+        RequireRefusal(after, true, "Harmony changed Moono proof method");
+        foreign.Unpatch(managerPrefix, observe);
+        Check(after, true);
+
+        MethodInfo added = tweak.GetMethod("Added", HiddenStatic);
+        foreign.Patch(added, new HarmonyMethod(observe));
+        RequireRefusal(after, true, "Harmony changed Moono proof method", "Added");
+        foreign.Unpatch(added, observe);
+        Check(after, true);
+
+        moonoHarmony.Unpatch(target, groupPrefix);
+        Check(after, false);
+        foreign.Patch(managerPostfix, new HarmonyMethod(observe));
+        RequireRefusal(after, false, "Harmony changed Moono proof method");
+        foreign.Unpatch(managerPostfix, observe);
+        Check(after, false);
+
+        object last = bindings[bindings.Count - 1];
+        var lastTarget = (MethodBase)bindingType.GetProperty("TargetMethod", HiddenInstance).GetValue(last);
+        var lastPatch = (MethodInfo)bindingType.GetProperty("PatchMethod", HiddenInstance).GetValue(last);
+        ownHarmony.Unpatch(lastTarget, lastPatch);
+        RequireRefusal(after, false, "could not verify its installed binding",
+            lastTarget.DeclaringType.FullName + "." + lastTarget.Name, lastPatch.Name);
+    }
+
+    private static bool SkipDispatcher() => false;
+
+    private static void Observe() { }
+
+    private static Type ProductType(Assembly product, string name) =>
+        product.GetType("DeliveryTemperatureLimit." + name, throwOnError: true);
+
+    private static object InvokeStatic(Type type, string method, params object[] arguments) =>
+        type.GetMethod(method, HiddenStatic).Invoke(null, arguments);
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

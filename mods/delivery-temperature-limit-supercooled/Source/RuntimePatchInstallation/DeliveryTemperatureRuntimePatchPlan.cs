@@ -151,7 +151,8 @@ namespace DeliveryTemperatureLimit
         /// </summary>
         internal void VerifySelectedAuthority(
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            RuntimeAuthorityVerificationStage stage = RuntimeAuthorityVerificationStage.BeforeInstallation)
+            RuntimeAuthorityVerificationStage stage = RuntimeAuthorityVerificationStage.BeforeInstallation,
+            HarmonyRegistrySnapshot? registry = null)
         {
             ValidateActivePrefixes(activePrefixes);
             for (int contributionIndex = 0;
@@ -171,7 +172,8 @@ namespace DeliveryTemperatureLimit
                         contributionDisplayName,
                         contribution.AuthorityRequirements[requirementIndex],
                         activePrefixes,
-                        stage);
+                        stage,
+                        registry);
                 }
             }
         }
@@ -327,7 +329,8 @@ namespace DeliveryTemperatureLimit
             string contributionDisplayName,
             RuntimeAuthorityRequirement requirement,
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            RuntimeAuthorityVerificationStage stage)
+            RuntimeAuthorityVerificationStage stage,
+            HarmonyRegistrySnapshot? registry)
         {
             switch (requirement.Kind)
             {
@@ -336,7 +339,8 @@ namespace DeliveryTemperatureLimit
                         contributionDisplayName,
                         requirement,
                         activePrefixes,
-                        stage);
+                        stage,
+                        registry);
                     return;
                 case RuntimeAuthorityRequirementKind.ExactOwnedReplacement:
                     VerifyExactOwnedReplacementAuthority(
@@ -356,7 +360,8 @@ namespace DeliveryTemperatureLimit
             string contributionDisplayName,
             RuntimeAuthorityRequirement requirement,
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            RuntimeAuthorityVerificationStage stage)
+            RuntimeAuthorityVerificationStage stage,
+            HarmonyRegistrySnapshot? registry)
         {
             VerifiedYieldingPrefix? yieldingPrefix = requirement.VerifiedYieldingPrefix;
             if (yieldingPrefix != null)
@@ -368,12 +373,14 @@ namespace DeliveryTemperatureLimit
                         matchCount++;
                 }
 
-                if (matchCount > 1 || !yieldingPrefix.Revalidate(stage, matchCount == 1))
+                if (matchCount > 1)
                 {
                     throw ChangedAuthority(
                         contributionDisplayName, requirement.TargetMethod, yieldingPrefix.Registration,
-                        "the exact yielding prefix or its required bindings could not be verified");
+                        "the exact yielding prefix has multiple registrations");
                 }
+
+                yieldingPrefix.Verify(stage, matchCount == 1, registry);
             }
 
             ActiveHarmonyPrefixDescriptor? conflictingPrefix =

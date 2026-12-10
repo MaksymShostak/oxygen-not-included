@@ -7,7 +7,8 @@ namespace DeliveryTemperatureLimit
 {
     /// <summary>
     /// Immutable BCL-only copy of the authority facts for one active Harmony
-    /// prefix. Only prefixes that can skip an original are represented here.
+    /// prefix. The authority verifier distinguishes Boolean prefixes that can skip
+    /// the original from observers that cannot.
     /// </summary>
     internal sealed class ActiveHarmonyPrefixDescriptor
     {

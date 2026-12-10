@@ -351,8 +351,11 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             RequireMethod(nameof(UnknownSkippingPrefix)),
             "OniMoono.Host.GameTweaks.fetch-by-cell", priority: 0);
         bool expectedBindingsPresent = true;
-        var evidence = new VerifiedYieldingPrefix(yieldingPrefix, (stage, _) =>
-            stage == RuntimeAuthorityVerificationStage.BeforeInstallation || expectedBindingsPresent);
+        var evidence = new VerifiedYieldingPrefix(yieldingPrefix, (stage, _, _) =>
+        {
+            if (stage == RuntimeAuthorityVerificationStage.AfterInstallation && !expectedBindingsPresent)
+                throw new HarmonyPatchContractViolationException("The selected binding was removed.");
+        });
         var plan = CreatePlan(checkTemperatureForStatusItems: false, verifiedYieldingPrefix: evidence);
 
         plan.VerifySelectedAuthority([yieldingPrefix]);
@@ -374,6 +377,51 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
     }
 
     private static bool OtherSkippingPrefix() => false;
+
+    [Test]
+    public async Task VerifySelectedAuthority_KeepsMoonoAndGripEvidenceOnTheirOwnTargets()
+    {
+        var pickupTarget = RequireMethod(nameof(PickupGroupingTarget));
+        var deliveryTarget = RequireMethod(nameof(DirectDeliveryEligibilityTarget));
+        var observedMoono = new ActiveHarmonyPrefixDescriptor(pickupTarget,
+            RequireMethod(nameof(UnknownSkippingPrefix)), "OniMoono.Host.GameTweaks.fetch-by-cell", 0);
+        var observedGrip = new ActiveHarmonyPrefixDescriptor(deliveryTarget,
+            RequireMethod(nameof(UnknownSkippingPrefix)), "ItemDropPrevention", 400);
+        var yield = new VerifiedYieldingPrefix(observedMoono, (_, _, _) => { });
+        var plan = CreatePlan(false, verifiedYieldingPrefix: yield, verifiedVeto: observedGrip);
+
+        plan.VerifySelectedAuthority([observedMoono, observedGrip]);
+
+        var changedGrip = new ActiveHarmonyPrefixDescriptor(deliveryTarget,
+            RequireMethod(nameof(OtherSkippingPrefix)), observedGrip.HarmonyOwner, 400);
+        var deliveryFailure = await Assert.That(() => plan.VerifySelectedAuthority([observedMoono, changedGrip]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+        await Assert.That(deliveryFailure!.Message).Contains("klei-direct-delivery-eligibility");
+
+        var changedMoono = new ActiveHarmonyPrefixDescriptor(pickupTarget,
+            RequireMethod(nameof(OtherSkippingPrefix)), observedMoono.HarmonyOwner, 0);
+        var pickupFailure = await Assert.That(() => plan.VerifySelectedAuthority([changedMoono, observedGrip]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+        await Assert.That(pickupFailure!.Message).Contains("klei-pickup-temperature-grouping");
+    }
+
+    [Test]
+    public async Task VerifySelectedAuthority_DoesNotAdmitMoonoAlongsideFastTrackPickupReplacement()
+    {
+        var target = RequireMethod(nameof(PickupGroupingTarget));
+        var moono = new ActiveHarmonyPrefixDescriptor(target,
+            RequireMethod(nameof(UnknownSkippingPrefix)), "OniMoono.Host.GameTweaks.fetch-by-cell", 0);
+        var fastTrack = new ActiveHarmonyPrefixDescriptor(target,
+            RequireMethod(nameof(FastTrackPickupGroupingPrefix)), FastTrackHarmonyOwner, 400);
+        var plan = CreatePlan(false, pickupGroupingAuthority: RuntimeAuthorityObservation.OwnsCompatible,
+            verifiedYieldingPrefix: new VerifiedYieldingPrefix(moono, (_, _, _) => { }));
+
+        plan.VerifySelectedAuthority([fastTrack]);
+        var failure = await Assert.That(() => plan.VerifySelectedAuthority([fastTrack, moono]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+        await Assert.That(failure!.Message).Contains("fast-track-pickup-temperature-grouping");
+        await Assert.That(failure.Message).Contains(moono.HarmonyOwner);
+    }
 
     [Test]
     public async Task VerifySelectedAuthority_WhenUndeclaredOwnerSkipsSelectedTarget_RejectsWithoutCreatingOutcome()
@@ -471,7 +519,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         RuntimeAuthorityObservation directDeliveryAuthority =
             RuntimeAuthorityObservation.DoesNotOwn,
         bool includeDeclaredIntegrationOutcome = true,
-        VerifiedYieldingPrefix? verifiedYieldingPrefix = null) =>
+        VerifiedYieldingPrefix? verifiedYieldingPrefix = null,
+        ActiveHarmonyPrefixDescriptor? verifiedVeto = null) =>
         DeliveryTemperatureRuntimePatchPlan.Create(
             checkTemperatureForStatusItems,
             CreateSelection(
@@ -479,7 +528,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
                 pickupGroupingAuthority,
                 directDeliveryAuthority,
                 includeDeclaredIntegrationOutcome,
-                verifiedYieldingPrefix));
+                verifiedYieldingPrefix,
+                verifiedVeto));
 
     private static RuntimePatchCapabilitySelection CreateSelection(
         RuntimeAuthorityObservation worldInventoryAuthority =
@@ -489,7 +539,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         RuntimeAuthorityObservation directDeliveryAuthority =
             RuntimeAuthorityObservation.DoesNotOwn,
         bool includeDeclaredIntegrationOutcome = true,
-        VerifiedYieldingPrefix? verifiedYieldingPrefix = null)
+        VerifiedYieldingPrefix? verifiedYieldingPrefix = null,
+        ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
     {
         PreparedRuntimeAuthorityContribution gameSession =
             CreateKleiBaselineContribution(
@@ -526,7 +577,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             CreateKleiBaselineContribution(
                 RuntimeCapabilityId.DirectDeliveryEligibility,
                 "klei-direct-delivery-eligibility",
-                nameof(DirectDeliveryEligibilityTarget));
+                nameof(DirectDeliveryEligibilityTarget),
+                verifiedVeto: verifiedVeto);
 
         RuntimeCapabilityDefinition[] definitions =
         [
@@ -599,7 +651,8 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             RuntimeCapabilityId capabilityId,
             string patchGroupId,
             string targetMethodName,
-            VerifiedYieldingPrefix? verifiedYieldingPrefix = null)
+            VerifiedYieldingPrefix? verifiedYieldingPrefix = null,
+            ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
     {
         MethodInfo targetMethod = RequireMethod(targetMethodName);
         return new PreparedRuntimeAuthorityContribution(
@@ -622,6 +675,7 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
                     requiredHarmonyOwner: null,
                     requiredPrefixMethod: null,
                     Array.Empty<string>(),
+                    verifiedVeto: verifiedVeto,
                     verifiedYieldingPrefix: verifiedYieldingPrefix)
             },
             diagnosticCode: null,

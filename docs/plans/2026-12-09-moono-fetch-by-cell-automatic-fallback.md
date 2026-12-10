@@ -218,11 +218,13 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    If that ordering cannot be established, retain rejection for `Unchecked`.
 3. **Handle partial failure.**
    Put post-install readback inside the boundary that can compensate this attempt’s registrations.
-   Today the installer records each method after Harmony returns.
+   Record each attempted addition before calling Harmony.
    In Harmony 2.4.2, `harmony.Unpatch(MethodBase, MethodInfo)` removes every registration on that target sharing `PatchMethod`, ignoring `harmony.Id` and registration multiplicity.
    Pre-existing registrations sharing a target method with distinct `PatchMethod`s are preserved safely by exact `(TargetMethod, PatchMethod)` rollback, whereas a pre-existing registration already sharing the exact `(TargetMethod, PatchMethod)` pair would be removed by `Unpatch`.
    Detect exact pre-existing `(TargetMethod, PatchMethod)` collisions before patching or treat them as ambiguous ownership: never call `Unpatch` on a pre-existing identical pair, report the residual and withhold the installed plan.
    For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
+   Use the loaded Harmony mutation monitor for the known direct-add path.
+   If multiple Harmony copies or an unavailable monitor make exact ownership uncertain, withhold the plan and retain the unresolved registrations for restart.
    Isolate each entry in the rollback loop with its own `try`/`catch` so an unpatch error on one entry never leaks earlier entries or masks the original installation or readback cause; record any residual or rollback error alongside the original cause.
    Keep `FastTrackCoherentActivationContractTests` and `HarmonyRollbackProbe` aligned if `ApplyPreparedPatchesWithExactRollback`’s signature, single-unpatch-site structure or `TryStartAuthorizedGameSession` markers change.
    A process restart clears partial runtime state.
@@ -230,7 +232,7 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Keep Moono’s patches, state and player preference under Moono’s ownership.
 4. **Before each new game session.**
    Use the existing `Game.OnPrefabInit` gate before `EnsureGameSession`.
-   Run the plan verifier in post-install mode inside `TryStartAuthorizedGameSession`’s `try`/`catch (HarmonyPatchContractViolationException)` boundary, moving `CollectActiveHarmonyPrefixDescriptors()` inside that `try` block so collector and Moono evidence refusals stay scoped to that `Game`.
+   Capture one Harmony registry snapshot and run the plan verifier in post-install mode inside `TryStartAuthorizedGameSession`’s `try`/`catch (HarmonyPatchContractViolationException)` boundary so registry and Moono evidence refusals stay scoped to that `Game`.
    Refresh live identity, relevant registrations, `active == false`, `state` and live `ignored`.
    For launches where Moono’s yielding prefix was observed/admitted at startup, accept a previously proved choice with all five Supercooled pickup-grouping bindings still present and either latched `Off` or still awaiting a guaranteed first check (keeping ordinary non-Moono launches on their existing prefix-only check).
    As a lifecycle boundary (matching Klei’s existing `Game.OnPrefabInit` check), Supercooled verifies visibility and owner policy at `Game.OnPrefabInit` and cannot observe foreign unpatching occurring afterward (such as in `Game.OnSpawn`) before the first `FetchManager.UpdatePickups`.
@@ -466,6 +468,15 @@ Compare the exact registry before and after each attempt.
 
 ```text
 powershell.exe -NoProfile -NonInteractive -File tests/test_harmony_rollback.ps1 -ModAssembly <merged-DLL> -ManagedDirectory <ONI-Managed>
+```
+
+Run the installed Moono registry probe in a separate process with the merged Supercooled DLL, actual ONI Managed directory and the official Moono managed DLL.
+The probe uses an installed `Microsoft.NETCore.App 8.0` runtime for stock ONI Harmony, exercises the actual registered callbacks and verifies all five Klei bindings after seeding the yielded state.
+The seed supplies the managed test’s starting condition.
+The cold player trace establishes when Moono reaches that state on its own.
+
+```text
+powershell.exe -NoProfile -NonInteractive -File tests/test_moono_registry.ps1 -ModAssembly <merged-DLL> -ManagedDirectory <ONI-Managed> -MoonoAssembly <OniMoono.GameTweaks.dll>
 ```
 
 The retail qualification harness binds the product and QA companion assemblies.

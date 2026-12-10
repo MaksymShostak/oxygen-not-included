@@ -18,11 +18,15 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         None,
         AlternateStateWriter,
         AddressOfState,
+        UnreadableMethod,
         ActiveWhileOff,
         SkipWhenInactive,
+        NarrowLocal,
         ExceptionRegionWhenInactive,
         PublicState,
-        PublicActive
+        PublicActive,
+        ThreadLocalState,
+        ThreadLocalActive
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
@@ -44,8 +48,10 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     [Arguments(GuardChange.AlternateStateWriter)]
     [Arguments(GuardChange.AddressOfState)]
+    [Arguments(GuardChange.UnreadableMethod)]
     [Arguments(GuardChange.ActiveWhileOff)]
     [Arguments(GuardChange.SkipWhenInactive)]
+    [Arguments(GuardChange.NarrowLocal)]
     [Arguments(GuardChange.ExceptionRegionWhenInactive)]
     [Arguments(GuardChange.PublicState)]
     [Arguments(GuardChange.PublicActive)]
@@ -58,13 +64,27 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    [Arguments(GuardChange.ThreadLocalState)]
+    [Arguments(GuardChange.ThreadLocalActive)]
+    public async Task RejectsThreadLocalGuards(GuardChange change)
+    {
+        var target = ResolveGroupTarget();
+        var fixture = EmitHost(target, "MoonoFixture" + change, change);
+        string fieldName = change == GuardChange.ThreadLocalState ? "state" : "active";
+
+        await Assert.That(fixture.GetField(fieldName, HiddenStatic)!.IsDefined(typeof(ThreadStaticAttribute), false)).IsTrue();
+        await Assert.That(Inspect(Describe(target, fixture))).IsNull();
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     public async Task OrdinaryKleiAuthorityRejectsTheBooleanPrefixWithoutLiveEvidence()
     {
         var target = ResolveGroupTarget();
         var fixture = EmitHost(target, "MoonoFixtureOrdinaryAuthority");
         var registration = Describe(target, fixture);
         Array prefixes = ProductArray("ActiveHarmonyPrefixDescriptor", registration);
-        var context = Construct("LoadedModInspectionContext", ProductArray("LoadedModCandidate"), prefixes);
+        var context = Construct("LoadedModInspectionContext", ProductArray("LoadedModCandidate"),
+            ProductArray("ActiveHarmonyPrefixDescriptor"));
         var definitions = ProductType("DeliveryTemperatureRuntimePatchInstaller")
             .GetMethod("CreateRuntimeCapabilityDefinitions", HiddenStatic)!.Invoke(null, [context]);
         var selection = ProductType("RuntimePatchCapabilitySelector").GetMethod("Select", HiddenStatic)!
@@ -74,7 +94,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         var plan = planType.GetMethod("Create", HiddenStatic)!.Invoke(null, [false, selection]);
         var verify = planType.GetMethod("VerifySelectedAuthority", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
-        var rejected = await Assert.That(() => verify.Invoke(plan, [prefixes, Type.Missing]))
+        var rejected = await Assert.That(() => verify.Invoke(plan, [prefixes, Type.Missing, Type.Missing]))
             .ThrowsExactly<TargetInvocationException>();
         await Assert.That(rejected!.InnerException!.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
         await Assert.That(rejected.InnerException.Message).Contains(MoonoOwner);
@@ -141,6 +161,12 @@ public sealed class InstalledMoonoFetchCompatibilityTests
             (change == GuardChange.PublicState ? FieldAttributes.Public : FieldAttributes.Private));
         var active = host.DefineField("active", typeof(bool), FieldAttributes.Static |
             (change == GuardChange.PublicActive ? FieldAttributes.Public : FieldAttributes.Private));
+        if (change is GuardChange.ThreadLocalState or GuardChange.ThreadLocalActive)
+        {
+            var threadLocalField = change == GuardChange.ThreadLocalState ? state : active;
+            threadLocalField.SetCustomAttribute(new CustomAttributeBuilder(
+                typeof(ThreadStaticAttribute).GetConstructor(Type.EmptyTypes)!, []));
+        }
 
         var check = Define(host, "Check", typeof(void));
         var il = check.GetILGenerator();
@@ -193,6 +219,18 @@ public sealed class InstalledMoonoFetchCompatibilityTests
             il.Emit(OpCodes.Ret);
             il.MarkLabel(originalAlreadySkipped);
         }
+        if (change == GuardChange.NarrowLocal)
+        {
+            LocalBuilder narrow = il.DeclareLocal(typeof(byte));
+            var nonzero = il.DefineLabel();
+            il.Emit(OpCodes.Ldc_I4, 256);
+            il.Emit(OpCodes.Stloc_S, narrow);
+            il.Emit(OpCodes.Ldloc_S, narrow);
+            il.Emit(OpCodes.Brtrue_S, nonzero);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(nonzero);
+        }
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ret);
 
@@ -222,6 +260,14 @@ public sealed class InstalledMoonoFetchCompatibilityTests
                 il.Emit(OpCodes.Pop);
             }
             il.Emit(OpCodes.Ret);
+        }
+        if (change == GuardChange.UnreadableMethod)
+        {
+            host.DefinePInvokeMethod("Unreadable", "MoonoFixtureUnused",
+                MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.PinvokeImpl,
+                CallingConventions.Standard, typeof(void), Type.EmptyTypes,
+                System.Runtime.InteropServices.CallingConvention.Cdecl,
+                System.Runtime.InteropServices.CharSet.None);
         }
 
         stateType.CreateType();
