@@ -297,6 +297,12 @@ Two successive observations of `Unchecked` alone cannot exclude an in-flight che
 #### Managed artifact findings
 
 The official Moono Windows assemblies for `v2026.12.08.03` and `v2026.12.09.02` expose the same grouping prefix and guard structure under different managed DLL identities.
+
+| Windows release  | `OniMoono.GameTweaks.dll` MVID         | SHA-256                                                            |
+| ---------------- | -------------------------------------- | ------------------------------------------------------------------ |
+| `v2026.12.08.03` | `849c846e-b945-435b-b3f5-e7178d1003af` | `3653f22a9f824c5fc5e873b752295167fa16429b5546ee497563e5027baca3dd` |
+| `v2026.12.09.02` | `c5353c94-63b7-4455-b778-6e62e16b41ec` | `ae4f6cd0cacb8325cbff17471092ca2a019f725c94489377ad2e860c0d2e545c` |
+
 In the newer assembly, the only direct call to `Check` is in `ManagerPre`, and `Check` is the only writer of the full tweak state.
 The outer prefix and postfix write the per-call `active` field.
 The inner prefix returns to Klei if it is inactive.
