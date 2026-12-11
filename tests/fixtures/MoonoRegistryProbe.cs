@@ -50,17 +50,23 @@ internal static class MoonoRegistryProbe
             })
                 host.GetType("OniMoono.Host." + hook, throwOnError: true).GetMethod("Install").Invoke(null, null);
         }
-        Run(AssemblyLoadContext.Default.LoadFromAssemblyPath(args[1]),
-            AssemblyLoadContext.Default.LoadFromAssemblyPath(args[2]), releaseEngineDirectory != null);
+        Assembly product = AssemblyLoadContext.Default.LoadFromAssemblyPath(args[1]);
+        Assembly moono = AssemblyLoadContext.Default.LoadFromAssemblyPath(args[2]);
+        Assembly gameAssembly = Assembly.Load("Assembly-CSharp");
+        RequireLoadedFrom(product, args[1]);
+        RequireLoadedFrom(moono, args[2]);
+        RequireLoadedFrom(gameAssembly, Path.Combine(managedDirectory, "Assembly-CSharp.dll"));
+        RequireLoadedFrom(typeof(Harmony).Assembly, Path.Combine(managedDirectory, "0Harmony.dll"));
+        Run(product, moono, gameAssembly, releaseEngineDirectory != null);
         if (releaseEngineDirectory != null)
             Console.WriteLine("ONI fixture release runtime " + Environment.Version);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Run(Assembly product, Assembly moono, bool useReleaseEngine)
+    private static void Run(Assembly product, Assembly moono, Assembly gameAssembly, bool useReleaseEngine)
     {
         Type tweak = moono.GetType("OniMoono.GameTweaks.FetchByCell", throwOnError: true);
-        Type game = Assembly.Load("Assembly-CSharp").GetType("FetchManager", throwOnError: true);
+        Type game = gameAssembly.GetType("FetchManager", throwOnError: true);
         Type navigator = game.Assembly.GetType("Navigator", throwOnError: true);
         Type worker = game.Assembly.GetType("WorkerBase", throwOnError: true);
         MethodInfo target = game.GetNestedType("FetchablesByPrefabId", BindingFlags.Public)
@@ -123,7 +129,9 @@ internal static class MoonoRegistryProbe
                 "Compare:Transpiler:PickupComparerTranspiler"
             }), "Expected the exact five Klei pickup bindings.");
 
-        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false, true);
+        object comparerPublication = null;
+        var comparerTarget = (MethodBase)bindingTarget.GetValue(bindings[bindings.Count - 1]);
+        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false, true, comparerPublication);
         Type compatibility = ProductType(product, "MoonoFetchByCellCompatibility");
         object PrepareFromCurrentRegistry()
         {
@@ -184,7 +192,12 @@ internal static class MoonoRegistryProbe
         var ownHarmony = new Harmony(ProductOwner);
         object verified = InvokeStatic(ProductType(product, "HarmonyPatchContractBindingVerifier"), "VerifyAll", bindings);
         InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified,
-            (System.Action)(() => Check(after, true)));
+            (System.Action<object>)(publications =>
+            {
+                comparerPublication = ((IDictionary)publications)[comparerTarget];
+                Require(comparerPublication != null, "The batch did not establish the comparer's exact publication.");
+                Check(after, true);
+            }));
         Require(Harmony.GetPatchInfo(target).Prefixes.Any(prefix => prefix.owner == MoonoOwner && prefix.PatchMethod == groupPrefix),
             "Moono prefix did not remain registered.");
 
@@ -286,6 +299,11 @@ internal static class MoonoRegistryProbe
         object last = bindings[bindings.Count - 1];
         var lastTarget = (MethodBase)bindingTarget.GetValue(last);
         var lastPatch = (MethodInfo)bindingMethod.GetValue(last);
+        foreign.Patch(comparerTarget, postfix: new HarmonyMethod(observe));
+        Require(Harmony.GetPatchInfo(comparerTarget).Transpilers.Any(patch => patch.PatchMethod == lastPatch),
+            "The comparer publication control must retain the required binding in the registry.");
+        RequireRefusal(after, true, "PickupComparerIncludingPriority.Compare", "no longer matches the installed Harmony publication");
+        foreign.Unpatch(comparerTarget, observe);
         ownHarmony.Unpatch(lastTarget, lastPatch);
         RequireRefusal(after, true, "could not verify its installed binding",
             lastTarget.DeclaringType.FullName + "." + lastTarget.Name, lastPatch.Name);
@@ -298,7 +316,7 @@ internal static class MoonoRegistryProbe
         }
 
         bool StartGame(object colony, Func<int> getGameId) =>
-            (bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, retainedPlan, getGameId);
+            (bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, retainedPlan, getGameId, comparerPublication);
     }
 
     private static object CreateRetainedPlan(Assembly product, Type installer, object initialRegistry, object before)
@@ -394,6 +412,13 @@ internal static class MoonoRegistryProbe
 
     private static object ReadProperty(object instance, string property) =>
         instance.GetType().GetProperty(property, HiddenInstance).GetValue(instance);
+
+    private static void RequireLoadedFrom(Assembly assembly, string expectedPath)
+    {
+        Require(assembly.Location.Length != 0 && string.Equals(Path.GetFullPath(assembly.Location),
+            Path.GetFullPath(expectedPath), StringComparison.OrdinalIgnoreCase),
+            "The probe loaded " + assembly.GetName().Name + " from outside its pinned input path.");
+    }
 
     private static void Require(bool condition, string message)
     {

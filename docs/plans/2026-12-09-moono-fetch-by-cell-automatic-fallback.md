@@ -224,8 +224,11 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    In Harmony 2.4.2, `harmony.Unpatch(MethodBase, MethodInfo)` removes every registration on that target sharing `PatchMethod`, ignoring `harmony.Id` and registration multiplicity.
    Pre-existing registrations sharing a target method with distinct `PatchMethod`s are preserved safely by exact `(TargetMethod, PatchMethod)` rollback, whereas a pre-existing registration already sharing the exact `(TargetMethod, PatchMethod)` pair would be removed by `Unpatch`.
    Detect exact pre-existing `(TargetMethod, PatchMethod)` collisions before patching or treat them as ambiguous ownership: never call `Unpatch` on a pre-existing identical pair, report the residual and withhold the installed plan.
-   For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
+   A call that throws can leave a nested actor’s registration even when the publication version advances once.
+   Require a returned, executing Harmony replacement before attributing a new publication to the registration call.
+   Preserve registrations from a throwing call when ownership is ambiguous and compensate earlier additions that still match an attributed publication.
    Hold Harmony’s mutation, shared registry and detour monitors in order for the known installer path.
+   Refuse an unpublished target before registering on it, since the current registry could describe an older wrapper.
    Before compensating a binding, match the exact owner, method, kind and ordering metadata.
    Require the same metadata publication and executing detour last attributed to this batch on the target.
    Advance that ownership evidence across a single verified publication from the batch’s own registration or removal.
@@ -244,8 +247,10 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Use the existing `Game.OnPrefabInit` gate before `EnsureGameSession`.
    Capture one Harmony registry snapshot and run the plan verifier in post-install mode inside `TryStartAuthorizedGameSession`’s `try`/`catch (HarmonyPatchContractViolationException)` boundary so registry and Moono evidence refusals stay scoped to that `Game`.
    Hold the Harmony monitors through the selected Moono authority decision.
-   In the Moono-scoped readback, verify that the executing `PickupComparerIncludingPriority.Compare` detour has reached Harmony’s publication step.
-   A class unpatch can replace that detour while the snapshot still contains the prior binding metadata.
+   In the Moono-scoped readback, verify publication of the executing inner `FetchablesByPrefabId.UpdatePickups` detour and match the comparer to the attributed installation publication.
+   A class unpatch can replace either detour while the snapshot still contains the prior binding metadata.
+   Moono’s four callbacks never target the comparer.
+   A later comparer publication requires a restart to establish fresh authority.
    Refresh live identity, relevant registrations, `active == false`, `state` and live `ignored`.
    For launches where Moono’s yielding prefix was observed/admitted at startup, accept a previously proved choice with all five Supercooled pickup-grouping bindings still present and either latched `Off` or still awaiting a guaranteed first check (keeping ordinary non-Moono launches on their existing prefix-only check).
    As a lifecycle boundary (matching Klei’s existing `Game.OnPrefabInit` check), Supercooled verifies visibility and owner policy at `Game.OnPrefabInit` and cannot observe foreign unpatching occurring afterward (such as in `Game.OnSpawn`) before the first `FetchManager.UpdatePickups`.
@@ -422,6 +427,35 @@ Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of 
   The stock probe reproduces the failure on `a1000ca` and checks that rollback preserves the replacement, reports that a restart is required and compensates an independently owned addition.
   It also checks that rollback compensates two proven additions sharing a target and preserves earlier and foreign registrations.
   [Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
+
+#### Disposition of the native review of `17c9c15`
+
+- **Inner pickup authority.**
+  A verified, already-yielded Moono session should enforce temperature limits.
+  A colony whose executing inner wrapper has no confirmed Harmony publication must receive the scoped warning and must have no session published for it.
+  The regression supplies all five exact registration rows, varies each publication observation independently, and exercises the warning.
+  The released-host probe retains the clean-removal control through the production game-load gate.
+  [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs) · [Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs)
+- **Comparer consistency.**
+  Harmony’s wrapper-to-original map is insufficient to pair the current serialized metadata with the executing comparer when two class unpatches publish out of order.
+  Retain the comparer publication attributed to this install and require its exact metadata and detour at the game-load decision.
+  The released-host probe retains the comparer registration while replacing its wrapper and expects a refusal.
+  [Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs)
+- **Registration precondition.**
+  Refuse a target whose executable replacement has yet to reach Harmony’s publication step.
+  The rollback fixture attempts installation on an already interrupted target and requires its executable behavior and registry to remain as observed.
+  [Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
+- **Rollback ownership.**
+  Require the replacement returned by a successful registration call to match the executing wrapper before recording its publication.
+  The rollback fixture supplies a single nested publication before a throw and requires the ambiguous registration to survive with a restart diagnostic, while the verified earlier addition is removed.
+  [Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
+- **Loaded probe inputs.**
+  Each managed child verifies the actual locations of the candidate, GameTweaks, game and Harmony assemblies against the pinned paths whose files the parent holds and hashes.
+  A release dependency that shadows a pinned game or Harmony DLL causes the probe to fail.
+  [Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs) · [Receipt script](../../tests/test_moono_registry.ps1)
+- **Hosted validation.** `17c9c15` has no hosted validation verdict.
+  Validation is pending until the intended revision includes the workflow on public `main`, the pinned private build references are available to it, and the Supercooled job actually finishes on that SHA.
+  [Repository testing policy](../../AGENTS.md)
 
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 

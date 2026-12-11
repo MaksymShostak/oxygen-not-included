@@ -158,10 +158,13 @@ namespace DeliveryTemperatureLimit
 
             if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
             {
+                VerifyInstalledBindings(bindings, registry);
+                if (!registry.InnerPickupPublicationVerified)
+                    throw Refused(registration.TargetMethod,
+                        "the executing inner pickup method has no confirmed Harmony publication");
                 if (!registry.PickupComparerPublicationVerified)
                     throw Refused(KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget(),
-                        "the executing pickup comparer has no confirmed Harmony publication");
-                VerifyInstalledBindings(bindings, registry);
+                        "the executing pickup comparer no longer matches the installed Harmony publication");
             }
 
             MethodInfo? outer = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),

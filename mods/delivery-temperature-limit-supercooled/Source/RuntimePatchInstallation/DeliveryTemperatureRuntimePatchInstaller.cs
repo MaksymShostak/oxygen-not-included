@@ -62,6 +62,7 @@ namespace DeliveryTemperatureLimit
         private static bool topologyIndependentPatchesInstalled;
         private static DeliveryTemperatureRuntimePatchPlan? installedPatchPlan;
         private static Harmony? installedHarmony;
+        private static HarmonyPublication? installedMoonoComparerPublication;
         private static WeakReference<Game>? mostRecentlyEvaluatedGameLoad;
         private static bool mostRecentGameLoadWasAuthorized;
 
@@ -200,13 +201,17 @@ namespace DeliveryTemperatureLimit
                         patchPlan.VerifySelectedAuthority(startupActivePrefixes, registry: startupRegistry);
                         HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches = PrepareSelectedRuntimePatches(patchPlan);
 
-                        System.Action? verifyInstallation = null;
+                        HarmonyPublication? comparerPublication = null;
+                        System.Action<IReadOnlyDictionary<MethodBase, HarmonyPublication?>>? verifyInstallation = null;
                         if (yieldingPrefix != null)
                         {
-                            verifyInstallation = () =>
+                            verifyInstallation = publications =>
                             {
+                                MethodBase comparer = KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget();
+                                publications.TryGetValue(comparer, out comparerPublication);
                                 HarmonyRegistrySnapshot installedRegistry = ReadHarmonyRegistry(
-                                    includeOtherKinds: true, discoverMoono: false, startupBoundary, verifyPickupComparer: true);
+                                    includeOtherKinds: true, discoverMoono: false, startupBoundary,
+                                    verifyPickupPublications: true, comparerPublication);
                                 patchPlan.VerifySelectedAuthority(installedRegistry.ActivePrefixes,
                                     RuntimeAuthorityVerificationStage.AfterInstallation, installedRegistry);
                                 if (installedRegistry.ActivePrefixes.Any(prefix => prefix.IsSameRegistration(yieldingPrefix.Registration)))
@@ -222,6 +227,7 @@ namespace DeliveryTemperatureLimit
                         ApplyPreparedPatchesWithExactRollback(harmony, preparedPatches, verifyInstallation);
                         installedPatchPlan = patchPlan;
                         installedHarmony = harmony;
+                        installedMoonoComparerPublication = comparerPublication;
                         mostRecentlyEvaluatedGameLoad = null;
                         runtimeInstallerState = RuntimePatchInstallerState.Installed;
                     }
@@ -239,6 +245,7 @@ namespace DeliveryTemperatureLimit
                 {
                     installedPatchPlan = null;
                     installedHarmony = null;
+                    installedMoonoComparerPublication = null;
                     mostRecentlyEvaluatedGameLoad = null;
                     runtimeInstallerState = RuntimePatchInstallerState.Failed;
                     throw;
@@ -276,12 +283,13 @@ namespace DeliveryTemperatureLimit
                         "runtime patch installation.");
                 }
 
-                return AuthorizeAndStartGameSession(game, patchPlan, game.GetInstanceID);
+                return AuthorizeAndStartGameSession(game, patchPlan, game.GetInstanceID, installedMoonoComparerPublication);
             }
         }
 
         private static bool AuthorizeAndStartGameSession(
-            Game game, DeliveryTemperatureRuntimePatchPlan patchPlan, Func<int> getGameInstanceId)
+            Game game, DeliveryTemperatureRuntimePatchPlan patchPlan, Func<int> getGameInstanceId,
+            HarmonyPublication? comparerPublication)
         {
             bool verifyMoono = patchPlan.AuthorityRequirements.Any(requirement => requirement.VerifiedYieldingPrefix != null);
             HarmonyRegistryBoundary? boundary = verifyMoono ? ResolveRegistryBoundary() : null;
@@ -309,7 +317,8 @@ namespace DeliveryTemperatureLimit
                         throw new HarmonyPatchContractViolationException(
                             "Could not capture and verify Moono pickup authority during game load.");
                     HarmonyRegistrySnapshot registry = boundary == null ? CaptureHarmonyRegistry() :
-                        ReadHarmonyRegistry(includeOtherKinds: true, discoverMoono: false, boundary, verifyPickupComparer: true);
+                        ReadHarmonyRegistry(includeOtherKinds: true, discoverMoono: false, boundary,
+                            verifyPickupPublications: true, comparerPublication);
                     patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry);
                 }
                 catch (HarmonyPatchContractViolationException exception)
@@ -338,7 +347,8 @@ namespace DeliveryTemperatureLimit
         }
 
         internal static HarmonyRegistrySnapshot CaptureHarmonyRegistry(
-            bool includeOtherKinds = false, bool discoverMoono = false, bool verifyPickupComparer = false)
+            bool includeOtherKinds = false, bool discoverMoono = false, bool verifyPickupPublications = false,
+            HarmonyPublication? comparerPublication = null)
         {
             HarmonyRegistryBoundary? boundary = ResolveRegistryBoundary();
             if (boundary != null)
@@ -346,14 +356,15 @@ namespace DeliveryTemperatureLimit
                 lock (boundary.Mutation)
                 lock (boundary.State)
                 lock (boundary.Detours)
-                    return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary, verifyPickupComparer);
+                    return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary, verifyPickupPublications, comparerPublication);
             }
 
-            return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary: null, verifyPickupComparer);
+            return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary: null, verifyPickupPublications, comparerPublication);
         }
 
         private static HarmonyRegistrySnapshot ReadHarmonyRegistry(
-            bool includeOtherKinds, bool discoverMoono, HarmonyRegistryBoundary? boundary, bool verifyPickupComparer = false)
+            bool includeOtherKinds, bool discoverMoono, HarmonyRegistryBoundary? boundary,
+            bool verifyPickupPublications = false, HarmonyPublication? comparerPublication = null)
         {
             var observed = new Dictionary<MethodBase, Patches>();
             foreach (MethodBase targetMethod in Harmony.GetAllPatchedMethods())
@@ -379,6 +390,7 @@ namespace DeliveryTemperatureLimit
             // Ordinary ONI uses the existing prefix evidence. Additional patch kinds
             // are needed only to prove the live Moono grouping exception.
             includeOtherKinds |= discoverMoono && prefixes.Any(MoonoFetchByCellCompatibility.IsGroupingRegistration);
+            bool innerPickupPublicationVerified = false;
             bool pickupComparerPublicationVerified = false;
             if (includeOtherKinds)
             {
@@ -398,16 +410,22 @@ namespace DeliveryTemperatureLimit
                     registrations.Add(target.Key, targetRegistrations.AsReadOnly());
                 }
 
-                if (verifyPickupComparer)
+                if (verifyPickupPublications)
                 {
-                    // The class-unpatch detour can precede its registry publication.
-                    // Capture the executing comparer's publication under these same locks.
-                    pickupComparerPublicationVerified = boundary.HasPublishedWrapper(
-                        KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget());
+                    // A class unpatch can change either executing method before
+                    // publishing the registry entries for that replacement.
+                    innerPickupPublicationVerified = boundary.HasPublishedWrapper(
+                        KleiPickupTemperatureGroupingPatches.ResolveFetchablesByPrefabIdUpdatePickupsTarget());
+                    // Moono's four callbacks never target the comparer. A later
+                    // publication there cannot inherit the batch's proof.
+                    pickupComparerPublicationVerified = comparerPublication is HarmonyPublication installedComparer &&
+                        boundary.IsCurrentPublication(
+                            KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget(), installedComparer);
                 }
             }
 
-            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations, pickupComparerPublicationVerified);
+            return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations,
+                innerPickupPublicationVerified, pickupComparerPublicationVerified);
         }
 
         private static void AddRegistrations(
@@ -1063,14 +1081,14 @@ namespace DeliveryTemperatureLimit
             Harmony harmony,
             HarmonyPatchContractBindingVerifier.VerifiedBindings
                 preparedPatches,
-            System.Action? verifyInstallation = null) =>
+            System.Action<IReadOnlyDictionary<MethodBase, HarmonyPublication?>>? verifyInstallation = null) =>
             ApplyPatchBatch(harmony, preparedPatches, RegisterHarmonyPatch, verifyInstallation);
 
         private static void ApplyPatchBatch(
             Harmony harmony,
             HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches,
-            System.Action<Harmony, HarmonyPatchContractBinding> register,
-            System.Action? verifyInstallation)
+            Func<Harmony, HarmonyPatchContractBinding, MethodInfo?> register,
+            System.Action<IReadOnlyDictionary<MethodBase, HarmonyPublication?>>? verifyInstallation)
         {
             var attemptedPatches = new List<(HarmonyPatchContractBinding Binding, Patch Expected, (object? Instance, bool IsApplied) PriorDetour)>(
                 preparedPatches.Count);
@@ -1109,19 +1127,21 @@ namespace DeliveryTemperatureLimit
                     RequireUnregistered(preparedPatch);
 
                     MethodBase target = preparedPatch.TargetMethod;
+                    if (!boundary.HasPublishedWrapper(target))
+                        throw new HarmonyPatchContractViolationException(
+                            "A Harmony publication on " + GetMethodDisplayName(target) + " is incomplete before registration.");
                     HarmonyPublication prior = boundary.ReadPublication(target);
                     attemptedPatches.Add((preparedPatch, DescribeExpectedBinding(harmony, preparedPatch),
                         prior.Detour));
-                    try
-                    {
-                        register(harmony, preparedPatch);
-                    }
-                    finally
-                    {
-                        boundary.TrackPublication(target, prior, publications);
-                    }
+                    // A throwing call may leave a nested actor's publication. Only
+                    // a returned replacement can attribute a registration to this call.
+                    MethodInfo? replacement = register(harmony, preparedPatch);
+                    if (replacement == null)
+                        publications[target] = null;
+                    else
+                        boundary.TrackPublication(target, prior, publications, replacement);
                 }
-                verifyInstallation?.Invoke();
+                verifyInstallation?.Invoke(publications);
             }
             catch (Exception installationException)
             {
@@ -1258,15 +1278,15 @@ namespace DeliveryTemperatureLimit
             }
         }
 
-        private static void RegisterHarmonyPatch(Harmony harmony, HarmonyPatchContractBinding binding)
+        private static MethodInfo? RegisterHarmonyPatch(Harmony harmony, HarmonyPatchContractBinding binding)
         {
             var method = new HarmonyMethod(binding.PatchMethod);
             switch (binding.PatchKind)
             {
-                case HarmonyPatchContractKind.Prefix: harmony.Patch(binding.TargetMethod, prefix: method); break;
-                case HarmonyPatchContractKind.Postfix: harmony.Patch(binding.TargetMethod, postfix: method); break;
-                case HarmonyPatchContractKind.Transpiler: harmony.Patch(binding.TargetMethod, transpiler: method); break;
-                case HarmonyPatchContractKind.Finalizer: harmony.Patch(binding.TargetMethod, finalizer: method); break;
+                case HarmonyPatchContractKind.Prefix: return harmony.Patch(binding.TargetMethod, prefix: method);
+                case HarmonyPatchContractKind.Postfix: return harmony.Patch(binding.TargetMethod, postfix: method);
+                case HarmonyPatchContractKind.Transpiler: return harmony.Patch(binding.TargetMethod, transpiler: method);
+                case HarmonyPatchContractKind.Finalizer: return harmony.Patch(binding.TargetMethod, finalizer: method);
                 default: throw new ArgumentOutOfRangeException(nameof(binding.PatchKind), binding.PatchKind,
                     "Unknown prepared Harmony patch kind.");
             }
@@ -1414,7 +1434,7 @@ namespace DeliveryTemperatureLimit
             Failed
         }
 
-        private readonly struct HarmonyPublication
+        internal readonly struct HarmonyPublication
         {
             internal HarmonyPublication(byte[]? metadata, (object? Instance, bool IsApplied) detour, int? version)
             {
@@ -1475,13 +1495,26 @@ namespace DeliveryTemperatureLimit
                 return new HarmonyPublication(metadata, ReadDetour(method), version);
             }
 
+            internal bool IsCurrentPublication(MethodBase method, HarmonyPublication expected)
+            {
+                try
+                {
+                    return State.TryGetValue(method, out byte[]? metadata) && ReferenceEquals(metadata, expected.Metadata) &&
+                        IsSameDetour(method, expected.Detour);
+                }
+                catch (Exception exception) when (PublicationEvidenceUnavailable(exception))
+                {
+                    return false;
+                }
+            }
+
             internal void TrackPublication(MethodBase method, HarmonyPublication prior,
-                Dictionary<MethodBase, HarmonyPublication?> publications)
+                Dictionary<MethodBase, HarmonyPublication?> publications, MethodInfo? replacement = null)
             {
                 try
                 {
                     HarmonyPublication current = ReadPublication(method);
-                    if (prior.IsSamePublication(current))
+                    if (replacement == null && prior.IsSamePublication(current))
                         return;
 
                     // Track one publication made by this call, beginning at the last
@@ -1489,7 +1522,7 @@ namespace DeliveryTemperatureLimit
                     if ((!publications.TryGetValue(method, out HarmonyPublication? last) ||
                         (last.HasValue && last.Value.IsSamePublication(prior))) &&
                         prior.Version is int version && version >= 0 && current.Version == (long)version + 1 &&
-                        current.Metadata != null && HasPublishedWrapper(method))
+                        current.Metadata != null && HasPublishedWrapper(method, replacement))
                     {
                         publications[method] = current;
                         return;
@@ -1505,11 +1538,11 @@ namespace DeliveryTemperatureLimit
             // Harmony records each actual replacement only after publishing its patch
             // info. A class unpatch can have changed the detour without reaching that
             // publication, even while the mutation, state and detour locks are held.
-            internal bool HasPublishedWrapper(MethodBase method)
+            internal bool HasPublishedWrapper(MethodBase method, MethodInfo? expectedReplacement = null)
             {
                 try
                 {
-                    return HasMatchingPublication(method);
+                    return HasMatchingPublication(method, expectedReplacement);
                 }
                 catch (Exception exception) when (PublicationEvidenceUnavailable(exception))
                 {
@@ -1517,17 +1550,18 @@ namespace DeliveryTemperatureLimit
                 }
             }
 
-            private bool HasMatchingPublication(MethodBase method)
+            private bool HasMatchingPublication(MethodBase method, MethodInfo? expectedReplacement)
             {
                 var detour = ReadDetour(method);
                 if (detour.Instance == null)
-                    return !State.ContainsKey(method);
+                    return expectedReplacement == null && !State.ContainsKey(method);
                 if (!detour.IsApplied || !State.ContainsKey(method))
                     return false;
 
                 var replacement = detourTarget.GetValue(detour.Instance) as MethodInfo;
                 var identifiable = replacement == null ? null : AccessTools.Identifiable(replacement) as MethodInfo;
-                if (identifiable == null)
+                if (identifiable == null || (expectedReplacement != null &&
+                    !Equals(identifiable, AccessTools.Identifiable(expectedReplacement))))
                     return false;
 
                 lock (publishedWrappers)

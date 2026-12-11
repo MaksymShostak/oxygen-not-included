@@ -66,7 +66,7 @@ public static class HarmonyRollbackProbe
         throw new InvalidOperationException("Stop the second fixture registration.");
     }
 
-    public static void RegisterAndThrowOnSecondTarget(Harmony harmony, object prepared)
+    public static MethodInfo RegisterAndThrowOnSecondTarget(Harmony harmony, object prepared)
     {
         var (target, method) = ReadBinding(prepared);
         var mutationLock = typeof(PatchProcessor).GetField("locker",
@@ -75,15 +75,17 @@ public static class HarmonyRollbackProbe
         var stateLock = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState")
             .GetField("state", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
         Require(Monitor.IsEntered(stateLock), "The batch permits a concurrent class unpatch to read attempted registrations.");
-        harmony.Patch(target, prefix: new HarmonyMethod(method));
         if (!Equals(target, Fixture(nameof(SecondTarget))))
-            return;
+            return harmony.Patch(target, prefix: new HarmonyMethod(method));
 
+        // A nested registration is the only publication before the call fails.
+        var nestedActor = new Harmony(harmony.Id);
+        nestedActor.Patch(target, prefix: new HarmonyMethod(method));
         sawThrowingRegistration = Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix));
-        throw new InvalidOperationException("The second fixture registration committed before throwing.");
+        throw new InvalidOperationException("The second fixture call threw after the nested registration.");
     }
 
-    public static void ReplacePrefixWithPostfix(Harmony harmony, object prepared)
+    public static MethodInfo ReplacePrefixWithPostfix(Harmony harmony, object prepared)
     {
         var (target, method) = ReadBinding(prepared);
         var patch = new HarmonyMethod(method);
@@ -93,7 +95,7 @@ public static class HarmonyRollbackProbe
         throw new InvalidOperationException("A reentrant fixture changed the patch kind.");
     }
 
-    public static void InstallPrefixWithDifferentPriority(Harmony harmony, object prepared)
+    public static MethodInfo InstallPrefixWithDifferentPriority(Harmony harmony, object prepared)
     {
         var (target, method) = ReadBinding(prepared);
         harmony.Patch(target, prefix: new HarmonyMethod(method));
@@ -102,7 +104,7 @@ public static class HarmonyRollbackProbe
         throw new InvalidOperationException("A reentrant fixture changed the patch priority.");
     }
 
-    public static void DetourAndThrowBeforePublication(Harmony harmony, object prepared)
+    public static MethodInfo DetourAndThrowBeforePublication(Harmony harmony, object prepared)
     {
         var (target, method) = ReadBinding(prepared);
         var pending = new PatchInfo();
@@ -164,7 +166,7 @@ public static class HarmonyRollbackProbe
         }
 
         void InstallWithReadback(Action readback, params object[] bindings) =>
-            apply.Invoke(null, new[] { own, VerifyBindings(bindings), readback });
+            apply.Invoke(null, new[] { own, VerifyBindings(bindings), readback == null ? null : (Action<object>)(_ => readback()) });
         void Install(params object[] bindings) => InstallWithReadback(null, bindings);
         Exception ExpectRefusal(string scenario, Action operation)
         {
@@ -204,12 +206,13 @@ public static class HarmonyRollbackProbe
         object secondAddition = Bind(nameof(SecondTarget), nameof(CurrentPrefix), "Prefix");
         var register = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType,
             Fixture(nameof(RegisterAndThrowOnSecondTarget)));
-        ExpectRefusal("a throw after registration", () =>
+        Exception throwing = ExpectRefusal("a throw after a nested registration", () =>
             applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), register, null }));
         Require(sawThrowingRegistration, "The throwing call did not leave a registration.");
         Require(!Has(nameof(FirstTarget), CandidateOwner, nameof(CurrentPrefix)) &&
-            !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
-            "A registration survived when Harmony threw after committing it.");
+            Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)) && throwing.Message.Contains("require a fresh process"),
+            "Rollback must remove the proven prior registration and retain the ambiguous nested one.");
+        own.Unpatch(Fixture(nameof(SecondTarget)), Fixture(nameof(CurrentPrefix)));
 
         bool readbackObserved = false;
         ExpectRefusal("readback", () => InstallWithReadback(() =>
@@ -275,6 +278,11 @@ public static class HarmonyRollbackProbe
         Require(InterruptedTarget() == 30 && Harmony.GetPatchInfo(interrupted) == null &&
             unfinished.Message.Contains("require a fresh process"),
             "A failed call with a live detour and absent metadata was reported as clean rollback.");
+        Exception pendingPublication = ExpectRefusal("registration on an unpublished target", () =>
+            Install(Bind(nameof(InterruptedTarget), nameof(CurrentPrefix), "Prefix")));
+        Require(pendingPublication.Message.Contains("incomplete before registration") &&
+            InterruptedTarget() == 30 && Harmony.GetPatchInfo(interrupted) == null,
+            "Installation rebuilt an unpublished target from the stale registry.");
         own.Unpatch(interrupted, replaceResult);
 
         var completedTarget = Fixture(nameof(CompletedTarget));
@@ -309,7 +317,7 @@ public static class HarmonyRollbackProbe
             .GetMethod("VerifyInstalledBindings", flags);
         var capture = installer.GetMethod("CaptureHarmonyRegistry", flags);
         object oneBinding = VerifyBindings(Bind(nameof(SecondTarget), nameof(EarlierPrefix), "Prefix"));
-        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false, false }) });
+        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false, false, null }) });
         var earlier = new HarmonyMethod(Fixture(nameof(EarlierPrefix)));
         productHarmony.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
         CheckReadback();
@@ -410,7 +418,7 @@ public static class HarmonyRollbackProbe
 
         bool IsVetoPatched()
         {
-            var registry = collect.Invoke(null, new object[] { false, false, false });
+            var registry = collect.Invoke(null, new object[] { false, false, false, null });
             var snapshot = (System.Collections.IEnumerable)registry.GetType()
                 .GetProperty("ActivePrefixes", BindingFlags.Instance | hidden).GetValue(registry);
             var registration = snapshot.Cast<object>().Single(descriptor =>
