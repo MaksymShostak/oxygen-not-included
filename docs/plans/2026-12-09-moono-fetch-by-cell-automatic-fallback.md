@@ -457,6 +457,31 @@ Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of 
   Validation is pending until the intended revision includes the workflow on public `main`, the pinned private build references are available to it, and the Supercooled job actually finishes on that SHA.
   [Repository testing policy](../../AGENTS.md)
 
+#### Disposition of the native review of `298b575`
+
+- **Open inner pickup authority decision.**
+  Two class unpatches can publish the inner wrapper and registry metadata in different orders.
+  The wrapper-to-original map can recognize either wrapper without identifying the matching registry publication.
+  The current guard catches a replacement that has yet to be published.
+  It cannot pair the active inner wrapper with the verified registrations after both publications complete.
+  Clean Moono removal legitimately republishes the inner wrapper, so pinning the installation wrapper there would also refuse that supported case.
+  Slice 002 remains open pending maintainer agreement on a narrowly scoped source of publication evidence.
+  [Installer](../../mods/delivery-temperature-limit-supercooled/Source/RuntimePatchInstallation/DeliveryTemperatureRuntimePatchInstaller.cs)
+- **Unpublished dispatcher or decision callback.**
+  Capture publication evidence for the exact dispatcher and named callbacks under the same Harmony monitors.
+  The dispatcher remains in scope after Moono removal, and the named callbacks are checked while the retained proof relies on them.
+  The regression supplies incomplete detour evidence through the observed registry and requires the colony-scoped refusal.
+  [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs)
+- **Hosted probe startup and fixture isolation.**
+  Resolve Harmony in the non-inlined probe path after the assembly resolver is active.
+  Give the synthetic authority matrix an independent fixture module to avoid candidate-module collisions with parallel tests.
+  The released-host probe continues to inspect the exact five production bindings.
+  [Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs) · [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs)
+- **Hosted evidence pending.**
+  GitHub reached the Supercooled job for `7582b42` and reported that the private reference feed lacked `766861.0.0`.
+  This attempt stopped at reference acquisition, leaving runtime verification pending.
+  [GitHub Actions attempt](https://github.com/MaksymShostak/oxygen-not-included/actions/runs/48766504372/job/149919633877)
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

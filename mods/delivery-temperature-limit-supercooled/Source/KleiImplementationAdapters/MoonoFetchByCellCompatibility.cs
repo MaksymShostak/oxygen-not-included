@@ -23,6 +23,7 @@ namespace DeliveryTemperatureLimit
             DeclaredStatic | BindingFlags.Instance;
 
         private readonly ActiveHarmonyPrefixDescriptor registration;
+        private readonly MethodInfo dispatcher;
         private readonly MethodInfo managerPrefix;
         private readonly MethodInfo managerPostfix;
         private readonly MethodInfo groupPostfix;
@@ -31,13 +32,15 @@ namespace DeliveryTemperatureLimit
         private readonly FieldInfo active;
         private readonly int off;
         private readonly HashSet<int> proofMethodTokens;
+        private readonly IReadOnlyList<MethodBase> decisionMethods;
 
         private MoonoFetchByCellCompatibility(
-            ActiveHarmonyPrefixDescriptor registration, MethodInfo managerPrefix, MethodInfo managerPostfix,
+            ActiveHarmonyPrefixDescriptor registration, MethodInfo dispatcher, MethodInfo managerPrefix, MethodInfo managerPostfix,
             MethodInfo groupPostfix, MethodInfo check, FieldInfo state, FieldInfo active, int off,
             HashSet<MethodBase> proofMethods)
         {
             this.registration = registration;
+            this.dispatcher = dispatcher;
             this.managerPrefix = managerPrefix;
             this.managerPostfix = managerPostfix;
             this.groupPostfix = groupPostfix;
@@ -46,6 +49,7 @@ namespace DeliveryTemperatureLimit
             this.active = active;
             this.off = off;
             proofMethodTokens = new HashSet<int>(proofMethods.Select(method => method.MetadataToken));
+            decisionMethods = new MethodBase[] { registration.PrefixMethod, groupPostfix, managerPrefix, managerPostfix, check };
         }
 
         internal static VerifiedYieldingPrefix? Prepare(
@@ -68,7 +72,8 @@ namespace DeliveryTemperatureLimit
                 return null;
             MoonoFetchByCellCompatibility? proof = TryInspect(candidate);
             return proof == null ? null : new VerifiedYieldingPrefix(candidate,
-                (stage, prefixPresent, registry) => proof.VerifyLive(stage, prefixPresent, registry, bindings));
+                (stage, prefixPresent, registry) => proof.VerifyLive(stage, prefixPresent, registry, bindings),
+                Array.AsReadOnly(proof.decisionMethods.Append(proof.dispatcher).ToArray()));
         }
 
         internal static bool IsGroupingRegistration(ActiveHarmonyPrefixDescriptor registration)
@@ -107,6 +112,8 @@ namespace DeliveryTemperatureLimit
 
                 MethodInfo? managerPrefix = PrivateMethod(tweak, "ManagerPre", typeof(void),
                     typeof(FetchManager), typeof(Navigator));
+                MethodInfo? dispatcher = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
+                    new[] { typeof(Navigator), typeof(WorkerBase) });
                 MethodInfo? managerPostfix = PrivateMethod(tweak, "ManagerPost", typeof(void), typeof(FetchManager));
                 MethodInfo? groupPostfix = PrivateMethod(tweak, "GroupPost", typeof(void),
                     typeof(FetchManager.FetchablesByPrefabId), typeof(Navigator));
@@ -115,7 +122,7 @@ namespace DeliveryTemperatureLimit
                 FieldInfo? active = tweak.GetField("active", DeclaredStatic);
                 Type? stateType = tweak.GetNestedType("State", BindingFlags.NonPublic);
                 var inspectedMethods = new HashSet<MethodBase>();
-                if (managerPrefix == null || managerPostfix == null || groupPostfix == null || check == null ||
+                if (dispatcher == null || managerPrefix == null || managerPostfix == null || groupPostfix == null || check == null ||
                     !HasNames(managerPrefix, "__instance", "navigator") || !HasNames(managerPostfix, "__instance") ||
                     !HasNames(groupPostfix, "__instance", "worker_navigator") ||
                     state == null || active == null || !state.IsPrivate || !active.IsPrivate ||
@@ -138,7 +145,7 @@ namespace DeliveryTemperatureLimit
                         return null;
                 }
 
-                return new MoonoFetchByCellCompatibility(registration, managerPrefix, managerPostfix,
+                return new MoonoFetchByCellCompatibility(registration, dispatcher, managerPrefix, managerPostfix,
                     groupPostfix, check, state, active, off, inspectedMethods);
             }
             catch (Exception exception) when (EvidenceUnavailable(exception))
@@ -167,14 +174,13 @@ namespace DeliveryTemperatureLimit
                         "the executing pickup comparer no longer matches the installed Harmony publication");
             }
 
-            MethodInfo? outer = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
-                new[] { typeof(Navigator), typeof(WorkerBase) });
-            if (outer == null)
-                throw Refused(registration.TargetMethod, "the outer pickup dispatcher was unavailable");
+            RequireConfirmedPublication(dispatcher);
 
-            bool callbacksRemain = VerifyRegistrations(outer, registry, prefixPresent);
+            bool callbacksRemain = VerifyRegistrations(dispatcher, registry, prefixPresent);
             if (!callbacksRemain)
                 return;
+            foreach (MethodBase method in decisionMethods)
+                RequireConfirmedPublication(method);
             if (!DeliveryTemperatureRuntimePatchInstaller.HasUniqueLoadedPatchModule(registration.PrefixMethod.Module))
                 throw Refused(registration.TargetMethod, "Moono's callback module is ambiguous in the loaded assemblies");
 
@@ -196,6 +202,12 @@ namespace DeliveryTemperatureLimit
             }
 
             throw Refused(registration.TargetMethod, "Moono's pickup callbacks have yet to yield");
+
+            void RequireConfirmedPublication(MethodBase method)
+            {
+                if (!registry.HasConfirmedProofPublication(method))
+                    throw Refused(method, "the live detour state for the Moono decision could not be verified");
+            }
         }
 
         private bool VerifyRegistrations(MethodBase outer, HarmonyRegistrySnapshot registry, bool prefixPresent)

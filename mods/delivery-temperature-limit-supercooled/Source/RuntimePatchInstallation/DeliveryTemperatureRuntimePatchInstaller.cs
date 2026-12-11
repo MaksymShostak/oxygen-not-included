@@ -196,7 +196,8 @@ namespace DeliveryTemperatureLimit
                         VerifiedYieldingPrefix? yieldingPrefix = patchPlan.AuthorityRequirements
                             .Select(requirement => requirement.VerifiedYieldingPrefix)
                             .SingleOrDefault(prefix => prefix != null);
-                        startupRegistry = ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null, discoverMoono: true, startupBoundary);
+                        startupRegistry = ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null, discoverMoono: true,
+                            startupBoundary, yieldingPrefix: yieldingPrefix);
                         startupActivePrefixes = startupRegistry.ActivePrefixes;
                         patchPlan.VerifySelectedAuthority(startupActivePrefixes, registry: startupRegistry);
                         HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches = PrepareSelectedRuntimePatches(patchPlan);
@@ -211,7 +212,7 @@ namespace DeliveryTemperatureLimit
                                 publications.TryGetValue(comparer, out comparerPublication);
                                 HarmonyRegistrySnapshot installedRegistry = ReadHarmonyRegistry(
                                     includeOtherKinds: true, discoverMoono: false, startupBoundary,
-                                    verifyPickupPublications: true, comparerPublication);
+                                    verifyPickupPublications: true, comparerPublication, yieldingPrefix);
                                 patchPlan.VerifySelectedAuthority(installedRegistry.ActivePrefixes,
                                     RuntimeAuthorityVerificationStage.AfterInstallation, installedRegistry);
                                 if (installedRegistry.ActivePrefixes.Any(prefix => prefix.IsSameRegistration(yieldingPrefix.Registration)))
@@ -291,7 +292,9 @@ namespace DeliveryTemperatureLimit
             Game game, DeliveryTemperatureRuntimePatchPlan patchPlan, Func<int> getGameInstanceId,
             HarmonyPublication? comparerPublication)
         {
-            bool verifyMoono = patchPlan.AuthorityRequirements.Any(requirement => requirement.VerifiedYieldingPrefix != null);
+            VerifiedYieldingPrefix? yieldingPrefix = patchPlan.AuthorityRequirements
+                .Select(requirement => requirement.VerifiedYieldingPrefix).SingleOrDefault(prefix => prefix != null);
+            bool verifyMoono = yieldingPrefix != null;
             HarmonyRegistryBoundary? boundary = verifyMoono ? ResolveRegistryBoundary() : null;
             HarmonyPatchContractViolationException? refusal = null;
             bool authorized;
@@ -318,7 +321,7 @@ namespace DeliveryTemperatureLimit
                             "Could not capture and verify Moono pickup authority during game load.");
                     HarmonyRegistrySnapshot registry = boundary == null ? CaptureHarmonyRegistry() :
                         ReadHarmonyRegistry(includeOtherKinds: true, discoverMoono: false, boundary,
-                            verifyPickupPublications: true, comparerPublication);
+                            verifyPickupPublications: true, comparerPublication, yieldingPrefix);
                     patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry);
                 }
                 catch (HarmonyPatchContractViolationException exception)
@@ -348,7 +351,7 @@ namespace DeliveryTemperatureLimit
 
         internal static HarmonyRegistrySnapshot CaptureHarmonyRegistry(
             bool includeOtherKinds = false, bool discoverMoono = false, bool verifyPickupPublications = false,
-            HarmonyPublication? comparerPublication = null)
+            HarmonyPublication? comparerPublication = null, VerifiedYieldingPrefix? yieldingPrefix = null)
         {
             HarmonyRegistryBoundary? boundary = ResolveRegistryBoundary();
             if (boundary != null)
@@ -356,15 +359,18 @@ namespace DeliveryTemperatureLimit
                 lock (boundary.Mutation)
                 lock (boundary.State)
                 lock (boundary.Detours)
-                    return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary, verifyPickupPublications, comparerPublication);
+                    return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary, verifyPickupPublications,
+                        comparerPublication, yieldingPrefix);
             }
 
-            return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary: null, verifyPickupPublications, comparerPublication);
+            return ReadHarmonyRegistry(includeOtherKinds, discoverMoono, boundary: null, verifyPickupPublications,
+                comparerPublication, yieldingPrefix);
         }
 
         private static HarmonyRegistrySnapshot ReadHarmonyRegistry(
             bool includeOtherKinds, bool discoverMoono, HarmonyRegistryBoundary? boundary,
-            bool verifyPickupPublications = false, HarmonyPublication? comparerPublication = null)
+            bool verifyPickupPublications = false, HarmonyPublication? comparerPublication = null,
+            VerifiedYieldingPrefix? yieldingPrefix = null)
         {
             var observed = new Dictionary<MethodBase, Patches>();
             foreach (MethodBase targetMethod in Harmony.GetAllPatchedMethods())
@@ -392,6 +398,7 @@ namespace DeliveryTemperatureLimit
             includeOtherKinds |= discoverMoono && prefixes.Any(MoonoFetchByCellCompatibility.IsGroupingRegistration);
             bool innerPickupPublicationVerified = false;
             bool pickupComparerPublicationVerified = false;
+            HashSet<MethodBase>? confirmedProofPublications = null;
             if (includeOtherKinds)
             {
                 if (boundary == null)
@@ -410,6 +417,14 @@ namespace DeliveryTemperatureLimit
                     registrations.Add(target.Key, targetRegistrations.AsReadOnly());
                 }
 
+                if (yieldingPrefix != null)
+                {
+                    confirmedProofPublications = new HashSet<MethodBase>();
+                    foreach (MethodBase method in yieldingPrefix.PublicationWatchTargets)
+                        if (boundary.HasPublishedWrapper(method))
+                            confirmedProofPublications.Add(method);
+                }
+
                 if (verifyPickupPublications)
                 {
                     // A class unpatch can change either executing method before
@@ -425,7 +440,7 @@ namespace DeliveryTemperatureLimit
             }
 
             return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations,
-                innerPickupPublicationVerified, pickupComparerPublicationVerified);
+                innerPickupPublicationVerified, pickupComparerPublicationVerified, confirmedProofPublications);
         }
 
         private static void AddRegistrations(

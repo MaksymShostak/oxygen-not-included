@@ -13,23 +13,29 @@ namespace DeliveryTemperatureLimit
     internal sealed class HarmonyRegistrySnapshot
     {
         private readonly IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget;
+        private readonly HashSet<MethodBase>? confirmedProofPublications;
 
         internal HarmonyRegistrySnapshot(
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
             IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget,
             bool innerPickupPublicationVerified,
-            bool pickupComparerPublicationVerified)
+            bool pickupComparerPublicationVerified,
+            HashSet<MethodBase>? confirmedProofPublications)
         {
             ActivePrefixes = activePrefixes;
             this.byTarget = byTarget;
             InnerPickupPublicationVerified = innerPickupPublicationVerified;
             PickupComparerPublicationVerified = pickupComparerPublicationVerified;
+            this.confirmedProofPublications = confirmedProofPublications;
         }
 
         internal IReadOnlyList<ActiveHarmonyPrefixDescriptor> ActivePrefixes { get; }
         internal bool InnerPickupPublicationVerified { get; }
         internal bool PickupComparerPublicationVerified { get; }
         internal IEnumerable<MethodBase> Targets => byTarget.Keys;
+
+        internal bool HasConfirmedProofPublication(MethodBase method) =>
+            confirmedProofPublications?.Contains(method) == true;
 
 
         internal IReadOnlyList<HarmonyRegistration> Read(MethodBase target) =>

@@ -136,10 +136,26 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         var prepared = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(bindingType))!;
         ProductType("DeliveryTemperatureRuntimePatchInstaller")
             .GetMethod("PrepareKleiPickupTemperatureGroupingPatches", HiddenStatic)!.Invoke(null, [prepared]);
-        object[] bindings = prepared.Cast<object>().ToArray();
         var bindingTarget = bindingType.GetProperty("TargetMethod", HiddenInstance)!;
         var bindingMethod = bindingType.GetProperty("PatchMethod", HiddenInstance)!;
         var bindingKind = bindingType.GetProperty("PatchKind", HiddenInstance)!;
+
+        // Other tests can load the candidate DLL in their own contexts. Give this
+        // metadata-only fixture callbacks with a module identity unique to this test.
+        const string callbackAssembly = "SupercooledPickupPublicationFixture";
+        var fixtureCallbacks = AssemblyBuilder.DefineDynamicAssembly(new(callbackAssembly), AssemblyBuilderAccess.Run)
+            .DefineDynamicModule(callbackAssembly)
+            .DefineType("PickupPublicationCallbacks", TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        var preparedBindings = prepared.Cast<object>().Select(binding => (
+            Target: (MethodBase)bindingTarget.GetValue(binding)!,
+            Name: ((MethodInfo)bindingMethod.GetValue(binding)!).Name,
+            Kind: bindingKind.GetValue(binding)!)).ToArray();
+        foreach (var binding in preparedBindings)
+            Define(fixtureCallbacks, binding.Name, typeof(void)).GetILGenerator().Emit(OpCodes.Ret);
+        Type callbacks = fixtureCallbacks.CreateType()!;
+        object[] bindings = preparedBindings.Select(binding => Construct("HarmonyPatchContractBinding",
+            binding.Target, callbacks.GetMethod(binding.Name, HiddenStatic)!, binding.Kind)).ToArray();
+
         object[] inner = bindings.Where(binding => Equals(bindingTarget.GetValue(binding), target))
             .Select(Registration).ToArray();
         var comparer = bindings.Single(binding => !Equals(bindingTarget.GetValue(binding), target));
@@ -151,7 +167,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
                 innerPickupPublicationVerified: innerVerified, pickupComparerPublicationVerified: comparerVerified,
                 comparer: (comparerTarget, Registration(comparer)));
         object Registration(object binding) => Construct("HarmonyRegistration", bindingMethod.GetValue(binding)!,
-            "MaksymShostak.DeliveryTemperatureLimit", bindingKind.GetValue(binding)!, 0);
+            ProductOwner, bindingKind.GetValue(binding)!, 0);
 
         VerifyLive(proof, ObservePublications(innerVerified: true, comparerVerified: true),
             prefixPresent: false, bindings: selected);
@@ -163,6 +179,32 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         await Assert.That(reason.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
         await Assert.That(reason.Message).Contains(unresolvedTarget);
         await Assert.That(reason.Message).Contains("Harmony publication");
+        await AssertScopedGameWarning(reason);
+    }
+
+    [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
+    [Arguments(true, "FetchManager.UpdatePickups")]
+    [Arguments(false, "FetchByCell.GroupPre")]
+    public async Task UnpublishedDetourInTheYieldingProofRefusesOnlyTheAffectedColony(bool onDispatcher, string expectedTarget)
+    {
+        MethodInfo group = ResolveGroupTarget();
+        Type moono = EmitHost(group, "MoonoFixtureUnpublishedDecision" + onDispatcher);
+        SetOff(moono);
+        object proof = Inspect(Describe(group, moono))!;
+        var (binding, registration) = ObserveInstalledBinding(group, moono);
+        Array selected = ProductArray("HarmonyPatchContractBinding", binding);
+        MethodBase unpublished = onDispatcher ? ResolveDispatcher(group) : moono.GetMethod("GroupPre", HiddenStatic)!;
+        VerifyLive(proof, MakeRegistry(group, moono, groupExtras: [registration], includeCallbacks: !onDispatcher),
+            prefixPresent: !onDispatcher, bindings: selected);
+
+        object observed = MakeRegistry(group, moono, groupExtras: [registration], includeCallbacks: !onDispatcher,
+            unconfirmedProofMethod: unpublished);
+        var refused = await Assert.That(() => VerifyLive(proof, observed, prefixPresent: !onDispatcher, bindings: selected))
+            .ThrowsExactly<TargetInvocationException>();
+        Exception reason = refused!.InnerException!;
+        await Assert.That(reason.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
+        await Assert.That(reason.Message).Contains(expectedTarget);
+        await Assert.That(reason.Message).Contains("live detour state");
         await AssertScopedGameWarning(reason);
     }
 
@@ -389,12 +431,10 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     private static object MakeRegistry(
         MethodInfo groupTarget, Type fixture, object[]? groupExtras = null, object[]? managerExtras = null,
         bool includeCallbacks = true, bool innerPickupPublicationVerified = true,
-        bool pickupComparerPublicationVerified = true, (MethodBase Target, object Registration)? comparer = null)
+        bool pickupComparerPublicationVerified = true, (MethodBase Target, object Registration)? comparer = null,
+        MethodBase? unconfirmedProofMethod = null)
     {
-        Type fetchManager = groupTarget.DeclaringType!.DeclaringType!;
-        Type navigator = groupTarget.GetParameters()[0].ParameterType;
-        Type worker = fetchManager.Assembly.GetType("WorkerBase", throwOnError: true)!;
-        MethodInfo managerTarget = fetchManager.GetMethod("UpdatePickups", [navigator, worker])!;
+        MethodInfo managerTarget = ResolveDispatcher(groupTarget);
         Type patchList = typeof(IReadOnlyList<>).MakeGenericType(ProductType("HarmonyRegistration"));
         var table = (IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(
             typeof(MethodBase), patchList))!;
@@ -410,9 +450,22 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         table[managerTarget] = ProductArray("HarmonyRegistration", [..managerCallbacks, ..(managerExtras ?? [])]);
         if (comparer is { } observedComparer)
             table[observedComparer.Target] = ProductArray("HarmonyRegistration", observedComparer.Registration);
+        var confirmed = new HashSet<MethodBase> { managerTarget };
+        foreach (string method in new[] { "GroupPre", "GroupPost", "ManagerPre", "ManagerPost", "Check" })
+            confirmed.Add(fixture.GetMethod(method, HiddenStatic)!);
+        if (unconfirmedProofMethod != null)
+            confirmed.Remove(unconfirmedProofMethod);
         return Construct("HarmonyRegistrySnapshot",
             ProductArray("ActiveHarmonyPrefixDescriptor", includeCallbacks ? [Describe(groupTarget, fixture)] : []),
-            table, innerPickupPublicationVerified, pickupComparerPublicationVerified);
+            table, innerPickupPublicationVerified, pickupComparerPublicationVerified, confirmed);
+    }
+
+    private static MethodInfo ResolveDispatcher(MethodInfo groupTarget)
+    {
+        Type fetchManager = groupTarget.DeclaringType!.DeclaringType!;
+        Type navigator = groupTarget.GetParameters()[0].ParameterType;
+        Type worker = fetchManager.Assembly.GetType("WorkerBase", throwOnError: true)!;
+        return fetchManager.GetMethod("UpdatePickups", [navigator, worker])!;
     }
 
     private static void VerifyLive(object proof, object registry, bool prefixPresent = true, Array? bindings = null)

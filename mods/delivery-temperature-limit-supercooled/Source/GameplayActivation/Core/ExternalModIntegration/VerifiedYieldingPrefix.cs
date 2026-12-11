@@ -1,6 +1,8 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 
 namespace DeliveryTemperatureLimit
 {
@@ -21,13 +23,16 @@ namespace DeliveryTemperatureLimit
 
         internal VerifiedYieldingPrefix(
             ActiveHarmonyPrefixDescriptor registration,
-            Action<RuntimeAuthorityVerificationStage, bool, HarmonyRegistrySnapshot?> verify)
+            Action<RuntimeAuthorityVerificationStage, bool, HarmonyRegistrySnapshot?> verify,
+            IReadOnlyList<MethodBase>? publicationWatchTargets = null)
         {
             Registration = registration ?? throw new ArgumentNullException(nameof(registration));
             this.verify = verify ?? throw new ArgumentNullException(nameof(verify));
+            PublicationWatchTargets = publicationWatchTargets ?? Array.Empty<MethodBase>();
         }
 
         internal ActiveHarmonyPrefixDescriptor Registration { get; }
+        internal IReadOnlyList<MethodBase> PublicationWatchTargets { get; }
 
         internal void Verify(RuntimeAuthorityVerificationStage stage, bool prefixPresent, HarmonyRegistrySnapshot? registry) =>
             verify(stage, prefixPresent, registry);

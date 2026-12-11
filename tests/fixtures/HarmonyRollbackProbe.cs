@@ -317,7 +317,7 @@ public static class HarmonyRollbackProbe
             .GetMethod("VerifyInstalledBindings", flags);
         var capture = installer.GetMethod("CaptureHarmonyRegistry", flags);
         object oneBinding = VerifyBindings(Bind(nameof(SecondTarget), nameof(EarlierPrefix), "Prefix"));
-        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false, false, null }) });
+        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false, false, null, null }) });
         var earlier = new HarmonyMethod(Fixture(nameof(EarlierPrefix)));
         productHarmony.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
         CheckReadback();
@@ -418,7 +418,7 @@ public static class HarmonyRollbackProbe
 
         bool IsVetoPatched()
         {
-            var registry = collect.Invoke(null, new object[] { false, false, false, null });
+            var registry = collect.Invoke(null, new object[] { false, false, false, null, null });
             var snapshot = (System.Collections.IEnumerable)registry.GetType()
                 .GetProperty("ActivePrefixes", BindingFlags.Instance | hidden).GetValue(registry);
             var registration = snapshot.Cast<object>().Single(descriptor =>

@@ -56,15 +56,17 @@ internal static class MoonoRegistryProbe
         RequireLoadedFrom(product, args[1]);
         RequireLoadedFrom(moono, args[2]);
         RequireLoadedFrom(gameAssembly, Path.Combine(managedDirectory, "Assembly-CSharp.dll"));
-        RequireLoadedFrom(typeof(Harmony).Assembly, Path.Combine(managedDirectory, "0Harmony.dll"));
-        Run(product, moono, gameAssembly, releaseEngineDirectory != null);
+        Run(product, moono, gameAssembly, Path.Combine(managedDirectory, "0Harmony.dll"),
+            releaseEngineDirectory != null);
         if (releaseEngineDirectory != null)
             Console.WriteLine("ONI fixture release runtime " + Environment.Version);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Run(Assembly product, Assembly moono, Assembly gameAssembly, bool useReleaseEngine)
+    private static void Run(
+        Assembly product, Assembly moono, Assembly gameAssembly, string harmonyPath, bool useReleaseEngine)
     {
+        RequireLoadedFrom(typeof(Harmony).Assembly, harmonyPath);
         Type tweak = moono.GetType("OniMoono.GameTweaks.FetchByCell", throwOnError: true);
         Type game = gameAssembly.GetType("FetchManager", throwOnError: true);
         Type navigator = game.Assembly.GetType("Navigator", throwOnError: true);
@@ -130,8 +132,9 @@ internal static class MoonoRegistryProbe
             }), "Expected the exact five Klei pickup bindings.");
 
         object comparerPublication = null;
+        object yielding = null;
         var comparerTarget = (MethodBase)bindingTarget.GetValue(bindings[bindings.Count - 1]);
-        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false, true, comparerPublication);
+        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false, true, comparerPublication, yielding);
         Type compatibility = ProductType(product, "MoonoFetchByCellCompatibility");
         object PrepareFromCurrentRegistry()
         {
@@ -150,7 +153,7 @@ internal static class MoonoRegistryProbe
             "Reading Moono's original callback invoked a foreign transpiler factory.");
         foreign.Unpatch(managerPrefix, proofTranspilerFactory);
 
-        object yielding = PrepareFromCurrentRegistry();
+        yielding = PrepareFromCurrentRegistry();
         Require(yielding != null, "Structural proof refused the released Moono methods.");
         Type stageType = ProductType(product, "RuntimeAuthorityVerificationStage");
         object before = Enum.Parse(stageType, "BeforeInstallation");
