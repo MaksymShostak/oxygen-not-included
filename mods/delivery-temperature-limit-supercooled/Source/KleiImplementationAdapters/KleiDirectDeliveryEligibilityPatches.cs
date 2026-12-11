@@ -64,7 +64,7 @@ namespace DeliveryTemperatureLimit
                 ResolveFetchAreaChoreStatesInstanceBeginTarget();
             ILGenerator beginGenerator;
             List<CodeInstruction> beginInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     beginTarget,
                     out beginGenerator);
             _ = beginGenerator;
@@ -119,7 +119,7 @@ namespace DeliveryTemperatureLimit
                 ResolveClearableManagerEvaluateFetchRangeTarget();
             ILGenerator clearableGenerator;
             List<CodeInstruction> clearableInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     clearableTarget,
                     out clearableGenerator);
             _ = clearableGenerator;
@@ -132,7 +132,7 @@ namespace DeliveryTemperatureLimit
                 ResolveFetchAreaChoreStatesInstanceBeginTarget();
             ILGenerator beginGenerator;
             List<CodeInstruction> beginInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     beginTarget,
                     out beginGenerator);
             _ = beginGenerator;
@@ -145,7 +145,7 @@ namespace DeliveryTemperatureLimit
                 ResolveFetchAreaChoreCandidateDelegateTarget();
             ILGenerator candidateDelegateGenerator;
             List<CodeInstruction> candidateDelegateInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     candidateDelegateTarget,
                     out candidateDelegateGenerator);
             _ = candidateDelegateGenerator;

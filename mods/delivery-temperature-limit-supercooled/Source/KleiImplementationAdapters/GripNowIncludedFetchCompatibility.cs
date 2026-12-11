@@ -69,7 +69,7 @@ namespace DeliveryTemperatureLimit
                 return false;
             }
 
-            List<CodeInstruction> code = PatchProcessor.GetOriginalInstructions(method, out _);
+            List<CodeInstruction> code = DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(method, out _);
             if (code.Count != VetoInstructions.Length)
             {
                 return false;

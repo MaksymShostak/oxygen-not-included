@@ -329,6 +329,10 @@ namespace DeliveryTemperatureLimit
                 if (verifiedModules.Add(module) && !DeliveryTemperatureRuntimePatchInstaller.HasUniqueLoadedPatchModule(module))
                     throw Refused(binding.TargetMethod, "Supercooled's callback module is ambiguous in the loaded assemblies");
 
+                if (binding.PatchKind == HarmonyPatchContractKind.Transpiler && registry.Read(binding.TargetMethod)
+                    .Any(patch => patch.Kind == HarmonyPatchContractKind.Transpiler && !Equals(patch.Method, binding.PatchMethod)))
+                    throw Refused(binding.TargetMethod, "a foreign transpiler can change the verified pickup grouping");
+
                 HarmonyRegistration[] matching = registry.Read(binding.TargetMethod)
                     .Where(patch => Equals(patch.Method, binding.PatchMethod)).Take(2).ToArray();
                 if (matching.Length != 1 || matching[0].Owner != DeliveryTemperatureRuntimePatchInstaller.HarmonyOwner ||

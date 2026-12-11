@@ -385,6 +385,17 @@ internal static class MoonoRegistryProbe
             receipts = fixturePublisher;
         }
 
+        foreign.Patch(target, transpiler: new HarmonyMethod(foreignTranspiler));
+        try
+        {
+            RequireRefusal(after, true, "foreign transpiler", "verified pickup grouping");
+        }
+        finally
+        {
+            foreign.Unpatch(target, foreignTranspiler);
+        }
+        Check(after, true);
+
         MethodInfo offTarget = typeof(MoonoRegistryProbe).GetMethod(nameof(OffTarget), HiddenStatic);
         MethodInfo offTargetFactory = typeof(MoonoRegistryProbe).GetMethod(nameof(OffTargetPostfixFactory), HiddenStatic);
         offTargetFactoryResult = observe;
@@ -465,7 +476,7 @@ internal static class MoonoRegistryProbe
         if (useReleaseEngine)
         {
             Require((bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", admittedColony, absentPrefixPlan,
-                (Func<int>)(() => admittedId), null, receipts, true, null), "The ordinary game-load gate refused clean Moono removal.");
+                (Func<int>)(() => admittedId), comparerPublication, receipts, true, null), "The ordinary game-load gate refused clean Moono removal.");
             VerifyTemperatureEligibility(product, CaptureSession(product, admittedId));
 
             MethodInfo installedTranspiler = (MethodInfo)bindingMethod.GetValue(bindings[1]);
@@ -475,7 +486,7 @@ internal static class MoonoRegistryProbe
                 object rejectedColony = RuntimeHelpers.GetUninitializedObject(colonyType);
                 Require(!(bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", rejectedColony, absentPrefixPlan,
                     (Func<int>)(() => throw new InvalidOperationException("A rejected colony must not start a session.")),
-                    null, receipts, true, null), "The ordinary gate accepted a published wrapper missing temperature grouping.");
+                    comparerPublication, receipts, true, null), "The ordinary gate accepted a published wrapper missing temperature grouping.");
                 CaptureSession(product, admittedId);
                 VerifyScopedWarning(product, admittedColony, rejectedColony);
             }
@@ -505,7 +516,7 @@ internal static class MoonoRegistryProbe
             object rejectedColony = RuntimeHelpers.GetUninitializedObject(colonyType);
             Require(!(bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", rejectedColony, absentPrefixPlan,
                 (Func<int>)(() => throw new InvalidOperationException("A rejected colony must not start a session.")),
-                null, receipts, true, null), "The plan relying on absence trusted stale pickup registrations.");
+                comparerPublication, receipts, true, null), "The plan relying on absence trusted stale pickup registrations.");
             CaptureSession(product, admittedId);
             VerifyScopedWarning(product, admittedColony, rejectedColony);
         }

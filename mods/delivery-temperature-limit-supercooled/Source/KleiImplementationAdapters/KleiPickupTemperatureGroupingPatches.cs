@@ -70,7 +70,7 @@ namespace DeliveryTemperatureLimit
                 ResolveFetchablesByPrefabIdUpdatePickupsTarget();
             ILGenerator updatePickupsGenerator;
             List<CodeInstruction> updatePickupsInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     updatePickupsTarget,
                     out updatePickupsGenerator);
             _ = updatePickupsGenerator;
@@ -81,7 +81,7 @@ namespace DeliveryTemperatureLimit
                 ResolvePickupComparerIncludingPriorityCompareTarget();
             ILGenerator pickupComparerGenerator;
             List<CodeInstruction> pickupComparerInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     pickupComparerTarget,
                     out pickupComparerGenerator);
             _ = new List<CodeInstruction>(

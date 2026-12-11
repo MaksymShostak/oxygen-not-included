@@ -87,7 +87,7 @@ namespace DeliveryTemperatureLimit
                 ResolveChoreComparatorCheckFetchChoreTarget();
             ILGenerator comparatorGenerator;
             List<CodeInstruction> comparatorInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     comparatorTarget,
                     out comparatorGenerator);
             _ = comparatorGenerator;

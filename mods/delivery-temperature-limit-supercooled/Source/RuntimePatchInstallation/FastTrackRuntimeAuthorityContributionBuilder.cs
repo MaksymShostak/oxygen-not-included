@@ -363,7 +363,7 @@ namespace DeliveryTemperatureLimit
         {
             System.Reflection.Emit.ILGenerator generator;
             List<CodeInstruction> instructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     targetMethod,
                     out generator);
             _ = new List<CodeInstruction>(
@@ -377,7 +377,7 @@ namespace DeliveryTemperatureLimit
         {
             System.Reflection.Emit.ILGenerator generator;
             List<CodeInstruction> instructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     targetMethod,
                     out generator);
             _ = generator;

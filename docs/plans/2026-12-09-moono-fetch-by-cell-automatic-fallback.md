@@ -640,6 +640,16 @@ Player compatibility still requires a Moono build that publishes the contract du
 - Recheck all selected Klei pickup bindings and their publications on the ordinary path when a compatible Moono host is present.
   Resolve dispatcher prefixes through the guarded Harmony metadata reader so unreadable evidence warns only the affected colony.
 
+#### Full-range review of 9731b5b
+
+- Recheck the inner transpiler set and retain the verified comparer publication for the compatible path that starts without `GroupPre`.
+  Complete that path's five-binding readback before publishing the installed plan.
+  Verify the Klei direct-pickup target independently of the presence of Grip's veto.
+- Refuse factory-provided instructions before each selected original IL read.
+  Refuse an altered incoming transpiler before it can fire and reject an unresolved closed generic callback before rebuilding from its registry entry.
+- Verify the processor-creation method before unpatching.
+  Preserve the affected registration for restart when the target has surviving inner-patch destinations that exact rollback cannot verify.
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

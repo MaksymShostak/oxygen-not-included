@@ -108,7 +108,7 @@ namespace DeliveryTemperatureLimit
                 ResolvePickupTagDictionaryAddItemTarget();
             ILGenerator addItemGenerator;
             List<CodeInstruction> addItemInstructions =
-                PatchProcessor.GetOriginalInstructions(
+                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
                     addItemTarget,
                     out addItemGenerator);
             _ = new List<CodeInstruction>(

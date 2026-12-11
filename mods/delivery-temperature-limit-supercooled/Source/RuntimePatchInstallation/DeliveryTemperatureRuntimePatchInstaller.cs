@@ -213,7 +213,7 @@ namespace DeliveryTemperatureLimit
                         startupRegistry = ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null, discoverMoono: true,
                             startupBoundary, yieldingPrefix: yieldingPrefix, receipts: receipts);
                         startupActivePrefixes = startupRegistry.ActivePrefixes;
-                        RequireVerifiedVetoPublication(patchPlan, startupRegistry, startupBoundary, receipts);
+                        RequireVerifiedDirectPickupPublication(patchPlan, startupRegistry, startupBoundary, receipts);
                         patchPlan.VerifySelectedAuthority(startupActivePrefixes, registry: startupRegistry);
                         HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches = PrepareSelectedRuntimePatches(patchPlan);
                         bool verifyAbsence = yieldingPrefix == null && moonoHostDetected;
@@ -232,7 +232,7 @@ namespace DeliveryTemperatureLimit
                                 HarmonyRegistrySnapshot installedRegistry = ReadHarmonyRegistry(
                                     includeOtherKinds: true, discoverMoono: false, startupBoundary,
                                     verifyPickupPublications: true, comparerPublication, yieldingPrefix, receipts);
-                                RequireVerifiedVetoPublication(patchPlan, installedRegistry, startupBoundary, receipts);
+                                RequireVerifiedDirectPickupPublication(patchPlan, installedRegistry, startupBoundary, receipts);
                                 patchPlan.VerifySelectedAuthority(installedRegistry.ActivePrefixes,
                                     RuntimeAuthorityVerificationStage.AfterInstallation, installedRegistry);
                                 if (installedRegistry.ActivePrefixes.Any(prefix => prefix.IsSameRegistration(yieldingPrefix.Registration)))
@@ -255,8 +255,15 @@ namespace DeliveryTemperatureLimit
                                     throw new HarmonyPatchContractViolationException("Could not confirm the inner pickup publication after installation.");
                                 RequireOrdinaryMoonoPickupRoute(startupBoundary, receipts);
                                 HarmonyRegistrySnapshot installedRegistry = ReadHarmonyRegistry(
-                                    includeOtherKinds: false, discoverMoono: false, startupBoundary);
-                                RequireVerifiedVetoPublication(patchPlan, installedRegistry, startupBoundary, receipts);
+                                    includeOtherKinds: receipts != null, discoverMoono: false, startupBoundary);
+                                RequireVerifiedDirectPickupPublication(patchPlan, installedRegistry, startupBoundary, receipts);
+                                if (receipts != null)
+                                {
+                                    HarmonyPatchContractBinding? comparer = patchPlan.OrderedPatchBindings.FirstOrDefault(IsKleiComparerBinding);
+                                    if (comparer != null)
+                                        publications.TryGetValue(comparer.TargetMethod, out comparerPublication);
+                                    VerifyInstalledPickupAfterMoonoAbsence(patchPlan, installedRegistry, startupBoundary, receipts, comparerPublication);
+                                }
                                 patchPlan.VerifySelectedAuthority(installedRegistry.ActivePrefixes,
                                     RuntimeAuthorityVerificationStage.AfterInstallation, installedRegistry);
                             };
@@ -372,9 +379,9 @@ namespace DeliveryTemperatureLimit
                             ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null || (verifyAbsence && receipts != null), discoverMoono: false, boundary,
                                 verifyPickupPublications: yieldingPrefix != null, comparerPublication, yieldingPrefix, receipts);
                         if (boundary != null)
-                            RequireVerifiedVetoPublication(patchPlan, registry, boundary, receipts);
+                            RequireVerifiedDirectPickupPublication(patchPlan, registry, boundary, receipts);
                         if (verifyAbsence && receipts != null)
-                            VerifyInstalledPickupAfterMoonoAbsence(patchPlan, registry, boundary!, receipts);
+                            VerifyInstalledPickupAfterMoonoAbsence(patchPlan, registry, boundary!, receipts, comparerPublication);
                         patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry);
                     });
                 }
@@ -438,11 +445,16 @@ namespace DeliveryTemperatureLimit
             }
         }
 
-        private static void RequireVerifiedVetoPublication(DeliveryTemperatureRuntimePatchPlan plan,
+        private static void RequireVerifiedDirectPickupPublication(DeliveryTemperatureRuntimePatchPlan plan,
             HarmonyRegistrySnapshot registry, HarmonyRegistryBoundary boundary, MoonoPickupPublicationReceipts? receipts)
         {
-            if (receipts == null)
+            if (receipts == null || !plan.SelectedContributions.Any(contribution =>
+                contribution.CapabilityId.Equals(RuntimeCapabilityId.DirectDeliveryEligibility) &&
+                contribution.ImplementationIdentity.Equals(RuntimeAuthorityImplementationIdentity.KleiBaseline)))
                 return;
+            MethodBase directPickup = KleiDirectDeliveryEligibilityPatches.ResolveFetchManagerIsFetchablePickupTarget();
+            if (!boundary.HasPublisherReceipt(directPickup, receipts))
+                throw new HarmonyPatchContractViolationException("Could not verify the executing FetchManager.IsFetchablePickup publication.");
             foreach (RuntimeAuthorityRequirement requirement in plan.AuthorityRequirements)
             {
                 ActiveHarmonyPrefixDescriptor? veto = requirement.VerifiedVeto;
@@ -479,8 +491,13 @@ namespace DeliveryTemperatureLimit
                 boundary.VerifyEffectiveDecisionPlacements(proof: null, receipts);
         }
 
+        private static bool IsKleiComparerBinding(HarmonyPatchContractBinding binding) =>
+            binding.PatchMethod.DeclaringType == typeof(KleiPickupTemperatureGroupingPatches) &&
+            binding.PatchMethod.Name == nameof(KleiPickupTemperatureGroupingPatches.PickupComparerTranspiler);
+
         private static void VerifyInstalledPickupAfterMoonoAbsence(DeliveryTemperatureRuntimePatchPlan plan,
-            HarmonyRegistrySnapshot registry, HarmonyRegistryBoundary boundary, MoonoPickupPublicationReceipts receipts)
+            HarmonyRegistrySnapshot registry, HarmonyRegistryBoundary boundary, MoonoPickupPublicationReceipts receipts,
+            HarmonyPublication? comparerPublication)
         {
             var bindings = plan.OrderedPatchBindings.Where(binding =>
                 binding.PatchMethod.DeclaringType == typeof(KleiPickupTemperatureGroupingPatches)).ToArray();
@@ -489,7 +506,9 @@ namespace DeliveryTemperatureLimit
             {
                 bool callbackConfirmed = binding.PatchKind == HarmonyPatchContractKind.Transpiler
                     ? boundary.IsUnpatched(binding.PatchMethod) : boundary.HasPublisherReceipt(binding.PatchMethod, receipts);
-                if (!callbackConfirmed || !boundary.HasPublisherReceipt(binding.TargetMethod, receipts))
+                bool comparerUnchanged = !IsKleiComparerBinding(binding) ||
+                    (comparerPublication is HarmonyPublication expected && boundary.IsCurrentPublication(binding.TargetMethod, expected));
+                if (!callbackConfirmed || !comparerUnchanged || !boundary.HasPublisherReceipt(binding.TargetMethod, receipts))
                     throw new HarmonyPatchContractViolationException(
                         "Could not verify an installed pickup publication for " + GetMethodDisplayName(binding.PatchMethod) + ".");
             }
@@ -1086,7 +1105,7 @@ namespace DeliveryTemperatureLimit
                 .ResolveFetchablesByPrefabIdUpdatePickupsTarget();
             MethodInfo comparerTarget = KleiPickupTemperatureGroupingPatches
                 .ResolvePickupComparerIncludingPriorityCompareTarget();
-            VerifyKleiPickupPreflight(updateTarget, comparerTarget);
+            VerifyKleiPickupPreflight();
             AddPrefix(
                 patches,
                 updateTarget,
@@ -1117,7 +1136,7 @@ namespace DeliveryTemperatureLimit
                     .PickupComparerTranspiler));
         }
 
-        private static void VerifyKleiPickupPreflight(MethodBase updateTarget, MethodBase comparerTarget)
+        private static void VerifyKleiPickupPreflight()
         {
             HarmonyRegistryBoundary boundary = ReadBoundHarmonyRegistry() ?? throw new HarmonyPatchContractViolationException(
                 "Could not establish a stable Harmony registry for the Klei pickup preflight.");
@@ -1133,12 +1152,24 @@ namespace DeliveryTemperatureLimit
                     if (transpiler == null || !boundary.IsUnpatched(transpiler))
                         throw new HarmonyPatchContractViolationException("Could not safely invoke the Supercooled pickup transpiler " + callback + ".");
                 }
-                foreach (MethodBase target in new[] { updateTarget, comparerTarget })
-                    if (Harmony.GetPatchInfo(target)?.Transpilers.Any(patch => ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod)) == true)
-                        throw new HarmonyPatchContractViolationException(
-                            "Could not safely read the original pickup instructions because a transpiler factory is registered on " +
-                            GetMethodDisplayName(target) + ".");
                 KleiPickupTemperatureGroupingPatches.VerifyKleiPickupGroupingPatchContracts();
+            }
+        }
+
+        internal static List<CodeInstruction> ReadOriginalInstructions(MethodBase target, out ILGenerator generator)
+        {
+            HarmonyRegistryBoundary boundary = ReadBoundHarmonyRegistry() ?? throw new HarmonyPatchContractViolationException(
+                "Could not establish a stable Harmony registry for original instruction inspection.");
+            lock (boundary.Mutation)
+            lock (boundary.State)
+            {
+                // Harmony 2.4.2 resolves factories even when no transpiler is applied.
+                if (Harmony.GetPatchInfo(target)?.Transpilers.Any(patch => patch == null ||
+                    ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod)) == true)
+                    throw new HarmonyPatchContractViolationException(
+                        "Could not safely read original instructions because a transpiler factory is registered on " +
+                        GetMethodDisplayName(target) + ".");
+                return PatchProcessor.GetOriginalInstructions(target, out generator);
             }
         }
 
@@ -1185,7 +1216,7 @@ namespace DeliveryTemperatureLimit
         {
             System.Reflection.Emit.ILGenerator generator;
             List<CodeInstruction> instructions =
-                PatchProcessor.GetOriginalInstructions(
+                ReadOriginalInstructions(
                     targetMethod,
                     out generator);
             _ = new List<CodeInstruction>(
@@ -1199,7 +1230,7 @@ namespace DeliveryTemperatureLimit
         {
             System.Reflection.Emit.ILGenerator generator;
             List<CodeInstruction> instructions =
-                PatchProcessor.GetOriginalInstructions(
+                ReadOriginalInstructions(
                     targetMethod,
                     out generator);
             _ = generator;
@@ -1336,6 +1367,9 @@ namespace DeliveryTemperatureLimit
 
                     MethodBase target = preparedPatch.TargetMethod;
                     VerifyRebuildBase(boundary, target);
+                    if (preparedPatch.PatchKind == HarmonyPatchContractKind.Transpiler && !boundary.IsUnpatched(preparedPatch.PatchMethod))
+                        throw new HarmonyPatchContractViolationException("Could not safely invoke the prepared transpiler " +
+                            GetMethodDisplayName(preparedPatch.PatchMethod) + ".");
                     HarmonyPublication prior = boundary.ReadPublication(target);
                     attemptedPatches.Add((preparedPatch, DescribeExpectedBinding(harmony, preparedPatch),
                         prior.Detour));
@@ -1788,11 +1822,15 @@ namespace DeliveryTemperatureLimit
             internal bool HasVerifiableExactRemoval(HarmonyPatchContractBinding binding)
             {
                 MethodInfo? unpatch = typeof(Harmony).GetMethod(nameof(Harmony.Unpatch), new[] { typeof(MethodBase), typeof(MethodInfo) });
+                MethodInfo? createProcessor = typeof(Harmony).GetMethod(nameof(Harmony.CreateProcessor), new[] { typeof(MethodBase) });
                 MethodInfo? processorUnpatch = typeof(PatchProcessor).GetMethod(nameof(PatchProcessor.Unpatch), new[] { typeof(MethodInfo) });
                 MethodInfo? remove = typeof(PatchInfo).GetMethod("RemovePatch", BindingFlags.Instance | BindingFlags.NonPublic |
                     BindingFlags.Public | BindingFlags.DeclaredOnly, null, new[] { typeof(MethodInfo) }, null);
-                return unpatch != null && processorUnpatch != null && remove != null &&
-                    IsUnpatched(unpatch) && IsUnpatched(processorUnpatch) && IsUnpatched(remove) &&
+                Patches? registered = Harmony.GetPatchInfo(binding.TargetMethod);
+                bool innerDestinationsUnchanged = registered == null ||
+                    (registered.InnerPrefixes.Count == 0 && registered.InnerPostfixes.Count == 0);
+                return innerDestinationsUnchanged && unpatch != null && createProcessor != null && processorUnpatch != null && remove != null &&
+                    IsUnpatched(unpatch) && IsUnpatched(createProcessor) && IsUnpatched(processorUnpatch) && IsUnpatched(remove) &&
                     RebuildUsesVerifiedCallbacks(binding.TargetMethod, binding.PatchMethod);
             }
 
@@ -1802,7 +1840,7 @@ namespace DeliveryTemperatureLimit
                 if (registered == null)
                     return true;
                 return !EnumeratePatchEntries(registered).Any(patch => !Equals(patch.PatchMethod, removed) &&
-                        ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod)) &&
+                        (patch.PatchMethod.ContainsGenericParameters || ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod))) &&
                     !registered.Transpilers.Any(patch => !Equals(patch.PatchMethod, removed) &&
                         (patch.PatchMethod.Module != typeof(DeliveryTemperatureRuntimePatchInstaller).Module || !IsUnpatched(patch.PatchMethod)));
             }
