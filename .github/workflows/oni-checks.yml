@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      supercooled_tests:
+        description: Run the full Supercooled suite and the Harmony and Moono probes
+        type: boolean
+        default: false
   schedule:
     - cron: "52 16 * * 0"
 permissions:
@@ -166,6 +171,106 @@ jobs:
       contents: write
     with:
       plan: ${{ needs.select.outputs.plan }}
+
+  supercooled_tests:
+    name: Supercooled regression suite and compatibility probes
+    needs: select
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.supercooled_tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      SUPERCOOLED_MOD: mods/delivery-temperature-limit-supercooled
+      ONI_CLI_PROJECT: tools/oni-mod-pipeline/src/OniModPipeline/OniModPipeline.csproj
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: "0"
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - id: references
+        name: Acquire the pinned ONI game assemblies
+        env:
+          ONI_REFERENCES_TOKEN: ${{ github.token }}
+        run: python tools/ci/oni_references.py acquire --output-directory "$env:RUNNER_TEMP/oni-game/OxygenNotIncluded_Data"
+      - name: Verify the Moono Windows release for ONI 766861
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'oni-moono-2026.12.09.02-windows-x64.zip'
+          $assembly = Join-Path $env:RUNNER_TEMP 'OniMoono.GameTweaks.dll'
+          Invoke-WebRequest -Uri 'https://github.com/tigin-backwards/oni-moono/releases/download/v2026.12.09.02/oni-moono-2026.12.09.02-windows-x64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'c7cc8906399b0ab74025c670810594344d02f03fc47cd5c4f80ec394783146bf') {
+            throw 'The Moono v2026.12.09.02 release archive has an unexpected SHA-256.'
+          }
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $entry = $zip.GetEntry('oni-moono/player/OniMoono.GameTweaks.dll')
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $assembly)
+          } finally {
+            $zip.Dispose()
+          }
+          "MOONO_RELEASE_ARCHIVE=$archive" >> $env:GITHUB_ENV
+          "MOONO_FETCH_COMPATIBILITY_ASSEMBLY_PATH=$assembly" >> $env:GITHUB_ENV
+      - id: candidate
+        name: Build Supercooled from the selected revision
+        run: |
+          $userData = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'oni-user')
+          $env:ONI_GAME_DIRECTORY = Join-Path $env:RUNNER_TEMP 'oni-game'
+          $env:ONI_USER_DATA_DIRECTORY = $userData.FullName
+          $env:ONI_MOD_PIPELINE_ARTIFACTS_DIRECTORY = Join-Path $env:RUNNER_TEMP 'oni-artifacts'
+          dotnet restore $env:ONI_CLI_PROJECT --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build $env:ONI_CLI_PROJECT -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $json = dotnet run --project $env:ONI_CLI_PROJECT -c Release --no-build -- build --mod $env:SUPERCOOLED_MOD --format json
+          if ($LASTEXITCODE -ne 0) { $json | Write-Output; exit $LASTEXITCODE }
+          $receiptPath = (ConvertFrom-Json -InputObject ($json -join [Environment]::NewLine)).value
+          $build = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
+          if ($build.sourceCommit -ne $env:GITHUB_SHA -or !(Test-Path -LiteralPath $build.primaryOutputPath -PathType Leaf)) {
+            throw 'The build receipt must identify this workflow commit and its merged DLL.'
+          }
+          "ONI_GAME_DIRECTORY=$env:ONI_GAME_DIRECTORY" >> $env:GITHUB_ENV
+          "ONI_USER_DATA_DIRECTORY=$env:ONI_USER_DATA_DIRECTORY" >> $env:GITHUB_ENV
+          "ONI_MOD_PIPELINE_ARTIFACTS_DIRECTORY=$env:ONI_MOD_PIPELINE_ARTIFACTS_DIRECTORY" >> $env:GITHUB_ENV
+          "DELIVERY_TEMPERATURE_LIMIT_BUILD_RESULT_PATH=$receiptPath" >> $env:GITHUB_ENV
+          "SUPERCOOLED_ASSEMBLY=$($build.primaryOutputPath)" >> $env:GITHUB_ENV
+      - name: Run the full Supercooled regression suite
+        run: |
+          $resultsRoot = dotnet run --project $env:ONI_CLI_PROJECT -c Release --no-build -- test --mod $env:SUPERCOOLED_MOD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Join-Path $resultsRoot 'delivery-temperature-limit-regressions.trx'
+          $trx = [xml](Get-Content -Raw -LiteralPath $report)
+          $counts = $trx.TestRun.ResultSummary.Counters
+          "Supercooled at $env:GITHUB_SHA — $($counts.executed)/$($counts.total) executed, $($counts.passed) passed, $($counts.failed) failed." >> $env:GITHUB_STEP_SUMMARY
+          if ([int]$counts.total -le 0 -or [int]$counts.executed -ne [int]$counts.total -or [int]$counts.passed -ne [int]$counts.total) {
+            throw 'The full suite must pass every discovered case, including the game-backed cases.'
+          }
+          if (!($trx.TestRun.TestDefinitions.UnitTest.TestMethod.className -match '\.InstalledMoonoFetchCompatibilityTests$')) {
+            throw 'The Supercooled TRX is missing the installed Moono compatibility cases.'
+          }
+      - name: Run the stock Harmony rollback probe in Windows PowerShell
+        if: "!cancelled() && steps.candidate.outcome == 'success'"
+        shell: powershell
+        env:
+          ONI_MANAGED_ASSEMBLY_DIRECTORY: ${{ steps.references.outputs.managed_directory }}
+        run: |
+          & ./tests/test_harmony_rollback.ps1 -ModAssembly $env:SUPERCOOLED_ASSEMBLY -ManagedDirectory $env:ONI_MANAGED_ASSEMBLY_DIRECTORY
+      - name: Run the Moono registry probe against the pinned Windows release
+        if: "!cancelled() && steps.candidate.outcome == 'success'"
+        env:
+          ONI_MANAGED_ASSEMBLY_DIRECTORY: ${{ steps.references.outputs.managed_directory }}
+        run: |
+          & ./tests/test_moono_registry.ps1 -ModAssembly $env:SUPERCOOLED_ASSEMBLY -ManagedDirectory $env:ONI_MANAGED_ASSEMBLY_DIRECTORY -MoonoAssembly $env:MOONO_FETCH_COMPATIBILITY_ASSEMBLY_PATH -MoonoReleaseArchive $env:MOONO_RELEASE_ARCHIVE
 
   required:
     name: Required ONI checks

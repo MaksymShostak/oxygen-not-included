@@ -1,5 +1,13 @@
 # Repository Instructions
 
+## Temporary Supercooled testing policy
+
+Until the user lifts the local testing hold, run the full or filtered `delivery-temperature-limit-supercooled` regression suite, `tests/test_harmony_rollback.ps1`, and `tests/test_moono_registry.ps1` only on GitHub-hosted Windows runners.
+This applies to direct invocations, pipeline and release commands that invoke them, retries, and work delegated to other agents.
+Continue implementation and static checks locally.
+For a published `main` revision, dispatch `gh workflow run oni-checks.yml -R MaksymShostak/oxygen-not-included --ref main -f supercooled_tests=true` and verify the run SHA and the `Supercooled regression suite and compatibility probes` job.
+If the intended revision or job is unavailable, report validation as pending and keep the local hold in place.
+
 ## Configuration Safety
 
 - NEVER create, modify, rename, or delete configuration files without the user's explicit approval for the exact change.

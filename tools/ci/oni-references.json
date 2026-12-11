@@ -1,11 +1,11 @@
 {
-  "manifestSha256": "17a2f6c3be9cb1fd3a6dcdf127c0010422492aca6cf01ac632435120dce70661",
+  "manifestSha256": "d628d164b1ab70d24908761d88a30b32604faf7555bd4ad6c4a6f47be4b0e23e",
   "package": {
-    "byteLength": 18429800,
+    "byteLength": 18949746,
     "id": "MaksymShostak.ONI.GameReferences",
     "owner": "MaksymShostak",
-    "sha256": "3049255b8b2e4463b3800a8bb676c6a31f8c98972b7c724607ad4998f4534d38",
-    "version": "764025.0.0"
+    "sha256": "c3e0c99c2d3f5d9561226bfe0803d925309da350ccd53da312adf6fb9c3a314d",
+    "version": "766861.0.0"
   },
   "schemaVersion": 1
 }
