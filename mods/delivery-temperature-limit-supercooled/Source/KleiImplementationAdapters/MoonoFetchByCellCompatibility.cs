@@ -340,7 +340,8 @@ namespace DeliveryTemperatureLimit
         private static MethodInfo? PrivateMethod(Type type, string name, Type result, params Type[] parameters)
         {
             MethodInfo? method = type.GetMethod(name, DeclaredStatic, null, parameters, null);
-            return method is { IsPrivate: true, IsGenericMethod: false } && method.ReturnType == result
+            return method is { IsPrivate: true, IsGenericMethod: false } && method.ReturnType == result &&
+                method.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual(parameters)
                 ? method : null;
         }
 

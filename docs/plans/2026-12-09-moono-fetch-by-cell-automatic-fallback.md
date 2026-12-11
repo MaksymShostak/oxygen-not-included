@@ -574,6 +574,27 @@ Player compatibility still requires a Moono build that publishes the contract du
   The existing retail same-build proof still applies.
   [Retail fixture manifest](../../tests/fixtures/retail-player/manifest.json)
 
+#### Full-range review of 5a7e3ef
+
+- Require a verified publication before rebuilding a pre-patched target even during early installation under Moono.
+  Confirm each required registration, including the game-load hook, before publishing the installed plan.
+  Refuse ambiguous existing callback modules before rebuilding their targets.
+- Verify the inner pickup publication for both Klei and FastTrack when Moono is loaded and `GroupPre` is absent from the registry.
+  Recheck that absence at the next colony load.
+  Verify the executing Grip veto when using it in a receipt-backed plan.
+- Refuse watched transpiler factories before reading original pickup instructions.
+  Match Moono's callback parameter types exactly and treat expected unreadable Harmony metadata as a warning for the affected colony.
+  A clean-copy fixture receipt must match the replacement still applied when the receipt is recorded.
+- **Open publisher decision.**
+  A reversed publication on `IsFetchablePickup` could leave an off-target postfix calling Moono's `Check` after the current metadata no longer lists it.
+  A receipt for `Check` verifies the body but cannot establish who calls it.
+  The five pickup checks do not establish this absence.
+  Decide whether to extend the producer contract to cover executing decision-callback placements before broadening the checks.
+- **Open positive installation proof.**
+  The pinned Moono release is the negative control.
+  The positive managed probe uses a fixture publisher with the released runtime and calls the production game-load gate.
+  The approved standard install still needs a compatible host with the `OniMoono` identity to exercise publisher discovery and full topology-dependent installation on GitHub-hosted Windows.
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

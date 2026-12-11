@@ -2,6 +2,7 @@
 
 using HarmonyLib;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -17,6 +18,12 @@ namespace OniMoono.Host
     {
         private const BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
         private static readonly Type SharedState = typeof(PatchProcessor).Assembly.GetType("HarmonyLib.HarmonySharedState", true)!;
+        private static readonly IDictionary Detours = (IDictionary)SharedState.Assembly.GetType("HarmonyLib.PatchTools", true)!
+            .GetField("detours", PrivateStatic)!.GetValue(null)!;
+        private static readonly Type DetourType = Detours.GetType().GetGenericArguments()[1];
+        private static readonly PropertyInfo DetourTarget = DetourType.GetProperty("Target")!;
+        private static readonly PropertyInfo DetourApplied = DetourType.GetInterfaces()
+            .Select(contract => contract.GetProperty("IsApplied")).First(property => property != null)!;
         private static readonly MethodInfo RecordMethod = typeof(PickupPublicationReceiptsV1)
             .GetMethod(nameof(RecordCompletedPublication), PrivateStatic)!;
         internal static readonly Dictionary<MethodBase, byte[]> RegistryState =
@@ -90,8 +97,12 @@ namespace OniMoono.Host
 
             AfterEmptyWrapperRebuilt?.Invoke(original);
             lock (RegistryState)
+            lock (Detours)
             {
-                if (!RegistryState.ContainsKey(original))
+                object? detour = Detours[original];
+                if (!RegistryState.ContainsKey(original) && detour != null && DetourApplied.GetValue(detour) is true &&
+                    DetourTarget.GetValue(detour) is MethodInfo actual &&
+                    Equals(AccessTools.Identifiable(actual), AccessTools.Identifiable(__result)))
                     Completed[original] = (null, __result);
             }
         }

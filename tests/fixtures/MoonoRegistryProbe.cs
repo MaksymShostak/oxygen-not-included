@@ -176,6 +176,24 @@ internal static class MoonoRegistryProbe
             "Reading Moono's original callback invoked a foreign transpiler factory.");
         foreign.Unpatch(managerPrefix, proofTranspilerFactory);
 
+        foreign.Patch(target, transpiler: new HarmonyMethod(proofTranspilerFactory));
+        int factoryCallsBeforePreflight = proofTranspilerFactoryCalls;
+        try
+        {
+            var preflightBindings = (IList)Activator.CreateInstance(bindings.GetType());
+            InvokeStatic(installer, "PrepareKleiPickupTemperatureGroupingPatches", preflightBindings);
+            throw new InvalidOperationException("The Klei preflight accepted a watched transpiler factory.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("transpiler factory", StringComparison.Ordinal))
+        {
+            Require(proofTranspilerFactoryCalls == factoryCallsBeforePreflight, "The Klei preflight invoked the foreign factory.");
+        }
+        finally
+        {
+            foreign.Unpatch(target, proofTranspilerFactory);
+        }
+
         yielding = PrepareFromCurrentRegistry();
         Require(yielding != null, "Structural proof refused the released Moono methods.");
         Type stageType = ProductType(product, "RuntimeAuthorityVerificationStage");
@@ -228,7 +246,7 @@ internal static class MoonoRegistryProbe
             throw new InvalidOperationException("Stale metadata hid the running GroupPre from the ordinary Klei guard.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
-            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("ordinary Klei plan", StringComparison.Ordinal))
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("before installing the selected plan", StringComparison.Ordinal))
         {
             Require((bool)InvokeInstance(registryBoundary, "HasPublishedWrapper", target, hiddenWrapper),
                 "The Klei guard disturbed the ambiguous detour.");
@@ -241,7 +259,7 @@ internal static class MoonoRegistryProbe
         RequireRefusal(before, true, "executing inner pickup method", "no confirmed Harmony publication");
         try
         {
-            InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified, null, receipts);
+            InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified, null, receipts, true);
             throw new InvalidOperationException("The installation batch accepted stale pre-existing pickup metadata.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
@@ -289,7 +307,7 @@ internal static class MoonoRegistryProbe
         try
         {
             InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified,
-                (System.Action<object>)(_ => throw new InvalidOperationException("Initiate fixture rollback.")), receipts);
+                (System.Action<object>)(_ => throw new InvalidOperationException("Initiate fixture rollback.")), receipts, true);
             throw new InvalidOperationException("The fixture batch did not enter rollback.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
@@ -313,7 +331,7 @@ internal static class MoonoRegistryProbe
                 comparerPublication = ((IDictionary)publications)[comparerTarget];
                 Require(comparerPublication != null, "The batch did not establish the comparer's exact publication.");
                 Check(after, true);
-            }), receipts);
+            }), receipts, true);
         Require(Harmony.GetPatchInfo(target).Prefixes.Any(prefix => prefix.owner == MoonoOwner && prefix.PatchMethod == groupPrefix),
             "Moono prefix did not remain registered.");
         Type colonyType = game.Assembly.GetType("Game", throwOnError: true);
@@ -382,6 +400,7 @@ internal static class MoonoRegistryProbe
         Check(after, false);
         const int admittedId = 371;
         const int recoveredId = 372;
+        object absentPrefixPlan = useReleaseEngine ? CreateRetainedPlan(product, installer, CaptureRegistry(), before) : null;
         // The managed fixture only supplies a colony reference and ID. The gate
         // recaptures Harmony state, authorizes the colony and publishes its session.
         object admittedColony = useReleaseEngine ? RuntimeHelpers.GetUninitializedObject(colonyType) : null;
@@ -389,11 +408,32 @@ internal static class MoonoRegistryProbe
         {
             Require(StartGame(admittedColony, () => admittedId), "The game-load gate refused clean Moono removal.");
             VerifyTemperatureEligibility(product, CaptureSession(product, admittedId));
+
+            var registryState = PickupPublicationReceiptsV1.RegistryState;
+            byte[] goodMetadata = registryState[target];
+            registryState[target] = new byte[] { 0 };
+            try
+            {
+                RequireGameLoadRefusal("unreadable Harmony metadata");
+            }
+            finally
+            {
+                registryState[target] = goodMetadata;
+            }
         }
 
         var (secondMetadata, secondWrapper) = LeaveOutOfOrderPublication(target, observe);
         RequireRefusal(after, false, "executing inner pickup method", "no confirmed Harmony publication");
         RequireGameLoadRefusal("mismatched inner pickup publication");
+        if (useReleaseEngine)
+        {
+            object rejectedColony = RuntimeHelpers.GetUninitializedObject(colonyType);
+            Require(!(bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", rejectedColony, absentPrefixPlan,
+                (Func<int>)(() => throw new InvalidOperationException("A rejected colony must not start a session.")),
+                null, receipts, true, null), "The plan relying on absence trusted stale pickup registrations.");
+            CaptureSession(product, admittedId);
+            VerifyScopedWarning(product, admittedColony, rejectedColony);
+        }
         Publish(target, secondWrapper, secondMetadata);
         Check(after, false);
         foreign.Unpatch(target, observe);
@@ -514,7 +554,7 @@ internal static class MoonoRegistryProbe
         }
 
         bool StartGame(object colony, Func<int> getGameId) =>
-            (bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, retainedPlan, getGameId, comparerPublication, receipts);
+            (bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, retainedPlan, getGameId, comparerPublication, receipts, false, null);
 
         void RequireGameLoadRefusal(string condition, int expectedSession = admittedId)
         {

@@ -156,6 +156,7 @@ $receipt = [ordered]@{
     refusedUnverifiedPreexistingPickup = $true
     refusedUnpublishedClosedProofMethod = $true
     refusedMismatchedReceiptAfterRollback = $true
+    refusedPreflightFactoryWithoutInvokingIt = $true
     refusedOutOfOrderInnerPickupPublication = $true
     refusedOutOfOrderDispatcherPublication = $true
     refusedUnpublishedSupercooledCallback = $true
@@ -166,6 +167,8 @@ $receipt = [ordered]@{
     verifiedReleaseWrapperHooks = [bool] $MoonoReleaseArchive
     verifiedReleaseGameLoadAuthorityWithFixturePublisher = [bool] $MoonoReleaseArchive
     verifiedReleaseGameLoadRefusalWithoutPublisher = [bool] $MoonoReleaseArchive
+    verifiedReleaseScopedRefusalForUnreadableMetadata = [bool] $MoonoReleaseArchive
+    verifiedReleaseRechecksAbsentPrefixAtGameLoad = [bool] $MoonoReleaseArchive
 }
 if ($MoonoReleaseArchive) {
     $receipt.releaseArchiveSha256 = $releaseArchiveSha256

@@ -38,7 +38,8 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         PublicState,
         PublicActive,
         ThreadLocalState,
-        ThreadLocalActive
+        ThreadLocalActive,
+        WidenedWorkerParameter
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
@@ -83,6 +84,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     [Arguments(GuardChange.ExceptionRegionWhenInactive)]
     [Arguments(GuardChange.PublicState)]
     [Arguments(GuardChange.PublicActive)]
+    [Arguments(GuardChange.WidenedWorkerParameter)]
     public async Task RejectsUnsafeInactiveBehaviorOrLayout(GuardChange change)
     {
         var target = ResolveGroupTarget();
@@ -588,7 +590,8 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         il.Emit(OpCodes.Ret);
 
         il = Define(host, "GroupPre", typeof(bool), (group, "__instance"), (navigator, "worker_navigator"),
-            (typeof(int), "worker"), (typeof(bool), "__runOriginal")).GetILGenerator();
+            (change == GuardChange.WidenedWorkerParameter ? typeof(long) : typeof(int), "worker"),
+            (typeof(bool), "__runOriginal")).GetILGenerator();
         var runOriginal = il.DefineLabel();
         il.Emit(OpCodes.Ldsfld, active);
         il.Emit(OpCodes.Brfalse_S, runOriginal);

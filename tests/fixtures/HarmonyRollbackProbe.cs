@@ -95,6 +95,14 @@ public static class HarmonyRollbackProbe
         throw new InvalidOperationException("A reentrant fixture changed the patch kind.");
     }
 
+    public static MethodInfo RemovePrefixBeforeReturning(Harmony harmony, object prepared)
+    {
+        var (target, method) = ReadBinding(prepared);
+        MethodInfo replacement = harmony.Patch(target, prefix: new HarmonyMethod(method));
+        harmony.Unpatch(target, method);
+        return replacement;
+    }
+
     public static MethodInfo InstallPrefixWithDifferentPriority(Harmony harmony, object prepared)
     {
         var (target, method) = ReadBinding(prepared);
@@ -166,7 +174,7 @@ public static class HarmonyRollbackProbe
         }
 
         void InstallWithReadback(Action readback, params object[] bindings) =>
-            apply.Invoke(null, new[] { own, VerifyBindings(bindings), readback == null ? null : (Action<object>)(_ => readback()), null });
+            apply.Invoke(null, new[] { own, VerifyBindings(bindings), readback == null ? null : (Action<object>)(_ => readback()), null, false });
         void Install(params object[] bindings) => InstallWithReadback(null, bindings);
         Exception ExpectRefusal(string scenario, Action operation)
         {
@@ -183,7 +191,7 @@ public static class HarmonyRollbackProbe
         {
             var registerHook = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType, Fixture(hook));
             return ExpectRefusal(scenario, () =>
-                applyBatch.Invoke(null, new[] { own, VerifyBindings(prepared), registerHook, null, null }));
+                applyBatch.Invoke(null, new[] { own, VerifyBindings(prepared), registerHook, null, null, false }));
         }
 
         foreign.Patch(Fixture(nameof(FirstTarget)), prefix: new HarmonyMethod(Fixture(nameof(ForeignPrefix))));
@@ -207,7 +215,7 @@ public static class HarmonyRollbackProbe
         var register = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType,
             Fixture(nameof(RegisterAndThrowOnSecondTarget)));
         Exception throwing = ExpectRefusal("a throw after a nested registration", () =>
-            applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), register, null, null }));
+            applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), register, null, null, false }));
         Require(sawThrowingRegistration, "The throwing call did not leave a registration.");
         Require(!Has(nameof(FirstTarget), CandidateOwner, nameof(CurrentPrefix)) &&
             Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)) && throwing.Message.Contains("require a fresh process"),
@@ -258,6 +266,11 @@ public static class HarmonyRollbackProbe
             "Rollback must keep the replacement and remove an independently owned addition. " +
             $"Replacement retained={replacementRetained}, independent addition removed={independentRemoved}. " + identical);
         own.Unpatch(secondTarget, current);
+
+        Exception missing = InterruptRegistration("a removed required prefix", nameof(RemovePrefixBeforeReturning), secondAddition);
+        Require(missing.ToString().Contains("Could not confirm the required registration") &&
+            !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
+            "The batch accepted a required binding that had been removed before registration returned.");
 
         Exception changedKind = InterruptRegistration("a changed registration kind", nameof(ReplacePrefixWithPostfix), secondAddition);
         Require(changedKind.Message.Contains("require a fresh process") && Harmony.GetPatchInfo(secondTarget)
