@@ -482,6 +482,24 @@ Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of 
   This attempt stopped at reference acquisition, leaving runtime verification pending.
   [GitHub Actions attempt](https://github.com/MaksymShostak/oxygen-not-included/actions/runs/48766504372/job/149919633877)
 
+#### Targeted publication observer approved after `bf41c89`
+
+The published `bf41c89` checkpoint passed the required C# checks and the hosted Supercooled suite and both probes against the restored `766861.0.0` reference package.
+For future package updates, verify that the consumer workflow can restore the private package and validate its digest before advancing the shared pin.
+[Hosted Supercooled checks](https://github.com/MaksymShostak/oxygen-not-included/actions/runs/48787813282/job/149992786227) · [Required ONI checks](https://github.com/MaksymShostak/oxygen-not-included/actions/runs/48787782565/job/149997090480)
+
+Observe Harmony's exact serialized metadata write and the replacement supplied to the same publication call.
+Retain the pair only when the call completes and those bytes remain current.
+At the game-load gate, compare the retained replacement to the applied detour while holding the registry and detour monitors.
+The observer watches the inner pickup method and the five Supercooled callbacks.
+A callback with no detour or metadata remains eligible, and verification of all five continues after Moono unregisters.
+
+The released-host probe verifies enforcement through the production gate with Moono already `Off` and after clean removal.
+It refuses a pair published out of order and an unpublished Supercooled callback, checks that the warning belongs only to the refused colony, and verifies that a matching replacement can authorize a subsequent game.
+Keep `Unchecked` refused while Moono's decision callbacks remain installed.
+Slice 002 remains open until the signed repair receives full-range Astra Max review and passes hosted checks on its published SHA.
+[Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs)
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

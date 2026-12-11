@@ -203,10 +203,11 @@ namespace DeliveryTemperatureLimit
                         HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches = PrepareSelectedRuntimePatches(patchPlan);
 
                         HarmonyPublication? comparerPublication = null;
-                        System.Action<IReadOnlyDictionary<MethodBase, HarmonyPublication?>>? verifyInstallation = null;
-                        if (yieldingPrefix != null)
+                        if (yieldingPrefix == null)
+                            ApplyPreparedPatchesWithExactRollback(harmony, preparedPatches);
+                        else
                         {
-                            verifyInstallation = publications =>
+                            ApplyMoonoPreparedPatchesWithExactRollback(harmony, preparedPatches, publications =>
                             {
                                 MethodBase comparer = KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget();
                                 publications.TryGetValue(comparer, out comparerPublication);
@@ -223,9 +224,8 @@ namespace DeliveryTemperatureLimit
                                         "Moono yielded FetchablesByPrefabId.UpdatePickups to Klei and temperature grouping.",
                                         mirrorToPlayerLog: false);
                                 }
-                            };
+                            });
                         }
-                        ApplyPreparedPatchesWithExactRollback(harmony, preparedPatches, verifyInstallation);
                         installedPatchPlan = patchPlan;
                         installedHarmony = harmony;
                         installedMoonoComparerPublication = comparerPublication;
@@ -427,10 +427,23 @@ namespace DeliveryTemperatureLimit
 
                 if (verifyPickupPublications)
                 {
-                    // A class unpatch can change either executing method before
-                    // publishing the registry entries for that replacement.
-                    innerPickupPublicationVerified = boundary.HasPublishedWrapper(
-                        KleiPickupTemperatureGroupingPatches.ResolveFetchablesByPrefabIdUpdatePickupsTarget());
+                    MoonoPickupPublicationObserver? observer = MoonoPickupPublicationObserver.Current;
+                    if (observer != null && observer.PublisherPublication is HarmonyPublication installedPublisher &&
+                        boundary.IsCurrentPublication(observer.Binding.TargetMethod, installedPublisher) &&
+                        boundary.IsUnpatched(MoonoPickupPublicationObserver.CompletionCallback))
+                    {
+                        innerPickupPublicationVerified = MatchesObservedPublication(
+                            KleiPickupTemperatureGroupingPatches.ResolveFetchablesByPrefabIdUpdatePickupsTarget());
+                        confirmedProofPublications ??= new HashSet<MethodBase>();
+                        foreach (MethodInfo callback in observer.Callbacks)
+                            if (boundary.IsUnpatched(callback) || MatchesObservedPublication(callback))
+                                confirmedProofPublications.Add(callback);
+
+                        bool MatchesObservedPublication(MethodBase method) =>
+                            observer.ReadReplacement(boundary.State, method) is MethodInfo replacement &&
+                            boundary.HasPublishedWrapper(method, replacement);
+                    }
+
                     // Moono's four callbacks never target the comparer. A later
                     // publication there cannot inherit the batch's proof.
                     pickupComparerPublicationVerified = comparerPublication is HarmonyPublication installedComparer &&
@@ -1099,6 +1112,49 @@ namespace DeliveryTemperatureLimit
             System.Action<IReadOnlyDictionary<MethodBase, HarmonyPublication?>>? verifyInstallation = null) =>
             ApplyPatchBatch(harmony, preparedPatches, RegisterHarmonyPatch, verifyInstallation);
 
+        private static void ApplyMoonoPreparedPatchesWithExactRollback(
+            Harmony harmony,
+            HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches,
+            System.Action<IReadOnlyDictionary<MethodBase, HarmonyPublication?>> verifyInstallation)
+        {
+            HarmonyRegistryBoundary boundary = ResolveRegistryBoundary() ??
+                throw new HarmonyPatchContractViolationException("Could not observe Harmony pickup publications.");
+            MethodBase inner = KleiPickupTemperatureGroupingPatches.ResolveFetchablesByPrefabIdUpdatePickupsTarget();
+            MethodBase comparer = KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget();
+            MethodInfo[] callbacks = preparedPatches
+                .Where(binding => Equals(binding.TargetMethod, inner) || Equals(binding.TargetMethod, comparer))
+                .Select(binding => binding.PatchMethod).ToArray();
+            var observer = new MoonoPickupPublicationObserver(boundary.State, inner, callbacks);
+            MethodBase publisher = observer.Binding.TargetMethod;
+            var observedBatch = HarmonyPatchContractBindingVerifier.VerifyAll(
+                new[] { observer.Binding }.Concat(preparedPatches).ToArray());
+
+            lock (boundary.Mutation)
+            lock (boundary.State)
+            lock (boundary.Detours)
+            {
+                if (!boundary.IsUnpatched(publisher) || !boundary.IsUnpatched(MoonoPickupPublicationObserver.CompletionCallback))
+                    throw new HarmonyPatchContractViolationException("Harmony's pickup publication observer requires an unmodified publisher and callback.");
+
+                observer.Arm();
+                try
+                {
+                    ApplyPreparedPatchesWithExactRollback(harmony, observedBatch, publications =>
+                    {
+                        if (!publications.TryGetValue(publisher, out HarmonyPublication? publication) || publication == null)
+                            throw new HarmonyPatchContractViolationException("Could not verify installation of the Harmony pickup publication observer.");
+                        observer.PublisherPublication = publication;
+                        verifyInstallation(publications);
+                    });
+                }
+                catch
+                {
+                    observer.Disarm();
+                    throw;
+                }
+            }
+        }
+
         private static void ApplyPatchBatch(
             Harmony harmony,
             HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches,
@@ -1490,6 +1546,8 @@ namespace DeliveryTemperatureLimit
             internal object Mutation { get; }
             internal Dictionary<MethodBase, byte[]> State { get; }
             internal IDictionary Detours { get; }
+
+            internal bool IsUnpatched(MethodBase method) => !State.ContainsKey(method) && !Detours.Contains(method);
 
             internal (object? Instance, bool IsApplied) ReadDetour(MethodBase method)
             {

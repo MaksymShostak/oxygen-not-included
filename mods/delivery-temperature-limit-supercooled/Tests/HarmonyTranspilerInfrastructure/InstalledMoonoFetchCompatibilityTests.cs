@@ -123,7 +123,12 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     [Arguments(false, true, "FetchablesByPrefabId.UpdatePickups")]
     [Arguments(true, false, "PickupComparerIncludingPriority.Compare")]
-    public async Task CleanMoonoRemovalStillRequiresBothPickupPublications(
+    [Arguments(true, true, "UpdatePickupsPrefix")]
+    [Arguments(true, true, "UpdatePickupsTranspiler")]
+    [Arguments(true, true, "UpdatePickupsPostfix")]
+    [Arguments(true, true, "UpdatePickupsFinalizer")]
+    [Arguments(true, true, "PickupComparerTranspiler")]
+    public async Task CleanMoonoRemovalStillRequiresPublishedPickupWrappersAndCallbacks(
         bool innerPublished, bool comparerPublished, string unresolvedTarget)
     {
         var target = ResolveGroupTarget();
@@ -162,18 +167,20 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         var comparerTarget = (MethodBase)bindingTarget.GetValue(comparer)!;
         await Assert.That(inner.Length).IsEqualTo(4);
         Array selected = ProductArray("HarmonyPatchContractBinding", bindings);
-        object ObservePublications(bool innerVerified, bool comparerVerified) =>
+        object ObservePublications(bool innerVerified, bool comparerVerified, MethodBase? unconfirmedCallback = null) =>
             MakeRegistry(target, moono, groupExtras: inner, includeCallbacks: false,
                 innerPickupPublicationVerified: innerVerified, pickupComparerPublicationVerified: comparerVerified,
-                comparer: (comparerTarget, Registration(comparer)));
+                comparer: (comparerTarget, Registration(comparer)), unconfirmedProofMethod: unconfirmedCallback);
         object Registration(object binding) => Construct("HarmonyRegistration", bindingMethod.GetValue(binding)!,
             ProductOwner, bindingKind.GetValue(binding)!, 0);
 
         VerifyLive(proof, ObservePublications(innerVerified: true, comparerVerified: true),
             prefixPresent: false, bindings: selected);
 
+        MethodInfo? unconfirmedCallback = innerPublished && comparerPublished
+            ? callbacks.GetMethod(unresolvedTarget, HiddenStatic) : null;
         var rejected = await Assert.That(() => VerifyLive(proof,
-                ObservePublications(innerPublished, comparerPublished), prefixPresent: false, bindings: selected))
+                ObservePublications(innerPublished, comparerPublished, unconfirmedCallback), prefixPresent: false, bindings: selected))
             .ThrowsExactly<TargetInvocationException>();
         var reason = rejected!.InnerException!;
         await Assert.That(reason.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
@@ -453,6 +460,13 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         var confirmed = new HashSet<MethodBase> { managerTarget };
         foreach (string method in new[] { "GroupPre", "GroupPost", "ManagerPre", "ManagerPost", "Check" })
             confirmed.Add(fixture.GetMethod(method, HiddenStatic)!);
+        Type registrationType = ProductType("HarmonyRegistration");
+        var owner = registrationType.GetProperty("Owner", HiddenInstance)!;
+        var patchMethod = registrationType.GetProperty("Method", HiddenInstance)!;
+        foreach (Array patches in table.Values)
+            foreach (object patch in patches)
+                if (Equals(owner.GetValue(patch), ProductOwner))
+                    confirmed.Add((MethodBase)patchMethod.GetValue(patch)!);
         if (unconfirmedProofMethod != null)
             confirmed.Remove(unconfirmedProofMethod);
         return Construct("HarmonyRegistrySnapshot",

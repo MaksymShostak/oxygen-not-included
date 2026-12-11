@@ -172,6 +172,9 @@ namespace DeliveryTemperatureLimit
                 if (!registry.PickupComparerPublicationVerified)
                     throw Refused(KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget(),
                         "the executing pickup comparer no longer matches the installed Harmony publication");
+                foreach (HarmonyPatchContractBinding binding in bindings)
+                    if (!registry.HasConfirmedProofPublication(binding.PatchMethod))
+                        throw Refused(binding.PatchMethod, "the Supercooled callback has no confirmed Harmony publication");
             }
 
             RequireConfirmedPublication(dispatcher);
