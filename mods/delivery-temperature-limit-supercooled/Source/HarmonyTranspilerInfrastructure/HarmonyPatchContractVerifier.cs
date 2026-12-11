@@ -220,8 +220,7 @@ namespace DeliveryTemperatureLimit
             MethodBase targetMethod,
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePatches,
             IReadOnlyCollection<string> permittedSkippingPrefixOwners,
-            ActiveHarmonyPrefixDescriptor? verifiedVeto = null,
-            ActiveHarmonyPrefixDescriptor? verifiedYieldingRegistration = null)
+            ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
         {
             if (targetMethod == null)
             {
@@ -260,11 +259,9 @@ namespace DeliveryTemperatureLimit
                     continue;
                 }
 
-                bool matchesVerifiedPrefix = !activePatch.IsPrefixMethodPatched &&
-                    ((verifiedVeto != null && activePatch.IsSameRegistration(verifiedVeto)) ||
-                    (verifiedYieldingRegistration != null &&
-                        activePatch.IsSameRegistration(verifiedYieldingRegistration)));
-                if (!matchesVerifiedPrefix && !ContainsExactOwner(
+                bool matchesVerifiedVeto = verifiedVeto != null && !activePatch.IsPrefixMethodPatched &&
+                    activePatch.IsSameRegistration(verifiedVeto);
+                if (!matchesVerifiedVeto && !ContainsExactOwner(
                         permittedSkippingPrefixOwners,
                         activePatch.HarmonyOwner))
                 {

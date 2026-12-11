@@ -146,13 +146,11 @@ namespace DeliveryTemperatureLimit
 
         /// <summary>
         /// Revalidates only the exact authorities captured by the immutable
-        /// selected contributions. Startup preparation precedes installation.
-        /// Readback and the game-load boundary verify the installed registrations.
+        /// selected contributions. The installer invokes this at cold startup and
+        /// again at the game-load boundary, never from gameplay hot paths.
         /// </summary>
         internal void VerifySelectedAuthority(
-            IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            RuntimeAuthorityVerificationStage stage = RuntimeAuthorityVerificationStage.BeforeInstallation,
-            HarmonyRegistrySnapshot? registry = null)
+            IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes)
         {
             ValidateActivePrefixes(activePrefixes);
             for (int contributionIndex = 0;
@@ -171,9 +169,7 @@ namespace DeliveryTemperatureLimit
                     VerifyAuthorityRequirement(
                         contributionDisplayName,
                         contribution.AuthorityRequirements[requirementIndex],
-                        activePrefixes,
-                        stage,
-                        registry);
+                        activePrefixes);
                 }
             }
         }
@@ -328,9 +324,7 @@ namespace DeliveryTemperatureLimit
         private static void VerifyAuthorityRequirement(
             string contributionDisplayName,
             RuntimeAuthorityRequirement requirement,
-            IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            RuntimeAuthorityVerificationStage stage,
-            HarmonyRegistrySnapshot? registry)
+            IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes)
         {
             switch (requirement.Kind)
             {
@@ -338,9 +332,7 @@ namespace DeliveryTemperatureLimit
                     VerifyKleiOriginalAuthority(
                         contributionDisplayName,
                         requirement,
-                        activePrefixes,
-                        stage,
-                        registry);
+                        activePrefixes);
                     return;
                 case RuntimeAuthorityRequirementKind.ExactOwnedReplacement:
                     VerifyExactOwnedReplacementAuthority(
@@ -359,37 +351,14 @@ namespace DeliveryTemperatureLimit
         private static void VerifyKleiOriginalAuthority(
             string contributionDisplayName,
             RuntimeAuthorityRequirement requirement,
-            IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            RuntimeAuthorityVerificationStage stage,
-            HarmonyRegistrySnapshot? registry)
+            IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes)
         {
-            VerifiedYieldingPrefix? yieldingPrefix = requirement.VerifiedYieldingPrefix;
-            if (yieldingPrefix != null)
-            {
-                int matchCount = 0;
-                foreach (ActiveHarmonyPrefixDescriptor active in activePrefixes)
-                {
-                    if (active.IsSameRegistration(yieldingPrefix.Registration))
-                        matchCount++;
-                }
-
-                if (matchCount > 1)
-                {
-                    throw ChangedAuthority(
-                        contributionDisplayName, requirement.TargetMethod, yieldingPrefix.Registration,
-                        "the exact yielding prefix has multiple registrations");
-                }
-
-                yieldingPrefix.Verify(stage, matchCount == 1, registry);
-            }
-
             ActiveHarmonyPrefixDescriptor? conflictingPrefix =
                 HarmonyPatchContractVerifier.FindUnpermittedSkippingPrefix(
                     requirement.TargetMethod,
                     activePrefixes,
                     requirement.PermittedSkippingPrefixOwners,
-                    requirement.VerifiedVeto,
-                    yieldingPrefix?.Registration);
+                    requirement.VerifiedVeto);
             if (conflictingPrefix != null)
             {
                 throw ChangedAuthority(

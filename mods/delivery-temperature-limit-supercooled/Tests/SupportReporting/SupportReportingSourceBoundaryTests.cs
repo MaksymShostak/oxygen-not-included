@@ -217,7 +217,7 @@ public sealed class SupportReportingSourceBoundaryTests
         await Assert.That(source).Contains("installedPatchPlan");
         await Assert.That(source).Contains("CreateSupportReportSnapshot");
         await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("FastTrackCompatibilityInspector");
-        await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("CaptureHarmonyRegistry");
+        await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("CollectActiveHarmonyPrefixDescriptors");
     }
 
     [Test]
@@ -292,10 +292,6 @@ public sealed class SupportReportingSourceBoundaryTests
                 ["RuntimePatchInstallation", "DeliveryTemperatureRuntimePatchInstaller.cs"],
                 "DTL-STATUS-COMPATIBILITY-DEGRADED",
                 "SupportDiagnosticSeverity.Error"),
-            (
-                ["RuntimePatchInstallation", "DeliveryTemperatureRuntimePatchInstaller.cs"],
-                "DTL-MOONO-FETCH-BY-CELL-YIELDED",
-                "SupportDiagnosticSeverity.Information"),
             (
                 ["RuntimePatchInstallation", "DeliveryTemperatureRuntimePatchInstaller.cs"],
                 "DTL-GAME-LOAD-AUTHORITY-REJECTED",

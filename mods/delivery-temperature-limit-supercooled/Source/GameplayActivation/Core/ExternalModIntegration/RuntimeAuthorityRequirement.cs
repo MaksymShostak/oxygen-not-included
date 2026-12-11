@@ -14,8 +14,8 @@ namespace DeliveryTemperatureLimit
     }
 
     /// <summary>
-    /// Captures the exact prefix-owner evidence checked before installation
-    /// and revalidated before authorizing a colony session.
+    /// Captures the exact prefix-owner evidence a selected runtime capability
+    /// requires before any Temperature Limit registration may begin.
     /// </summary>
     internal sealed class RuntimeAuthorityRequirement
     {
@@ -25,8 +25,7 @@ namespace DeliveryTemperatureLimit
             string? requiredHarmonyOwner,
             MethodInfo? requiredPrefixMethod,
             IEnumerable<string> permittedSkippingPrefixOwners,
-            ActiveHarmonyPrefixDescriptor? verifiedVeto = null,
-            VerifiedYieldingPrefix? verifiedYieldingPrefix = null)
+            ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
         {
             TargetMethod = targetMethod ??
                 throw new ArgumentNullException(nameof(targetMethod));
@@ -54,17 +53,6 @@ namespace DeliveryTemperatureLimit
             }
 
             VerifiedVeto = verifiedVeto;
-            if (verifiedYieldingPrefix != null &&
-                (kind != RuntimeAuthorityRequirementKind.KleiOriginal ||
-                    !Equals(targetMethod, verifiedYieldingPrefix.Registration.TargetMethod) ||
-                    verifiedYieldingPrefix.Registration.PrefixMethod.ReturnType != typeof(bool)))
-            {
-                throw new ArgumentException(
-                    "A verified yielding prefix must be a bool prefix on this exact Klei target.",
-                    nameof(verifiedYieldingPrefix));
-            }
-
-            VerifiedYieldingPrefix = verifiedYieldingPrefix;
             ValidateReplacementEvidence();
         }
 
@@ -79,8 +67,6 @@ namespace DeliveryTemperatureLimit
         internal IReadOnlyList<string> PermittedSkippingPrefixOwners { get; }
 
         internal ActiveHarmonyPrefixDescriptor? VerifiedVeto { get; }
-
-        internal VerifiedYieldingPrefix? VerifiedYieldingPrefix { get; }
 
         private static IReadOnlyList<string> CopyDistinctOwners(
             IEnumerable<string> owners)

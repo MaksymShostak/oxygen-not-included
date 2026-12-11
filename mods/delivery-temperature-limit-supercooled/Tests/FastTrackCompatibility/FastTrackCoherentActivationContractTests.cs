@@ -26,7 +26,7 @@ public sealed class FastTrackCoherentActivationContractTests
             "DeliveryTemperatureRuntimePatchPlan.Create(");
         int authorityVerificationIndex = await RequireIndex(
             installationMethod,
-            "patchPlan.VerifySelectedAuthority(startupActivePrefixes, registry: startupRegistry)");
+            "patchPlan.VerifySelectedAuthority(startupActivePrefixes)");
         int preparationIndex = await RequireIndex(
             installationMethod,
             "PrepareSelectedRuntimePatches(");
@@ -97,17 +97,17 @@ public sealed class FastTrackCoherentActivationContractTests
         string gameLoadMethod = await ExtractSourceRegion(
             installerSource,
             "internal static bool TryStartAuthorizedGameSession(Game game)",
-            "internal static HarmonyRegistrySnapshot CaptureHarmonyRegistry(");
+            "internal static IReadOnlyList<ActiveHarmonyPrefixDescriptor>");
 
         int repeatedIdentityIndex = await RequireIndex(
             gameLoadMethod,
             "ReferenceEquals(evaluatedGame, game)");
         int descriptorCollectionIndex = await RequireIndex(
             gameLoadMethod,
-            "CaptureHarmonyRegistry(");
+            "CollectActiveHarmonyPrefixDescriptors()");
         int authorityVerificationIndex = await RequireIndex(
             gameLoadMethod,
-            "patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry)");
+            "patchPlan.VerifySelectedAuthority(activePrefixes)");
         int namedCatchIndex = await RequireIndex(
             gameLoadMethod,
             "catch (HarmonyPatchContractViolationException exception)");

@@ -195,7 +195,7 @@ public static class HarmonyRollbackProbe
         }
 
         void InstallWithReadback(Action readback, params object[] bindings) =>
-            apply.Invoke(null, new[] { own, VerifyBindings(bindings), readback == null ? null : (Action<object>)(_ => readback()), null, false });
+            apply.Invoke(null, new[] { own, VerifyBindings(bindings), readback });
         void Install(params object[] bindings) => InstallWithReadback(null, bindings);
         Exception ExpectRefusal(string scenario, Action operation)
         {
@@ -212,7 +212,7 @@ public static class HarmonyRollbackProbe
         {
             var registerHook = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType, Fixture(hook));
             return ExpectRefusal(scenario, () =>
-                applyBatch.Invoke(null, new[] { own, VerifyBindings(prepared), registerHook, null, null, false }));
+                applyBatch.Invoke(null, new[] { own, VerifyBindings(prepared), registerHook, null }));
         }
 
         foreign.Patch(Fixture(nameof(FirstTarget)), prefix: new HarmonyMethod(Fixture(nameof(ForeignPrefix))));
@@ -236,7 +236,7 @@ public static class HarmonyRollbackProbe
         var register = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType,
             Fixture(nameof(RegisterAndThrowOnSecondTarget)));
         Exception throwing = ExpectRefusal("a throw after a nested registration", () =>
-            applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), register, null, null, false }));
+            applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), register, null }));
         Require(sawThrowingRegistration, "The throwing call did not leave a registration.");
         Require(!Has(nameof(FirstTarget), CandidateOwner, nameof(CurrentPrefix)) &&
             Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)) && throwing.Message.Contains("require a fresh process"),
@@ -271,7 +271,7 @@ public static class HarmonyRollbackProbe
         var skipSecondBinding = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType,
             Fixture(nameof(SkipSecondBindingWithoutMutation)));
         Exception skipped = ExpectRefusal("a skipped second binding on the same target", () =>
-            applyBatch.Invoke(null, new[] { own, VerifyBindings(secondAddition, twoBindingsOnSecondTarget), skipSecondBinding, null, null, false }));
+            applyBatch.Invoke(null, new[] { own, VerifyBindings(secondAddition, twoBindingsOnSecondTarget), skipSecondBinding, null }));
         Require(skipped.ToString().Contains("Could not confirm the required registration") &&
             !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
             "A skipped registration erased ownership of the earlier binding on its target.");
@@ -304,7 +304,7 @@ public static class HarmonyRollbackProbe
         var replaceEarlier = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType,
             Fixture(nameof(ReplaceAnEarlierWrapperBeforeReturning)));
         Exception staleEarlier = ExpectRefusal("a later registration replacing an earlier wrapper", () =>
-            applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), replaceEarlier, null, null, false }));
+            applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), replaceEarlier, null }));
         Require(staleEarlier.ToString().Contains("Could not confirm the required registration") &&
             staleEarlier.Message.Contains("require a fresh process") && Has(nameof(FirstTarget), CandidateOwner, nameof(CurrentPrefix)) &&
             !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
@@ -363,18 +363,6 @@ public static class HarmonyRollbackProbe
             Has(nameof(FirstTarget), ForeignOwner, nameof(ForeignPrefix)) &&
             Has(nameof(FirstTarget), CandidateOwner, nameof(EarlierPrefix)),
             "A pre-existing exact method registration and the earlier batch must survive refusal.");
-
-        var productHarmony = new Harmony("MaksymShostak.DeliveryTemperatureLimit");
-        var readback = candidate.GetType("DeliveryTemperatureLimit.MoonoFetchByCellCompatibility", true)
-            .GetMethod("VerifyInstalledBindings", flags);
-        var capture = installer.GetMethod("CaptureHarmonyRegistry", flags);
-        object oneBinding = VerifyBindings(Bind(nameof(SecondTarget), nameof(EarlierPrefix), "Prefix"));
-        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false, false, null, null, null }) });
-        var earlier = new HarmonyMethod(Fixture(nameof(EarlierPrefix)));
-        productHarmony.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
-        CheckReadback();
-        foreign.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
-        ExpectRefusal("a second owner of the prepared binding", CheckReadback);
 
         VerifyInFlightClassUnpatch(foreign, check => InstallWithReadback(check,
             Bind(nameof(ThirdTarget), nameof(ReplaceThirdResult), "Prefix")));
@@ -466,13 +454,11 @@ public static class HarmonyRollbackProbe
         var change = Fixture(nameof(ChangeVeto));
         const BindingFlags hidden = BindingFlags.NonPublic;
         var collect = candidate.GetType("DeliveryTemperatureLimit.DeliveryTemperatureRuntimePatchInstaller", true)
-            .GetMethod("CaptureHarmonyRegistry", BindingFlags.Static | hidden);
+            .GetMethod("CollectActiveHarmonyPrefixDescriptors", BindingFlags.Static | hidden);
 
         bool IsVetoPatched()
         {
-            var registry = collect.Invoke(null, new object[] { false, false, false, null, null, null });
-            var snapshot = (System.Collections.IEnumerable)registry.GetType()
-                .GetProperty("ActivePrefixes", BindingFlags.Instance | hidden).GetValue(registry);
+            var snapshot = (IEnumerable)collect.Invoke(null, null);
             var registration = snapshot.Cast<object>().Single(descriptor =>
                 Equals(descriptor.GetType().GetProperty("TargetMethod", BindingFlags.Instance | hidden)
                     .GetValue(descriptor), target) &&

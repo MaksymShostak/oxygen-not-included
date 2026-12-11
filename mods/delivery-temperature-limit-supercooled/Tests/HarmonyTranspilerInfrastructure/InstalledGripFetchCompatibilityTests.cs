@@ -48,7 +48,7 @@ public sealed class InstalledGripFetchCompatibilityTests
         var plan = planType.GetMethod("Create", members)!.Invoke(null, [true, selection]);
         var verify = planType.GetMethod("VerifySelectedAuthority", members)!;
         void CheckAuthority(params object[] patches) =>
-            verify.Invoke(plan, [ToProductArray("ActiveHarmonyPrefixDescriptor", patches), Type.Missing, Type.Missing]);
+            verify.Invoke(plan, [ToProductArray("ActiveHarmonyPrefixDescriptor", patches)]);
 
         if (approvesPickupWhenSkipping || !isGripActive || prefixPatchedAtStartup)
         {

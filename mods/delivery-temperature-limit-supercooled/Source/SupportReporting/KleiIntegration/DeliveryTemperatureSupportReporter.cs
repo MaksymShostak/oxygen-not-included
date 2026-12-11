@@ -86,8 +86,7 @@ namespace DeliveryTemperatureLimit
             string code,
             SupportDiagnosticSeverity severity,
             string message,
-            Exception? exception = null,
-            bool mirrorToPlayerLog = true)
+            Exception? exception = null)
         {
             try
             {
@@ -113,8 +112,7 @@ namespace DeliveryTemperatureLimit
                 }
             }
 
-            if (mirrorToPlayerLog)
-                MirrorToPlayerLog(code, severity, message, exception);
+            MirrorToPlayerLog(code, severity, message, exception);
         }
 
         internal static PublishedSupportReport? CreateReport(SupportReportKind reportKind, bool requestHandoff)

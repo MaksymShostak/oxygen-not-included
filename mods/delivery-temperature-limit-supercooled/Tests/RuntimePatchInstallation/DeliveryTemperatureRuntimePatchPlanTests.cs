@@ -343,39 +343,6 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         await Assert.That(plan.ExternalModIntegrationOutcomes.Count).IsEqualTo(0);
     }
 
-    [Test]
-    public async Task VerifySelectedAuthority_AllowsAnExactlyProvedYieldingPickupPrefix()
-    {
-        var yieldingPrefix = new ActiveHarmonyPrefixDescriptor(
-            RequireMethod(nameof(PickupGroupingTarget)),
-            RequireMethod(nameof(UnknownSkippingPrefix)),
-            "OniMoono.Host.GameTweaks.fetch-by-cell", priority: 0);
-        bool expectedBindingsPresent = true;
-        var evidence = new VerifiedYieldingPrefix(yieldingPrefix, (stage, _, _) =>
-        {
-            if (stage == RuntimeAuthorityVerificationStage.AfterInstallation && !expectedBindingsPresent)
-                throw new HarmonyPatchContractViolationException("The selected binding was removed.");
-        });
-        var plan = CreatePlan(checkTemperatureForStatusItems: false, verifiedYieldingPrefix: evidence);
-
-        plan.VerifySelectedAuthority([yieldingPrefix]);
-        plan.VerifySelectedAuthority([yieldingPrefix], RuntimeAuthorityVerificationStage.AfterInstallation);
-        plan.VerifySelectedAuthority([], RuntimeAuthorityVerificationStage.AfterInstallation);
-
-        var another = new ActiveHarmonyPrefixDescriptor(yieldingPrefix.TargetMethod,
-            RequireMethod(nameof(OtherSkippingPrefix)), yieldingPrefix.HarmonyOwner, yieldingPrefix.Priority);
-        await Assert.That(() => plan.VerifySelectedAuthority([yieldingPrefix, yieldingPrefix]))
-            .ThrowsExactly<HarmonyPatchContractViolationException>();
-        await Assert.That(() => plan.VerifySelectedAuthority([another, yieldingPrefix]))
-            .ThrowsExactly<HarmonyPatchContractViolationException>();
-        await Assert.That(() => plan.VerifySelectedAuthority([yieldingPrefix, another]))
-            .ThrowsExactly<HarmonyPatchContractViolationException>();
-
-        expectedBindingsPresent = false;
-        await Assert.That(() => plan.VerifySelectedAuthority([], RuntimeAuthorityVerificationStage.AfterInstallation))
-            .ThrowsExactly<HarmonyPatchContractViolationException>();
-    }
-
     private static bool OtherSkippingPrefix() => false;
 
     [Test]
@@ -427,20 +394,16 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             RequireMethod(nameof(UnknownSkippingPrefix)), "OniMoono.Host.GameTweaks.fetch-by-cell", 0);
         var observedGrip = new ActiveHarmonyPrefixDescriptor(deliveryTarget,
             RequireMethod(nameof(UnknownSkippingPrefix)), "ItemDropPrevention", 400);
-        var yield = new VerifiedYieldingPrefix(observedMoono, (_, _, _) => { });
-        var plan = CreatePlan(false, verifiedYieldingPrefix: yield, verifiedVeto: observedGrip);
-
-        plan.VerifySelectedAuthority([observedMoono, observedGrip]);
+        var plan = CreatePlan(false, verifiedVeto: observedGrip);
+        plan.VerifySelectedAuthority([observedGrip]);
 
         var changedGrip = new ActiveHarmonyPrefixDescriptor(deliveryTarget,
             RequireMethod(nameof(OtherSkippingPrefix)), observedGrip.HarmonyOwner, 400);
-        var deliveryFailure = await Assert.That(() => plan.VerifySelectedAuthority([observedMoono, changedGrip]))
+        var deliveryFailure = await Assert.That(() => plan.VerifySelectedAuthority([changedGrip]))
             .ThrowsExactly<HarmonyPatchContractViolationException>();
         await Assert.That(deliveryFailure!.Message).Contains("klei-direct-delivery-eligibility");
 
-        var changedMoono = new ActiveHarmonyPrefixDescriptor(pickupTarget,
-            RequireMethod(nameof(OtherSkippingPrefix)), observedMoono.HarmonyOwner, 0);
-        var pickupFailure = await Assert.That(() => plan.VerifySelectedAuthority([changedMoono, observedGrip]))
+        var pickupFailure = await Assert.That(() => plan.VerifySelectedAuthority([observedMoono, observedGrip]))
             .ThrowsExactly<HarmonyPatchContractViolationException>();
         await Assert.That(pickupFailure!.Message).Contains("klei-pickup-temperature-grouping");
     }
@@ -453,8 +416,7 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             RequireMethod(nameof(UnknownSkippingPrefix)), "OniMoono.Host.GameTweaks.fetch-by-cell", 0);
         var fastTrack = new ActiveHarmonyPrefixDescriptor(target,
             RequireMethod(nameof(FastTrackPickupGroupingPrefix)), FastTrackHarmonyOwner, 400);
-        var plan = CreatePlan(false, pickupGroupingAuthority: RuntimeAuthorityObservation.OwnsCompatible,
-            verifiedYieldingPrefix: new VerifiedYieldingPrefix(moono, (_, _, _) => { }));
+        var plan = CreatePlan(false, pickupGroupingAuthority: RuntimeAuthorityObservation.OwnsCompatible);
 
         plan.VerifySelectedAuthority([fastTrack]);
         var failure = await Assert.That(() => plan.VerifySelectedAuthority([fastTrack, moono]))
@@ -559,7 +521,6 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         RuntimeAuthorityObservation directDeliveryAuthority =
             RuntimeAuthorityObservation.DoesNotOwn,
         bool includeDeclaredIntegrationOutcome = true,
-        VerifiedYieldingPrefix? verifiedYieldingPrefix = null,
         ActiveHarmonyPrefixDescriptor? verifiedVeto = null) =>
         DeliveryTemperatureRuntimePatchPlan.Create(
             checkTemperatureForStatusItems,
@@ -568,7 +529,6 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
                 pickupGroupingAuthority,
                 directDeliveryAuthority,
                 includeDeclaredIntegrationOutcome,
-                verifiedYieldingPrefix,
                 verifiedVeto));
 
     private static RuntimePatchCapabilitySelection CreateSelection(
@@ -579,7 +539,6 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         RuntimeAuthorityObservation directDeliveryAuthority =
             RuntimeAuthorityObservation.DoesNotOwn,
         bool includeDeclaredIntegrationOutcome = true,
-        VerifiedYieldingPrefix? verifiedYieldingPrefix = null,
         ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
     {
         PreparedRuntimeAuthorityContribution gameSession =
@@ -611,8 +570,7 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             CreateKleiBaselineContribution(
                 RuntimeCapabilityId.PickupTemperatureGrouping,
                 "klei-pickup-temperature-grouping",
-                nameof(PickupGroupingTarget),
-                verifiedYieldingPrefix);
+                nameof(PickupGroupingTarget));
         PreparedRuntimeAuthorityContribution directDelivery =
             CreateKleiBaselineContribution(
                 RuntimeCapabilityId.DirectDeliveryEligibility,
@@ -691,7 +649,6 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
             RuntimeCapabilityId capabilityId,
             string patchGroupId,
             string targetMethodName,
-            VerifiedYieldingPrefix? verifiedYieldingPrefix = null,
             ActiveHarmonyPrefixDescriptor? verifiedVeto = null)
     {
         MethodInfo targetMethod = RequireMethod(targetMethodName);
@@ -715,8 +672,7 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
                     requiredHarmonyOwner: null,
                     requiredPrefixMethod: null,
                     Array.Empty<string>(),
-                    verifiedVeto: verifiedVeto,
-                    verifiedYieldingPrefix: verifiedYieldingPrefix)
+                    verifiedVeto: verifiedVeto)
             },
             diagnosticCode: null,
             diagnosticMessage: null);
