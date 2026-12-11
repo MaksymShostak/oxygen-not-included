@@ -556,6 +556,24 @@ Its successful cases qualify consumer behavior with the fixture publisher.
 Player compatibility still requires a Moono build that publishes the contract during its normal startup.
 [Fixture publisher](../../tests/fixtures/MoonoPublicationReceiptFixture.cs) · [Receipt consumer](../../mods/delivery-temperature-limit-supercooled/Source/RuntimePatchInstallation/MoonoPickupPublicationReceipts.cs)
 
+#### Full-range review of c174470
+
+- Register the pinned TRX upload action in the central catalog and keep one topology-dependent patch application call with optional Moono readback.
+- When the Moono host is loaded, verify a pre-existing inner pickup publication before treating the absence of `GroupPre` as evidence for ordinary Klei.
+  A genuinely unpatched inner target needs no receipt.
+  Early installation can use an available publisher to verify an original-code copy with no registry row.
+- Require matching receipts before attributing or confirming a rollback publication.
+  The hosted probe leaves the nested comparer wrapper executing while the outer unpatch publishes different registry bytes and expects a restart-required residual.
+- Check the observed detours of closed generic proof methods.
+  Treat generic factory signatures as unresolved after readback and refuse unresolved factories while still depending on Moono's `Off` decision.
+  The fixture verifies that clean removal can recover and that the released host without a publisher cannot authorize a game load.
+- Keep the retail finding open for Slice 004.
+  The `766861.0.0` managed reference package and the `766861` support floor are already published.
+  The `proto-current` save was produced by ONI `764961`.
+  Collect a genuine `766861` fixture and update its pinned bytes, digest and producer metadata during licensed player qualification.
+  The existing retail same-build proof still applies.
+  [Retail fixture manifest](../../tests/fixtures/retail-player/manifest.json)
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

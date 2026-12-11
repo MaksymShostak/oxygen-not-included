@@ -137,8 +137,10 @@ internal static class MoonoRegistryProbe
         object comparerPublication = null;
         object yielding = null;
         Type publisherType = ProductType(product, "MoonoPickupPublicationReceipts");
-        object releasedPublisher = InvokeStatic(publisherType, "Resolve", moono);
-        Require(releasedPublisher == null, "The pinned Moono release unexpectedly provides startup publication receipts.");
+        var hostArguments = new object[] { moono, false };
+        object releasedPublisher = InvokeStatic(publisherType, "Find", hostArguments);
+        Require((bool)hostArguments[1] == useReleaseEngine && releasedPublisher == null,
+            "Expected no publisher and the pinned Moono host only in the release-runtime probe.");
         object fixturePublisher = InvokeStatic(publisherType, "ReadFrom", typeof(MoonoRegistryProbe).Assembly);
         Require(fixturePublisher != null, "The probe did not resolve its early publisher.");
         object receipts = fixturePublisher;
@@ -218,6 +220,23 @@ internal static class MoonoRegistryProbe
 
         var ownHarmony = new Harmony(ProductOwner);
         object verified = InvokeStatic(ProductType(product, "HarmonyPatchContractBindingVerifier"), "VerifyAll", bindings);
+        var (hiddenMetadata, hiddenWrapper) = LeaveOutOfOrderPublication(target, groupPrefix, registerPatch: false);
+        object registryBoundary = InvokeStatic(installer, "ResolveRegistryBoundary");
+        try
+        {
+            InvokeStatic(installer, "RequireAttestedMoonoPickupBeforeInstallation", registryBoundary, receipts);
+            throw new InvalidOperationException("Stale metadata hid the running GroupPre from the ordinary Klei guard.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("ordinary Klei plan", StringComparison.Ordinal))
+        {
+            Require((bool)InvokeInstance(registryBoundary, "HasPublishedWrapper", target, hiddenWrapper),
+                "The Klei guard disturbed the ambiguous detour.");
+        }
+        Publish(target, hiddenWrapper, hiddenMetadata);
+        InvokeStatic(installer, "RequireAttestedMoonoPickupBeforeInstallation", registryBoundary, receipts);
+        Check(before, true);
+
         var (preexistingMetadata, preexistingWrapper) = LeaveOutOfOrderPublication(target, observe);
         RequireRefusal(before, true, "executing inner pickup method", "no confirmed Harmony publication");
         try
@@ -236,6 +255,58 @@ internal static class MoonoRegistryProbe
         foreign.Unpatch(target, observe);
         Check(before, true);
 
+        // Simulate the Harmony detour table retaining an unpublished closed key.
+        // This assertion reads the key set only and does not detour a generic body.
+        MethodInfo openProof = typeof(MoonoRegistryProbe).GetMethod(nameof(GenericProofMethod), HiddenStatic);
+        MethodInfo closedProof = openProof.MakeGenericMethod(typeof(int));
+        var detours = (IDictionary)ReadProperty(registryBoundary, "Detours");
+        lock (PickupPublicationReceiptsV1.RegistryState)
+        lock (detours)
+        {
+            Require((bool)InvokeInstance(registryBoundary, "HasPublisherReceiptForProofMethod", openProof, receipts),
+                "An untouched generic proof method was refused.");
+            detours.Add(closedProof, detours[target]);
+            try
+            {
+                Require(!(bool)InvokeInstance(registryBoundary, "HasPublisherReceiptForProofMethod", openProof, receipts),
+                    "An unpublished closed detour was hidden by its unpatched generic definition.");
+            }
+            finally
+            {
+                detours.Remove(closedProof);
+            }
+        }
+
+        MethodInfo reentrantComparer = null;
+        PickupPublicationReceiptsV1.AfterEmptyWrapperRebuilt = original =>
+        {
+            if (!Equals(original, comparerTarget) || reentrantComparer != null)
+                return;
+            var registered = (PatchInfo)readMetadata.Invoke(null, new object[] { original });
+            reentrantComparer = Emit(original, registered);
+            Publish(original, reentrantComparer, registered);
+        };
+        try
+        {
+            InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified,
+                (System.Action<object>)(_ => throw new InvalidOperationException("Initiate fixture rollback.")), receipts);
+            throw new InvalidOperationException("The fixture batch did not enter rollback.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("exact removal could not be confirmed", StringComparison.Ordinal))
+        {
+            Require(reentrantComparer != null && Harmony.GetPatchInfo(comparerTarget).Owners.Count == 0 &&
+                (bool)InvokeInstance(registryBoundary, "HasPublishedWrapper", comparerTarget, reentrantComparer),
+                "The rollback control did not leave the executing comparer paired with the wrong metadata.");
+        }
+        finally
+        {
+            PickupPublicationReceiptsV1.AfterEmptyWrapperRebuilt = null;
+        }
+        var cleanComparer = new PatchInfo();
+        Publish(comparerTarget, Emit(comparerTarget, cleanComparer), cleanComparer);
+        Check(before, true);
+
         InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified,
             (System.Action<object>)(publications =>
             {
@@ -252,6 +323,14 @@ internal static class MoonoRegistryProbe
             object offColony = RuntimeHelpers.GetUninitializedObject(colonyType);
             Require(StartGame(offColony, () => offId), "The game-load gate refused a clean Off session.");
             VerifyTemperatureEligibility(product, CaptureSession(product, offId));
+
+            object missingPublisherColony = RuntimeHelpers.GetUninitializedObject(colonyType);
+            receipts = releasedPublisher;
+            Require(!StartGame(missingPublisherColony, () => throw new InvalidOperationException("A rejected colony must not start a session.")),
+                "The game-load gate authorized the pinned host without a publisher.");
+            CaptureSession(product, offId);
+            VerifyScopedWarning(product, offColony, missingPublisherColony);
+            receipts = fixturePublisher;
         }
 
         MethodInfo skipDispatcher = typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcher), HiddenStatic);
@@ -413,10 +492,11 @@ internal static class MoonoRegistryProbe
                 moonoHarmony.Unpatch(original, HarmonyPatchType.All, MoonoOwner);
         }
 
-        (PatchInfo Metadata, MethodInfo Wrapper) LeaveOutOfOrderPublication(MethodBase original, MethodInfo patch)
+        (PatchInfo Metadata, MethodInfo Wrapper) LeaveOutOfOrderPublication(MethodBase original, MethodInfo patch, bool registerPatch = true)
         {
             // Both class-unpatch replacements finish publishing, but the active wrapper owns the second metadata snapshot.
-            foreign.Patch(original, new HarmonyMethod(patch));
+            if (registerPatch)
+                foreign.Patch(original, new HarmonyMethod(patch));
             var firstMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { original });
             var latestMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { original });
             typeof(PatchInfo).GetMethod("RemovePatch", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
@@ -427,8 +507,8 @@ internal static class MoonoRegistryProbe
             Publish(original, firstWrapper, firstMetadata);
             Require(!Harmony.GetPatchInfo(original).Prefixes.Any(prefix => prefix.PatchMethod == patch),
                 "The legacy registry must contain the first wrapper's metadata.");
-            object registryBoundary = InvokeStatic(installer, "ResolveRegistryBoundary");
-            Require((bool)InvokeInstance(registryBoundary, "HasPublishedWrapper", original, latestWrapper),
+            object legacyBoundary = InvokeStatic(installer, "ResolveRegistryBoundary");
+            Require((bool)InvokeInstance(legacyBoundary, "HasPublishedWrapper", original, latestWrapper),
                 "The legacy publication check must recognize the executing second wrapper.");
             return (latestMetadata, latestWrapper);
         }
@@ -536,6 +616,8 @@ internal static class MoonoRegistryProbe
     }
 
     private static void Observe() { }
+
+    private static void GenericProofMethod<T>() { }
 
     private static Type ProductType(Assembly product, string name) =>
         product.GetType("DeliveryTemperatureLimit." + name, throwOnError: true);

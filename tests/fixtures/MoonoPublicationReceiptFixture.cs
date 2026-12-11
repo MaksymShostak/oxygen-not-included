@@ -23,6 +23,7 @@ namespace OniMoono.Host
             (Dictionary<MethodBase, byte[]>)SharedState.GetField("state", PrivateStatic)!.GetValue(null)!;
         internal static readonly Dictionary<MethodBase, (byte[]? Metadata, MethodInfo Replacement)> Completed =
             new Dictionary<MethodBase, (byte[]?, MethodInfo)>();
+        internal static Action<MethodBase>? AfterEmptyWrapperRebuilt;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Install()
@@ -87,6 +88,7 @@ namespace OniMoono.Host
                 patchInfo.finalizers.Length != 0 || patchInfo.innerprefixes.Length != 0 || patchInfo.innerpostfixes.Length != 0)
                 return;
 
+            AfterEmptyWrapperRebuilt?.Invoke(original);
             lock (RegistryState)
             {
                 if (!RegistryState.ContainsKey(original))

@@ -223,10 +223,12 @@ namespace DeliveryTemperatureLimit
             int managerPrefixes = 0, managerPostfixes = 0, groupPrefixes = 0, groupPostfixes = 0;
             bool callbacksRemain = false;
             MethodBase? potentiallySkippedTarget = null;
+            MethodBase? unrelatedFactoryTarget = null;
             foreach (MethodBase target in registry.Targets)
             {
                 foreach (HarmonyRegistration patch in registry.Read(target))
                 {
+                    bool isFactory = ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.Method);
                     if (Equals(target, outer) || Equals(target, registration.TargetMethod))
                     {
                         if (patch.Kind == HarmonyPatchContractKind.Prefix)
@@ -235,12 +237,14 @@ namespace DeliveryTemperatureLimit
                                 !Equals(patch.Method, registration.PrefixMethod))
                                 potentiallySkippedTarget = target;
                         }
-                        else if (ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.Method))
+                        else if (isFactory)
                         {
                             string kind = patch.Kind?.ToString().ToLowerInvariant() ?? "callback";
                             throw Refused(target, "the effective Harmony " + kind + " factory callback could not be established");
                         }
                     }
+                    else if (isFactory)
+                        unrelatedFactoryTarget ??= target;
 
                     if (!IsDecisionMethod(patch.Method))
                     {
@@ -285,6 +289,11 @@ namespace DeliveryTemperatureLimit
 
             if (potentiallySkippedTarget != null)
                 throw Refused(potentiallySkippedTarget, "a skipping Harmony prefix or factory can bypass the pickup path");
+
+            // While Moono's decision is still used, a factory on another target
+            // could register Check without exposing that callback in PatchInfo.
+            if (callbacksRemain && unrelatedFactoryTarget != null)
+                throw Refused(unrelatedFactoryTarget, "the effective Harmony factory callback could include a Moono decision callback");
 
             return callbacksRemain;
         }

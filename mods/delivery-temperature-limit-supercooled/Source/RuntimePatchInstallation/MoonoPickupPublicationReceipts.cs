@@ -21,11 +21,9 @@ namespace DeliveryTemperatureLimit
             this.completed = completed;
         }
 
-        internal static MoonoPickupPublicationReceipts? Resolve(Assembly gameTweaks)
+        internal static MoonoPickupPublicationReceipts? Find(Assembly? gameTweaks, out bool hostDetected)
         {
-            if (gameTweaks.IsDynamic)
-                return null;
-
+            hostDetected = false;
             try
             {
                 Assembly? host = null;
@@ -33,18 +31,23 @@ namespace DeliveryTemperatureLimit
                 {
                     if (assembly.GetName().Name != "OniMoono")
                         continue;
+                    hostDetected = true;
                     if (host != null || assembly.IsDynamic)
                         return null;
                     host = assembly;
                 }
 
-                string? directory = Path.GetDirectoryName(gameTweaks.Location);
-                StringComparison pathComparison = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                if (host == null || string.IsNullOrEmpty(directory) ||
-                    !string.Equals(directory, Path.GetDirectoryName(host.Location), pathComparison))
+                if (host == null || gameTweaks?.IsDynamic == true)
                     return null;
-
+                if (gameTweaks != null)
+                {
+                    string? directory = Path.GetDirectoryName(gameTweaks.Location);
+                    StringComparison pathComparison = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    if (string.IsNullOrEmpty(directory) ||
+                        !string.Equals(directory, Path.GetDirectoryName(host.Location), pathComparison))
+                        return null;
+                }
                 return ReadFrom(host);
             }
             catch (Exception exception) when (EvidenceUnavailable(exception))

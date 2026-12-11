@@ -218,33 +218,41 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task UnresolvedPostfixMetadataRefusesTheLoadAndWarnsItsColony(bool onOuter)
+    [Arguments("inner", false)]
+    [Arguments("outer", false)]
+    [Arguments("outer", true)]
+    [Arguments("elsewhere", true)]
+    public async Task UnresolvedPostfixMetadataRefusesTheLoadAndWarnsItsColony(string location, bool generic)
     {
         var target = ResolveGroupTarget();
-        var moono = EmitHost(target, "MoonoFixtureUnresolvedPostfix" + onOuter);
+        var moono = EmitHost(target, "MoonoFixtureUnresolvedPostfix" + location + generic);
         SetOff(moono);
         object proof = Inspect(Describe(target, moono))!;
         VerifyLive(proof, MakeRegistry(target, moono));
         var (binding, registration) = ObserveInstalledBinding(target, moono);
 
         // This is only an observed registration. Resolving the effective callback
-        // would require executing the foreign factory, which must stay unread.
-        var factory = typeof(InstalledMoonoFetchCompatibilityTests).GetMethod(nameof(UnresolvedPostfix), HiddenStatic)!;
+        // would require executing the foreign factory. A generic factory's
+        // recorded signature can be its open definition rather than MethodBase.
+        string factoryName = generic ? nameof(UnresolvedGenericPostfix) : nameof(UnresolvedPostfix);
+        var factory = typeof(InstalledMoonoFetchCompatibilityTests).GetMethod(factoryName, HiddenStatic)!;
         var kind = Enum.Parse(ProductType("HarmonyPatchContractKind"), "Postfix");
         var observed = Construct("HarmonyRegistration", factory, "test.unresolved", kind, 0);
         object registry = MakeRegistry(target, moono,
-            groupExtras: onOuter ? [registration] : [registration, observed],
-            managerExtras: onOuter ? [observed] : null);
+            groupExtras: location == "inner" ? [registration, observed] : [registration],
+            managerExtras: location == "outer" ? [observed] : null,
+            extraTarget: location == "elsewhere" ? (factory, observed) : null);
 
         var refused = await Assert.That(() => VerifyLive(proof, registry,
                 bindings: ProductArray("HarmonyPatchContractBinding", binding)))
             .ThrowsExactly<TargetInvocationException>();
         var reason = refused!.InnerException!;
         await Assert.That(reason.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
-        await Assert.That(reason.Message).Contains("postfix factory");
+        await Assert.That(reason.Message).Contains(location == "elsewhere" ? "could include a Moono decision callback" : "postfix factory");
         await AssertScopedGameWarning(reason);
+        if (location == "elsewhere")
+            VerifyLive(proof, MakeRegistry(target, moono, includeCallbacks: false, extraTarget: (factory, observed)),
+                prefixPresent: false);
     }
 
     private static async Task AssertScopedGameWarning(Exception reason)
@@ -272,6 +280,9 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     private static MethodInfo UnresolvedPostfix(MethodBase original) =>
+        throw new InvalidOperationException("The fixture factory must not run during metadata inspection.");
+
+    private static MethodInfo UnresolvedGenericPostfix<T>(T original) =>
         throw new InvalidOperationException("The fixture factory must not run during metadata inspection.");
 
     private static object CreatePlan(Array prefixes)
@@ -441,7 +452,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         MethodInfo groupTarget, Type fixture, object[]? groupExtras = null, object[]? managerExtras = null,
         bool includeCallbacks = true, bool innerPickupPublicationVerified = true,
         bool pickupComparerPublicationVerified = true, (MethodBase Target, object Registration)? comparer = null,
-        MethodBase? unconfirmedProofMethod = null)
+        MethodBase? unconfirmedProofMethod = null, (MethodBase Target, object Registration)? extraTarget = null)
     {
         MethodInfo managerTarget = ResolveDispatcher(groupTarget);
         Type patchList = typeof(IReadOnlyList<>).MakeGenericType(ProductType("HarmonyRegistration"));
@@ -459,6 +470,8 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         table[managerTarget] = ProductArray("HarmonyRegistration", [..managerCallbacks, ..(managerExtras ?? [])]);
         if (comparer is { } observedComparer)
             table[observedComparer.Target] = ProductArray("HarmonyRegistration", observedComparer.Registration);
+        if (extraTarget is { } other)
+            table[other.Target] = ProductArray("HarmonyRegistration", other.Registration);
         var confirmed = new HashSet<MethodBase> { managerTarget };
         ConfirmProofMethods(fixture);
         Type registrationType = ProductType("HarmonyRegistration");

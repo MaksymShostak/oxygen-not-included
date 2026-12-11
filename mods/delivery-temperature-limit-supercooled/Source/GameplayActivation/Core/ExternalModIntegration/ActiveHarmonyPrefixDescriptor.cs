@@ -56,13 +56,14 @@ namespace DeliveryTemperatureLimit
         internal static bool IsPatchMethodFactory(MethodInfo method)
         {
             Type result = method.ReturnType;
-            if (!method.IsStatic || (result != typeof(MethodInfo) && result != typeof(DynamicMethod)))
+            if (!method.IsStatic || (result != typeof(MethodInfo) && result != typeof(DynamicMethod) && !result.IsGenericParameter))
                 return false;
 
             // Harmony invokes this factory signature for patch methods. The
             // registration itself does not identify the effective callback.
             ParameterInfo[] parameters = method.GetParameters();
-            return parameters.Length == 1 && parameters[0].ParameterType == typeof(MethodBase);
+            return parameters.Length == 1 && (parameters[0].ParameterType == typeof(MethodBase) ||
+                parameters[0].ParameterType.IsGenericParameter);
         }
     }
 }
