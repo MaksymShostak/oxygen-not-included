@@ -32,7 +32,7 @@ namespace DeliveryTemperatureLimit
         private readonly FieldInfo active;
         private readonly int off;
         private readonly HashSet<int> proofMethodTokens;
-        private readonly IReadOnlyList<MethodBase> decisionMethods;
+        private readonly IReadOnlyList<MethodBase> inspectedMethods;
 
         private MoonoFetchByCellCompatibility(
             ActiveHarmonyPrefixDescriptor registration, MethodInfo dispatcher, MethodInfo managerPrefix, MethodInfo managerPostfix,
@@ -49,7 +49,7 @@ namespace DeliveryTemperatureLimit
             this.active = active;
             this.off = off;
             proofMethodTokens = new HashSet<int>(proofMethods.Select(method => method.MetadataToken));
-            decisionMethods = new MethodBase[] { registration.PrefixMethod, groupPostfix, managerPrefix, managerPostfix, check };
+            inspectedMethods = proofMethods.ToArray();
         }
 
         internal static VerifiedYieldingPrefix? Prepare(
@@ -73,7 +73,7 @@ namespace DeliveryTemperatureLimit
             MoonoFetchByCellCompatibility? proof = TryInspect(candidate);
             return proof == null ? null : new VerifiedYieldingPrefix(candidate,
                 (stage, prefixPresent, registry) => proof.VerifyLive(stage, prefixPresent, registry, bindings),
-                Array.AsReadOnly(proof.decisionMethods.Append(proof.dispatcher).ToArray()));
+                Array.AsReadOnly(proof.inspectedMethods.Append(proof.dispatcher).ToArray()), bindings);
         }
 
         internal static bool IsGroupingRegistration(ActiveHarmonyPrefixDescriptor registration)
@@ -164,17 +164,21 @@ namespace DeliveryTemperatureLimit
                 throw Refused(registration.TargetMethod, "the current Harmony registry was unavailable");
 
             if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
-            {
                 VerifyInstalledBindings(bindings, registry);
-                if (!registry.InnerPickupPublicationVerified)
-                    throw Refused(registration.TargetMethod,
-                        "the executing inner pickup method has no confirmed Harmony publication");
+            if (!registry.InnerPickupPublicationVerified)
+                throw Refused(registration.TargetMethod,
+                    "the executing inner pickup method has no confirmed Harmony publication");
+
+            if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
+            {
                 if (!registry.PickupComparerPublicationVerified)
                     throw Refused(KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget(),
                         "the executing pickup comparer no longer matches the installed Harmony publication");
                 foreach (HarmonyPatchContractBinding binding in bindings)
                     if (!registry.HasConfirmedProofPublication(binding.PatchMethod))
-                        throw Refused(binding.PatchMethod, "the Supercooled callback has no confirmed Harmony publication");
+                        throw Refused(binding.PatchMethod, binding.PatchKind == HarmonyPatchContractKind.Transpiler
+                            ? "the Supercooled transpiler's Harmony publication history requires a fresh process"
+                            : "the Supercooled callback has no confirmed Harmony publication");
             }
 
             RequireConfirmedPublication(dispatcher);
@@ -182,7 +186,7 @@ namespace DeliveryTemperatureLimit
             bool callbacksRemain = VerifyRegistrations(dispatcher, registry, prefixPresent);
             if (!callbacksRemain)
                 return;
-            foreach (MethodBase method in decisionMethods)
+            foreach (MethodBase method in inspectedMethods)
                 RequireConfirmedPublication(method);
             if (!DeliveryTemperatureRuntimePatchInstaller.HasUniqueLoadedPatchModule(registration.PrefixMethod.Module))
                 throw Refused(registration.TargetMethod, "Moono's callback module is ambiguous in the loaded assemblies");

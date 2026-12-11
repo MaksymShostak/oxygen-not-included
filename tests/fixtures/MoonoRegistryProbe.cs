@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using HarmonyLib;
+using OniMoono.Host;
 
 internal static class MoonoRegistryProbe
 {
@@ -18,6 +19,7 @@ internal static class MoonoRegistryProbe
     private const string StatsOwner = "OniMoono.Host.GameTweaks.fetch-stats";
     private const string ProductOwner = "MaksymShostak.DeliveryTemperatureLimit";
     private static int proofTranspilerFactoryCalls;
+    private static int bypassedPickupTranspilerCalls;
 
     private static void Main(string[] args)
     {
@@ -37,6 +39,7 @@ internal static class MoonoRegistryProbe
             string path = Path.Combine(managedDirectory, name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
+        PickupPublicationReceiptsV1.Install();
         if (releaseEngineDirectory != null)
         {
             Type unityObject = Type.GetType("UnityEngine.Object, UnityEngine.CoreModule", throwOnError: true);
@@ -133,8 +136,15 @@ internal static class MoonoRegistryProbe
 
         object comparerPublication = null;
         object yielding = null;
+        Type publisherType = ProductType(product, "MoonoPickupPublicationReceipts");
+        object releasedPublisher = InvokeStatic(publisherType, "Resolve", moono);
+        Require(releasedPublisher == null, "The pinned Moono release unexpectedly provides startup publication receipts.");
+        object fixturePublisher = InvokeStatic(publisherType, "ReadFrom", typeof(MoonoRegistryProbe).Assembly);
+        Require(fixturePublisher != null, "The probe did not resolve its early publisher.");
+        object receipts = fixturePublisher;
         var comparerTarget = (MethodBase)bindingTarget.GetValue(bindings[bindings.Count - 1]);
-        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false, true, comparerPublication, yielding);
+        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false, true,
+            comparerPublication, yielding, receipts);
         Type compatibility = ProductType(product, "MoonoFetchByCellCompatibility");
         object PrepareFromCurrentRegistry()
         {
@@ -144,6 +154,17 @@ internal static class MoonoRegistryProbe
         }
 
         var foreign = new Harmony("oni.fixture.moono-unapproved");
+        MethodInfo observe = typeof(MoonoRegistryProbe).GetMethod(nameof(Observe), HiddenStatic);
+        const BindingFlags harmonyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        Type shared = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", throwOnError: true);
+        MethodInfo readMetadata = shared.GetMethod("GetPatchInfo", harmonyStatic);
+        MethodInfo publish = shared.GetMethod("UpdatePatchInfo", harmonyStatic);
+        MethodInfo updateWrapper = typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions", throwOnError: true)
+            .GetMethod("UpdateWrapper", harmonyStatic);
+        MethodInfo Emit(MethodBase original, PatchInfo info) =>
+            (MethodInfo)updateWrapper.Invoke(null, new object[] { original, info });
+        void Publish(MethodBase original, MethodInfo wrapper, PatchInfo info) =>
+            publish.Invoke(null, new object[] { original, wrapper, info });
         MethodInfo proofTranspilerFactory = typeof(MoonoRegistryProbe).GetMethod(nameof(ProofTranspilerFactory), HiddenStatic);
         foreign.Patch(managerPrefix, transpiler: new HarmonyMethod(proofTranspilerFactory));
         int factoryCallsAfterPatch = proofTranspilerFactoryCalls;
@@ -184,6 +205,9 @@ internal static class MoonoRegistryProbe
         RequireRefusal(before, true, "have yet to yield");
         // Exercise the Off admission boundary without invoking the ONI player or its startup scheduler.
         state.SetValue(null, Enum.Parse(state.FieldType, "Off"));
+        receipts = releasedPublisher;
+        RequireRefusal(before, true, "executing inner pickup method", "no confirmed Harmony publication");
+        receipts = fixturePublisher;
         Check(before, true);
         object retainedPlan = useReleaseEngine ? CreateRetainedPlan(product, installer, CaptureRegistry(), before) : null;
         FieldInfo active = tweak.GetField("active", HiddenStatic);
@@ -194,13 +218,31 @@ internal static class MoonoRegistryProbe
 
         var ownHarmony = new Harmony(ProductOwner);
         object verified = InvokeStatic(ProductType(product, "HarmonyPatchContractBindingVerifier"), "VerifyAll", bindings);
-        InvokeStatic(installer, "ApplyMoonoPreparedPatchesWithExactRollback", ownHarmony, verified,
+        var (preexistingMetadata, preexistingWrapper) = LeaveOutOfOrderPublication(target, observe);
+        RequireRefusal(before, true, "executing inner pickup method", "no confirmed Harmony publication");
+        try
+        {
+            InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified, null, receipts);
+            throw new InvalidOperationException("The installation batch accepted stale pre-existing pickup metadata.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("before rebuilding", StringComparison.Ordinal))
+        {
+            foreach (MethodBase original in bindings.Cast<object>().Select(binding => (MethodBase)bindingTarget.GetValue(binding)).Distinct())
+                Require(Harmony.GetPatchInfo(original)?.Owners.Contains(ProductOwner) != true,
+                    "The batch mutated a pickup target before verifying all pre-existing receipts.");
+        }
+        Publish(target, preexistingWrapper, preexistingMetadata);
+        foreign.Unpatch(target, observe);
+        Check(before, true);
+
+        InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified,
             (System.Action<object>)(publications =>
             {
                 comparerPublication = ((IDictionary)publications)[comparerTarget];
                 Require(comparerPublication != null, "The batch did not establish the comparer's exact publication.");
                 Check(after, true);
-            }));
+            }), receipts);
         Require(Harmony.GetPatchInfo(target).Prefixes.Any(prefix => prefix.owner == MoonoOwner && prefix.PatchMethod == groupPrefix),
             "Moono prefix did not remain registered.");
         Type colonyType = game.Assembly.GetType("Game", throwOnError: true);
@@ -222,7 +264,6 @@ internal static class MoonoRegistryProbe
         RequireRefusal(after, true, "skipping Harmony prefix");
         foreign.Unpatch(outer, skipFactory);
 
-        MethodInfo observe = typeof(MoonoRegistryProbe).GetMethod(nameof(Observe), HiddenStatic);
         foreign.Patch(outer, new HarmonyMethod(observe));
         foreign.Patch(target, new HarmonyMethod(observe));
         Check(after, true);
@@ -255,9 +296,7 @@ internal static class MoonoRegistryProbe
         RequireRefusal(after, false, "Harmony changed Moono proof method");
         foreign.Unpatch(managerPostfix, observe);
 
-        foreach (MethodBase original in Harmony.GetAllPatchedMethods().Where(original =>
-            Harmony.GetPatchInfo(original).Owners.Contains(MoonoOwner)).ToArray())
-            moonoHarmony.Unpatch(original, HarmonyPatchType.All, MoonoOwner);
+        RemoveCoreCallbacks();
         state.SetValue(null, Enum.Parse(state.FieldType, "Unchecked"));
         Require(Harmony.GetPatchInfo(outer).Prefixes.Any(patch => patch.owner == StatsOwner),
             "The released timing siblings were removed along with the grouping callbacks.");
@@ -273,33 +312,7 @@ internal static class MoonoRegistryProbe
             VerifyTemperatureEligibility(product, CaptureSession(product, admittedId));
         }
 
-        // Use the two operations performed by class unpatch in a deterministic
-        // interleaving. Both wrappers are published, but the live one is the second.
-        const BindingFlags harmonyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-        Type shared = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", throwOnError: true);
-        MethodInfo readMetadata = shared.GetMethod("GetPatchInfo", harmonyStatic);
-        MethodInfo publish = shared.GetMethod("UpdatePatchInfo", harmonyStatic);
-        MethodInfo updateWrapper = typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions", throwOnError: true)
-            .GetMethod("UpdateWrapper", harmonyStatic);
-        MethodInfo Emit(MethodBase original, PatchInfo info) =>
-            (MethodInfo)updateWrapper.Invoke(null, new object[] { original, info });
-        void Publish(MethodBase original, MethodInfo wrapper, PatchInfo info) =>
-            publish.Invoke(null, new object[] { original, wrapper, info });
-
-        foreign.Patch(target, new HarmonyMethod(observe));
-        var firstMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { target });
-        var secondMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { target });
-        typeof(PatchInfo).GetMethod("RemovePatch", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-            null, new[] { typeof(MethodInfo) }, null).Invoke(firstMetadata, new object[] { observe });
-        MethodInfo firstWrapper = Emit(target, firstMetadata);
-        MethodInfo secondWrapper = Emit(target, secondMetadata);
-        Publish(target, secondWrapper, secondMetadata);
-        Publish(target, firstWrapper, firstMetadata);
-        Require(!Harmony.GetPatchInfo(target).Prefixes.Any(patch => patch.PatchMethod == observe),
-            "The legacy registry must contain the first wrapper's metadata.");
-        object registryBoundary = InvokeStatic(installer, "ResolveRegistryBoundary");
-        Require((bool)InvokeInstance(registryBoundary, "HasPublishedWrapper", target, secondWrapper),
-            "The legacy publication check must recognize the executing second wrapper.");
+        var (secondMetadata, secondWrapper) = LeaveOutOfOrderPublication(target, observe);
         RequireRefusal(after, false, "executing inner pickup method", "no confirmed Harmony publication");
         RequireGameLoadRefusal("mismatched inner pickup publication");
         Publish(target, secondWrapper, secondMetadata);
@@ -321,12 +334,15 @@ internal static class MoonoRegistryProbe
         Require(Harmony.GetPatchInfo(productCallback) == null, "The callback detour must be absent from the legacy registry.");
         RequireRefusal(after, false, productCallback.Name, "callback has no confirmed Harmony publication");
         RequireGameLoadRefusal("unpublished Supercooled callback", recoveredId);
-        var restoredCallback = new PatchInfo();
-        Publish(productCallback, Emit(productCallback, restoredCallback), restoredCallback);
+        Emit(productCallback, new PatchInfo());
+        Require(Harmony.GetPatchInfo(productCallback) == null, "The clean copy must have a publisher receipt and no registry row.");
         Check(after, false);
 
         // A later game must still reach Klei's pickup path after Moono unregisters.
-        foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
+        var (dispatcherMetadata, dispatcherWrapper) = LeaveOutOfOrderPublication(outer, skipDispatcher);
+        RequireRefusal(after, false, "FetchManager.UpdatePickups", "live detour state");
+        RequireGameLoadRefusal("mismatched dispatcher publication", recoveredId);
+        Publish(outer, dispatcherWrapper, dispatcherMetadata);
         try
         {
             RequireRefusal(after, false, "FetchManager.UpdatePickups", "skipping Harmony prefix");
@@ -352,16 +368,35 @@ internal static class MoonoRegistryProbe
             .Any(patch => patch.owner == MoonoOwner && patch.PatchMethod == groupPostfix),
             "Re-registered Moono group postfix was not retained.");
 
+        RemoveCoreCallbacks();
+        Check(after, false);
+        var pickupTranspiler = (MethodInfo)bindingMethod.GetValue(bindings[1]);
+        MethodInfo bypass = typeof(MoonoRegistryProbe).GetMethod(nameof(BypassPickupTranspiler), HiddenStatic);
+        foreign.Patch(pickupTranspiler, prefix: new HarmonyMethod(bypass));
+        try
+        {
+            int priorBypasses = bypassedPickupTranspilerCalls;
+            foreign.Patch(target, new HarmonyMethod(observe));
+            Require(bypassedPickupTranspilerCalls > priorBypasses, "The altered transpiler must run while rebuilding the pickup wrapper.");
+        }
+        finally
+        {
+            foreign.Unpatch(pickupTranspiler, bypass);
+        }
+        Require(Harmony.GetPatchInfo(pickupTranspiler).Owners.Count == 0, "The transpiler's registry must be clear after restoration.");
+        RequireRefusal(after, false, pickupTranspiler.Name, "publication history requires a fresh process");
+        RequireGameLoadRefusal("wrapper emitted with an altered Supercooled transpiler", recoveredId);
+
         object last = bindings[bindings.Count - 1];
         var lastTarget = (MethodBase)bindingTarget.GetValue(last);
         var lastPatch = (MethodInfo)bindingMethod.GetValue(last);
         foreign.Patch(comparerTarget, postfix: new HarmonyMethod(observe));
         Require(Harmony.GetPatchInfo(comparerTarget).Transpilers.Any(patch => patch.PatchMethod == lastPatch),
             "The comparer publication control must retain the required binding in the registry.");
-        RequireRefusal(after, true, "PickupComparerIncludingPriority.Compare", "no longer matches the installed Harmony publication");
+        RequireRefusal(after, false, "PickupComparerIncludingPriority.Compare", "no longer matches the installed Harmony publication");
         foreign.Unpatch(comparerTarget, observe);
         ownHarmony.Unpatch(lastTarget, lastPatch);
-        RequireRefusal(after, true, "could not verify its installed binding",
+        RequireRefusal(after, false, "could not verify its installed binding",
             lastTarget.DeclaringType.FullName + "." + lastTarget.Name, lastPatch.Name);
 
         void RegisterCoreCallbacks()
@@ -371,8 +406,35 @@ internal static class MoonoRegistryProbe
             moonoHarmony.Patch(outer, new HarmonyMethod(managerPrefix), new HarmonyMethod(managerPostfix));
         }
 
+        void RemoveCoreCallbacks()
+        {
+            foreach (MethodBase original in Harmony.GetAllPatchedMethods().Where(original =>
+                Harmony.GetPatchInfo(original).Owners.Contains(MoonoOwner)).ToArray())
+                moonoHarmony.Unpatch(original, HarmonyPatchType.All, MoonoOwner);
+        }
+
+        (PatchInfo Metadata, MethodInfo Wrapper) LeaveOutOfOrderPublication(MethodBase original, MethodInfo patch)
+        {
+            // Both class-unpatch replacements finish publishing, but the active wrapper owns the second metadata snapshot.
+            foreign.Patch(original, new HarmonyMethod(patch));
+            var firstMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { original });
+            var latestMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { original });
+            typeof(PatchInfo).GetMethod("RemovePatch", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null, new[] { typeof(MethodInfo) }, null).Invoke(firstMetadata, new object[] { patch });
+            MethodInfo firstWrapper = Emit(original, firstMetadata);
+            MethodInfo latestWrapper = Emit(original, latestMetadata);
+            Publish(original, latestWrapper, latestMetadata);
+            Publish(original, firstWrapper, firstMetadata);
+            Require(!Harmony.GetPatchInfo(original).Prefixes.Any(prefix => prefix.PatchMethod == patch),
+                "The legacy registry must contain the first wrapper's metadata.");
+            object registryBoundary = InvokeStatic(installer, "ResolveRegistryBoundary");
+            Require((bool)InvokeInstance(registryBoundary, "HasPublishedWrapper", original, latestWrapper),
+                "The legacy publication check must recognize the executing second wrapper.");
+            return (latestMetadata, latestWrapper);
+        }
+
         bool StartGame(object colony, Func<int> getGameId) =>
-            (bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, retainedPlan, getGameId, comparerPublication);
+            (bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, retainedPlan, getGameId, comparerPublication, receipts);
 
         void RequireGameLoadRefusal(string condition, int expectedSession = admittedId)
         {
@@ -465,6 +527,13 @@ internal static class MoonoRegistryProbe
     }
 
     private static IEnumerable<CodeInstruction> ObserveInstructions(IEnumerable<CodeInstruction> instructions) => instructions;
+
+    private static bool BypassPickupTranspiler(IEnumerable<CodeInstruction> instructions, ref IEnumerable<CodeInstruction> __result)
+    {
+        bypassedPickupTranspilerCalls++;
+        __result = instructions;
+        return false;
+    }
 
     private static void Observe() { }
 

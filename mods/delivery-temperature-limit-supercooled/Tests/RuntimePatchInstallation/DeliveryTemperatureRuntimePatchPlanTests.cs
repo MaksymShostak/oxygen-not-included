@@ -396,6 +396,20 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
         RequireMethod(nameof(OtherSkippingPrefix));
 
     [Test]
+    public async Task VerifySelectedAuthority_RejectsAPrefixWithAnUnresolvedGenericReturn()
+    {
+        MethodInfo definition = RequireMethod(nameof(GenericPrefix));
+        await Assert.That(definition.MakeGenericMethod(typeof(bool)).ReturnType).IsEqualTo(typeof(bool));
+        var unresolved = new ActiveHarmonyPrefixDescriptor(
+            RequireMethod(nameof(PickupGroupingTarget)), definition, "Unknown.GenericPrefix", 0);
+        var rejection = await Assert.That(() => CreatePlan(false).VerifySelectedAuthority([unresolved]))
+            .ThrowsExactly<HarmonyPatchContractViolationException>();
+        await Assert.That(rejection!.Message).Contains(nameof(GenericPrefix));
+    }
+
+    private static T GenericPrefix<T>() => default!;
+
+    [Test]
     public async Task VerifySelectedAuthority_KeepsMoonoAndGripEvidenceOnTheirOwnTargets()
     {
         var pickupTarget = RequireMethod(nameof(PickupGroupingTarget));

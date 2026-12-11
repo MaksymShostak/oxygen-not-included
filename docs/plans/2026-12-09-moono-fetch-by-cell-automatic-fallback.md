@@ -500,6 +500,62 @@ Keep `Unchecked` refused while Moono's decision callbacks remain installed.
 Slice 002 remains open until the signed repair receives full-range Astra Max review and passes hosted checks on its published SHA.
 [Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs)
 
+#### Full-range review of `ca86186`
+
+The observer closes the pairing gap for the inner pickup method when it witnesses the write.
+It cannot certify pre-existing inner or dispatcher wrappers.
+Two class unpatches can install replacements A and B in that order, then publish B and A in the opposite order.
+The executing replacement is B, the current registry bytes describe A, and the wrapper-to-original map contains both replacements.
+This is possible on the pinned Harmony 2.4.2 and the current 2.4.3 class-unpatch paths.
+[Harmony 2.4.2](https://raw.githubusercontent.com/pardeike/Harmony/v2.4.2.0/Harmony/Public/PatchClassProcessor.cs) · [Harmony 2.4.3](https://raw.githubusercontent.com/pardeike/Harmony/v2.4.3/Harmony/Public/PatchClassProcessor.cs)
+
+The preferred source of authority is a matching receipt from the publisher, available from the first installation.
+Moono's host installs its Harmony hooks before the typed tweaks, and `FetchByCell.Install` patches the dispatcher and inner pickup method during that host phase.
+Moono also rebuilds dependents outside the regular patch processor, and copies some methods with no registry publication.
+An upstream receipt or shared publication boundary must cover those rebuilds as well as regular Harmony class and method patches.
+The host must identify an unregistered copy explicitly before the consumer can use it as evidence.
+Supercooled should consume completed, matching records and refuse cases whose startup provenance is unavailable.
+Requiring a receipt from the current late observer would also refuse healthy already-patched `Off` sessions.
+[Moono host startup](https://raw.githubusercontent.com/tigin-backwards/oni-moono/v2026.12.09.02/src/OniMoono.Host/Program.cs) · [FetchByCell installation](https://raw.githubusercontent.com/tigin-backwards/oni-moono/v2026.12.09.02/src/OniMoono.GameTweaks/FetchByCell.cs) · [Moono dependent rebuilds](https://raw.githubusercontent.com/tigin-backwards/oni-moono/v2026.12.09.02/src/OniMoono.Host/PatchDependents.cs)
+
+A separate opt-in launch helper built in this repository could receive CoreCLR's startup callback before Moono's entry point.
+It would have to attest the shipping Harmony assembly as it loads, record publications before the first typed tweak, and define explicit evidence for Moono's unregistered copies.
+This route needs qualification on the pinned Moono release and changes how players launch it.
+A normal mod-only install needs publication evidence from the host or Harmony itself.
+[.NET host startup hook](https://github.com/dotnet/runtime/blob/main/docs/design/features/host-startup-hook.md) · [Moono assembly preload](https://raw.githubusercontent.com/tigin-backwards/oni-moono/v2026.12.09.02/src/OniMoono.Host/AssemblyPolicy.cs)
+
+The narrow follow-up refuses a previously detoured Supercooled transpiler until a fresh process, since restoring it does not repair wrappers it already emitted.
+It checks every method inspected for Moono state writes and refuses a generic prefix return when its closed type is unresolved.
+The hosted job retains the regression TRX when produced on success or failure, with the artifact path limited to the test report.
+The startup authority decision, a clean full-range review, and hosted validation of a reviewed repair remain open.
+
+#### Standard-install publisher contract V1
+
+Option A is selected.
+Supercooled consumes the host's receipt table and verifies protected targets before any Moono-dependent registration and again through the game-load gate.
+The standalone Moono release `v2026.12.09.02` has no such contract and must refuse the recognized grouping exception.
+[Key Design Decision](2026-12-11-moono-publication-evidence-key-design-decision.md)
+
+A compatible Moono host should expose these static readonly fields on `OniMoono.Host.PickupPublicationReceiptsV1` in its loaded `OniMoono` assembly, beside `OniMoono.GameTweaks`.
+
+| Field           | Type                                                                 | Meaning                                                                                                                                   |
+| --------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `RegistryState` | `Dictionary<MethodBase, byte[]>`                                     | The exact `HarmonySharedState.state` dictionary for the same Harmony runtime. Its monitor guards the receipt table.                       |
+| `Completed`     | `Dictionary<MethodBase, (byte[]? Metadata, MethodInfo Replacement)>` | Latest evidenced publication by original method. Preserve the exact bytes stored in `RegistryState` and the matching applied replacement. |
+
+1. Initialize both fields before the first relevant installation.
+   Record a publication after the wrapper and registry update complete, while the entry still contains that publication's exact byte array.
+2. Cover existing targets Supercooled will rebuild, the dispatcher and inner pickup method, the inspected Moono callbacks, and all five Supercooled callbacks.
+   Include subsequent method and class patches, removals and Moono dependent rebuilds.
+3. Use a null metadata value only to attest a completed original-code copy with no registry row.
+   A missing key supplies no evidence for a detoured method.
+
+The consumer compares the receipt to the registry and applied detour under Harmony's existing locks.
+The hosted fixture starts a simulated publisher before Moono registers its tweaks, refuses the unmodified release without receipts, and exercises startup and game-load checks using the same read-only contract.
+Its successful cases qualify consumer behavior with the fixture publisher.
+Player compatibility still requires a Moono build that publishes the contract during its normal startup.
+[Fixture publisher](../../tests/fixtures/MoonoPublicationReceiptFixture.cs) · [Receipt consumer](../../mods/delivery-temperature-limit-supercooled/Source/RuntimePatchInstallation/MoonoPickupPublicationReceipts.cs)
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

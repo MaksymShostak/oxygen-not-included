@@ -190,17 +190,19 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
-    [Arguments(true, "FetchManager.UpdatePickups")]
-    [Arguments(false, "FetchByCell.GroupPre")]
-    public async Task UnpublishedDetourInTheYieldingProofRefusesOnlyTheAffectedColony(bool onDispatcher, string expectedTarget)
+    [Arguments("UpdatePickups", "FetchManager.UpdatePickups")]
+    [Arguments("GroupPre", "FetchByCell.GroupPre")]
+    [Arguments("Added", "FetchByCell.Added")]
+    public async Task UnpublishedDetourInTheYieldingProofRefusesOnlyTheAffectedColony(string methodName, string expectedTarget)
     {
         MethodInfo group = ResolveGroupTarget();
-        Type moono = EmitHost(group, "MoonoFixtureUnpublishedDecision" + onDispatcher);
+        Type moono = EmitHost(group, "MoonoFixtureUnpublishedDecision" + methodName);
         SetOff(moono);
         object proof = Inspect(Describe(group, moono))!;
         var (binding, registration) = ObserveInstalledBinding(group, moono);
         Array selected = ProductArray("HarmonyPatchContractBinding", binding);
-        MethodBase unpublished = onDispatcher ? ResolveDispatcher(group) : moono.GetMethod("GroupPre", HiddenStatic)!;
+        bool onDispatcher = methodName == "UpdatePickups";
+        MethodBase unpublished = onDispatcher ? ResolveDispatcher(group) : moono.GetMethod(methodName, HiddenStatic)!;
         VerifyLive(proof, MakeRegistry(group, moono, groupExtras: [registration], includeCallbacks: !onDispatcher),
             prefixPresent: !onDispatcher, bindings: selected);
 
@@ -458,8 +460,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         if (comparer is { } observedComparer)
             table[observedComparer.Target] = ProductArray("HarmonyRegistration", observedComparer.Registration);
         var confirmed = new HashSet<MethodBase> { managerTarget };
-        foreach (string method in new[] { "GroupPre", "GroupPost", "ManagerPre", "ManagerPost", "Check" })
-            confirmed.Add(fixture.GetMethod(method, HiddenStatic)!);
+        ConfirmProofMethods(fixture);
         Type registrationType = ProductType("HarmonyRegistration");
         var owner = registrationType.GetProperty("Owner", HiddenInstance)!;
         var patchMethod = registrationType.GetProperty("Method", HiddenInstance)!;
@@ -472,6 +473,16 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         return Construct("HarmonyRegistrySnapshot",
             ProductArray("ActiveHarmonyPrefixDescriptor", includeCallbacks ? [Describe(groupTarget, fixture)] : []),
             table, innerPickupPublicationVerified, pickupComparerPublicationVerified, confirmed);
+
+        void ConfirmProofMethods(Type type)
+        {
+            const BindingFlags declared = BindingFlags.Public | BindingFlags.NonPublic |
+                BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            confirmed.UnionWith(type.GetMethods(declared));
+            confirmed.UnionWith(type.GetConstructors(declared));
+            foreach (Type child in type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                ConfirmProofMethods(child);
+        }
     }
 
     private static MethodInfo ResolveDispatcher(MethodInfo groupTarget)
@@ -499,6 +510,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
             .DefineDynamicModule(assemblyName);
         var host = module.DefineType(MoonoType, TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed);
         Define(host, "FixtureProductPostfix", typeof(void)).GetILGenerator().Emit(OpCodes.Ret);
+        Define(host, "Added", typeof(void)).GetILGenerator().Emit(OpCodes.Ret);
         var stateType = host.DefineNestedType("State", TypeAttributes.NestedPrivate | TypeAttributes.Sealed, typeof(Enum));
         stateType.DefineField("value__", typeof(int), FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName);
         string[] stateNames = ["Unchecked", "On", "Off"];

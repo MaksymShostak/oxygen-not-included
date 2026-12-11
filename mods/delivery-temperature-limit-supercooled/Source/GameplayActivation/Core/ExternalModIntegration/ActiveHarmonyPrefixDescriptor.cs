@@ -48,8 +48,10 @@ namespace DeliveryTemperatureLimit
             Equals(PrefixMethod, other.PrefixMethod) &&
             string.Equals(HarmonyOwner, other.HarmonyOwner, StringComparison.Ordinal);
 
+        // Registry readback can recover a generic definition instead of its closed
+        // registration. An unresolved return parameter can stand for bool.
         internal static bool MaySkipOriginal(MethodInfo method) =>
-            method.ReturnType == typeof(bool) || IsPatchMethodFactory(method);
+            method.ReturnType == typeof(bool) || method.ReturnType.IsGenericParameter || IsPatchMethodFactory(method);
 
         internal static bool IsPatchMethodFactory(MethodInfo method)
         {

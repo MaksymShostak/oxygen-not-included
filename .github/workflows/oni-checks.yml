@@ -258,6 +258,13 @@ jobs:
           if (!($trx.TestRun.TestDefinitions.UnitTest.TestMethod.className -match '\.InstalledMoonoFetchCompatibilityTests$')) {
             throw 'The Supercooled TRX is missing the installed Moono compatibility cases.'
           }
+      - name: Retain the Supercooled regression report
+        if: "!cancelled() && steps.candidate.outcome == 'success'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: supercooled-regressions-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oni-artifacts/tests/**/automated-test-results/delivery-temperature-limit-regressions.trx
+          if-no-files-found: warn
       - name: Run the stock Harmony rollback probe in Windows PowerShell
         if: "!cancelled() && steps.candidate.outcome == 'success'"
         shell: powershell

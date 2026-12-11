@@ -60,7 +60,7 @@ try {
         'System.Runtime.Loader', 'System.Collections', 'System.Runtime.Serialization.Formatters', 'netstandard', 'mscorlib') |
         ForEach-Object { '/reference:' + (Join-Path $runtime.Path "$_.dll") }
     $references += "/reference:$harmonyPath"
-    & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$fixture" $references (Join-Path $PSScriptRoot 'fixtures/MoonoRegistryProbe.cs')
+    & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$fixture" $references (Join-Path $PSScriptRoot 'fixtures/MoonoRegistryProbe.cs') (Join-Path $PSScriptRoot 'fixtures/MoonoPublicationReceiptFixture.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the isolated Moono registry probe.' }
 
     & $dotnet exec --fx-version $runtime.Version.ToString() --runtimeconfig (Join-Path $compilerDirectory 'csc.runtimeconfig.json') $fixture $managed $modPath $moonoPath
@@ -150,13 +150,18 @@ $receipt = [ordered]@{
     recheckedReappearingMoonoCallbacks = $true
     refusedMissingKleiBinding = $true
     refusedChangedPickupComparerPublication = $true
+    refusedReleasedMoonoWithoutStartupReceipts = $true
+    usedFixturePublisherFromStartup = $true
+    refusedUnverifiedPreexistingPickup = $true
     refusedOutOfOrderInnerPickupPublication = $true
+    refusedOutOfOrderDispatcherPublication = $true
     refusedUnpublishedSupercooledCallback = $true
+    refusedWrapperAfterTranspilerRestoration = $true
     verifiedLoadedInputPaths = $true
     verifiedReleaseUnityEngine = [bool] $MoonoReleaseArchive
     verifiedReleaseRuntime = $releaseRuntime
     verifiedReleaseWrapperHooks = [bool] $MoonoReleaseArchive
-    verifiedReleaseGameLoadAuthority = [bool] $MoonoReleaseArchive
+    verifiedReleaseGameLoadAuthorityWithFixturePublisher = [bool] $MoonoReleaseArchive
 }
 if ($MoonoReleaseArchive) {
     $receipt.releaseArchiveSha256 = $releaseArchiveSha256
