@@ -4,7 +4,8 @@
 
 This decision supersedes the automatic-fallback plan, including the former AC-01 through AC-06, all four proposed slices and the publisher decision.
 The maintainer withdrew the release estimate and the promise that players could leave **Fetch checks by pile** enabled.
-The issue stays open for player qualification.
+The copied-save trial passed for the development build below.
+The issue stays open through release preparation.
 [Issue update](https://github.com/MaksymShostak/oxygen-not-included/issues/18#issuecomment-7636892684) · [Retired decision](2026-12-11-moono-publication-evidence-key-design-decision.md)
 
 ## What players should do
@@ -14,8 +15,7 @@ Protect the original colony save.
 Saving over it while the mod is disabled can erase building limits.
 Use a copy, turn off **Fetch checks by pile** (`fetch-by-cell`) in **Moono Tweaks**, keep Supercooled enabled and restart ONI.
 Check the saved limits on the copy before continuing.
-This is the documented workaround.
-Claim a verified result only for a named build pair after the delivery and reload trial below passes.
+This workaround passed the copied-save trial on ONI `766861` with Moono `v2026.12.09.02` using the corrected development build described below.
 A reproducible failure after a restart with the switch off warrants investigation.
 [Saved bounds](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/TemperatureLimit.cs) · [Prefab attachment](../../mods/delivery-temperature-limit-supercooled/Source/TemperatureLimitedDeliveryTargets/TemperatureLimitedDeliveryTargetPrefabConfigurator.cs)
 
@@ -69,6 +69,41 @@ There is no dependency on Moono's internal decision or its first fetch.
 
 ## Verification
 
+### Local Steam trial and the ordinary startup correction
+
+The maintainer authorized temporary installation and copied-save verification in the licensed local Steam player, with the three automated checks still restricted to hosted Windows.
+Use Moono's `--run-home` to give the trials private mod, save and preference roots.
+Use the existing in-game testing pipeline and its QA companion for an opt-in compatibility scenario.
+Keep this evidence separate from the formal seven-check release bundle.
+
+On ONI `766861` with Moono `v2026.12.09.02`, the hosted DLL from `5f072bcd` disabled gameplay in `OnLoad` with the switch both on and off.
+The live player had one Harmony 2.4.2 processor and the expected non-null objects.
+Its four registry fields lacked the static readonly flag.
+Moono documents this metadata rewrite for managed assemblies.
+[Player runtime behavior](https://github.com/tigin-backwards/oni-moono/blob/v2026.12.09.02/docs/ARCHITECTURE.md#L360)
+
+1. Keep the existing Harmony version, field layout, ownership and mutation checks.
+   Verify that the captured monitor and registry objects are still current under the locks, including before cleanup.
+   A replaced registry must prevent an unsafe removal.
+2. Observe the actual conflict through startup and a visible, dismissible warning.
+   Require the pickup conflict to explain the warning.
+   A startup refusal for another reason fails the trial.
+3. Use the existing storage-bin observations for a real delivery and for a new process loading its private checkpoint.
+   Confirm the saved bounds before making any changes after reload.
+   Match the worker's route costs to the native deposit, and retain the original save digest and the exact binary identities.
+4. Close the trial processes, remove temporary installations, and reconcile the original profile.
+   Keep the ordinary acceptance and review stopping rules above.
+
+The [in-game pipeline](../../tools/oni-mod-pipeline/manual/testing-in-the-retail-player.md#check-moono-pickup-compatibility-in-a-private-steam-player) passed the warning, delivery and reload stages on 12 December.
+The corrected local DLL's SHA-256 was `2b52157f1af11011db36aaea71964f37ca3b90e3e68d28b3d3e9db9b31438147`.
+With the switch on, the log identified the registered `GroupPre` conflict, the visible dialog warned that limits were off and the menu responded after dismissal.
+With the switch off, an assigned Duplicant selected 253.16 K ceramic at path cost 130 over 336.64 K ceramic at cost 110.
+The native decision accepted the nearer pile before Supercooled rejected it.
+A measured 840 kg delivery reached the bin from the eligible pile.
+The native checkpoint and the new player's initial inventory both recorded 250 K inclusive and 295 K exclusive on bin `9294904`.
+A second eligible delivery was observed after reload with the same closer hot pile available.
+This evidence covers Supercooled and the QA companion under the named pair.
+
 ### Hosted Windows
 
 After the corrective commit, review the cumulative diff with native Codex using GPT-6.3 Astra at Max effort.
@@ -116,7 +151,8 @@ The separate seven-check retail procedure still requires a genuine same-build cu
 
 If a warning appears or the bounds are missing, stop using that copy for qualification and preserve the log and original.
 Investigate a reproducible switch-off failure on the named pair.
-Until both player trials pass, keep the workaround provisional and the release gate open.
+Require both player trials on any newly claimed pair.
+Track release acceptance separately from this compatibility trial.
 
 ## Prior review dispositions
 

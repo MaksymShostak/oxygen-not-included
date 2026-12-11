@@ -140,6 +140,14 @@ internal static class StorageBinDelivery
             : first;
     }
 
+    /// <summary>Check a bounded delivery and its native hot-source rejection without relaxing the saved limits.</summary>
+    internal static SmokeVerdict EvaluateBounded(StorageBinPlan plan, JsonElement row, double earliestAssignment)
+    {
+        plan.Validate();
+        double depositedColdKg = 0;
+        return CheckPhase(plan, row, false, earliestAssignment, ref depositedColdKg);
+    }
+
     private static SmokeVerdict CheckPhase(StorageBinPlan plan, JsonElement row, bool relaxed, double earliestAssignment, ref double depositedColdKg)
     {
         if (Flag(row, "cleanupFailed")) return new("failed", "The QA delivery observers did not detach.");

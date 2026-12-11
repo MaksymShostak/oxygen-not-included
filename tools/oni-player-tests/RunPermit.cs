@@ -51,7 +51,8 @@ namespace OniPlayerTests
             const string ui = "temperature-side-screen";
             const string save = "save-load-temperature-limits";
             const string support = "live-support-report";
-            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction && scenario != ui && scenario != save && scenario != support) return null;
+            const string moono = "moono-pickups";
+            if (scenario != "smoke" && scenario != "storage-bin-fixture" && scenario != "storage-bin-temperature-filter" && scenario != fallback && scenario != tile && scenario != construction && scenario != ui && scenario != save && scenario != support && scenario != moono) return null;
             string mode = (string?)auth["playerMode"] ?? "windowed";
             if (mode != "windowed" && ((mode != "batch" && mode != "batch-nographics") || scope != "isolated" ||
                 (scenario != "smoke" && scenario != "storage-bin-temperature-filter"))) return null;
@@ -106,8 +107,9 @@ namespace OniPlayerTests
                 "shared-profile-storage-bin-fallback" : "shared-profile-storage-bin";
             int pid = (int?)auth["hostProcessId"] ?? 0;
             var deadline = ((System.DateTime?)auth["deadlineUtc"] ?? System.DateTime.MinValue).ToUniversalTime();
+            bool validScope = scenario == moono ? scope == "moono-home" : scope == "isolated" || scope == sharedScope;
             if (!Guid.TryParseExact(id, "N", out _) || nonce.Length != 64 || !nonce.All(Uri.IsHexDigit) ||
-                (scope != "isolated" && scope != sharedScope) || pid <= 0 || deadline <= System.DateTime.UtcNow) return null;
+                !validScope || pid <= 0 || deadline <= System.DateTime.UtcNow) return null;
             if (!InSession(pid, session.Value)) return null;
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();

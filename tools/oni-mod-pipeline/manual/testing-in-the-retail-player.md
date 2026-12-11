@@ -7,6 +7,37 @@ The separate Storage Bin scenario in the implementation plan needs a reachable D
 A smoke result establishes loading and simulation progress only.
 [Gameplay qualification plan](../../../docs/plans/2026-11-30-oni-retail-player-automation.md) · [Release acceptance procedure](preparing-releases.md#record-acceptance-exactly-once)
 
+## Check Moono pickup compatibility in a private Steam player
+
+Use `test-in-game moono-pickups` for issue #18 development checks on Windows with Steam ONI `766861` and the official [Moono v2026.12.09.02 Windows archive](https://github.com/tigin-backwards/oni-moono/releases/tag/v2026.12.09.02).
+This opt-in trial uses a [development build receipt](building-testing-and-installing-mods.md#create-an-isolated-development-build) and produces a separate compatibility report.
+The seven retail release checks still use a prepared candidate.
+
+1. Sign in to Steam with the game and the fixture's DLC available, and close ONI.
+   Build the QA companion as described below.
+   Set `$game` to the Steam game folder, `$archive` to the downloaded ZIP, `$receipt` to the exact `build-result.json`, and `$results` to a private directory outside the game, profile, build and source trees.
+2. From the repository root run the following command using the companion bundle and its independently computed hash.
+
+   ```powershell
+   oni-mod-pipeline test-in-game moono-pickups --game-directory $game --moono-archive $archive --build-result $receipt --mod mods/delivery-temperature-limit-supercooled --companion-directory $bundle --companion-sha256 $qaDigest --fixture 'tests/fixtures/retail-player/Blueprints - DTL fixture.sav' --fixture-sha256 ea9ab313f735b85a0f48825a7385a5cbf84d673d7c998c068b958d52e60f0059 --results-directory $results
+   ```
+
+3. Keep the game window available.
+   Review any installation or saved-mod notices before dismissing them.
+   Leave the inactive-limits dialog to the runner so it can observe and dismiss the warning.
+   The runner waits for the main menu to become responsive again.
+4. Inspect the warning capture and the three stage reports under the printed evidence directory.
+   The runner uses Moono's `--run-home` to stage the two Local mods, toggle only `fetch-by-cell` and load private copies.
+   It checks the nearer hot ceramic's rejection, the assigned Duplicant's actual route costs and the eligible deposit into the bin at cell `137495`.
+   A fresh player loads the native checkpoint.
+   The bin must already have the same limits of 250 K inclusive and 295 K exclusive before a second delivery.
+   The runner removes its private home after the players exit and rechecks the original fixture digest.
+
+Use `--stop-after warning` or `--stop-after delivery` for a partial observation.
+Only a completed `reload` result and a readable warning capture qualify the pair.
+This command runs the licensed player directly.
+Keep the Supercooled regression suite and both managed compatibility probes on GitHub-hosted Windows under the [testing policy](../../../AGENTS.md).
+
 ## Select inputs and build the QA companion
 
 Obtain the candidate directory and release-content digest from the release preparation you intend to test.

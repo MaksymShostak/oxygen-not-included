@@ -50,6 +50,7 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(inspect);
         command.Subcommands.Add(CreateInspectSave());
         command.Subcommands.Add(CreateInspectListing());
+        command.Subcommands.Add(CreateMoonoPickups());
         command.Subcommands.Add(CreatePlayerCommand("smoke"));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinFixtureEvidence.Scenario));
         command.Subcommands.Add(CreatePlayerCommand(StorageBinDelivery.Scenario));
@@ -64,6 +65,46 @@ internal static class RetailPlayerCommand
         command.Subcommands.Add(CreateLogReview());
         command.Subcommands.Add(CreateLogSetReview());
         command.Subcommands.Add(CreateReleaseQualification());
+        return command;
+    }
+
+    private static Command CreateMoonoPickups()
+    {
+        var command = new Command("moono-pickups", "Check Moono's pickup conflict and recovery in a disposable Windows player home.");
+        var game = new Option<string>("--game-directory") { Required = true };
+        var archive = new Option<string>("--moono-archive") { Required = true, Description = "Official Moono v2026.12.09.02 Windows ZIP." };
+        var build = new Option<string>("--build-result") { Required = true, Description = "Development build-result.json for the selected DLL." };
+        var mod = new Option<string>("--mod") { Required = true, Description = "Supercooled mod directory containing manifests and translations." };
+        var companion = new Option<string>("--companion-directory") { Required = true };
+        var companionSha = new Option<string>("--companion-sha256") { Required = true };
+        var fixture = new Option<string>("--fixture") { Required = true, Description = "Original QA save to copy." };
+        var fixtureSha = new Option<string>("--fixture-sha256") { Required = true };
+        var results = new Option<string>("--results-directory") { Required = true, Description = "External, private parent directory for trial evidence." };
+        var stop = new Option<string>("--stop-after") { DefaultValueFactory = _ => "reload", Description = "Last stage to run (warning, delivery or reload)." };
+        var timeout = new Option<int>("--timeout-seconds") { DefaultValueFactory = _ => 360, Description = "Per-process watchdog, up to 600 seconds." };
+        foreach (Option option in new Option[] { game, archive, build, mod, companion, companionSha, fixture, fixtureSha, results, stop, timeout })
+            command.Options.Add(option);
+        command.SetAction(async (args, token) =>
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                args.InvocationConfiguration.Error.WriteLine("The Moono pickup trial requires Windows.");
+                return (int)PipelineExitCode.EnvironmentUnavailable;
+            }
+            try
+            {
+                return await MoonoPickupRunner.RunAsync(args.GetValue(game)!, args.GetValue(archive)!, args.GetValue(build)!,
+                    args.GetValue(mod)!, args.GetValue(companion)!, args.GetValue(companionSha)!, args.GetValue(fixture)!,
+                    args.GetValue(fixtureSha)!, args.GetValue(results)!, args.GetValue(stop)!, args.GetValue(timeout),
+                    args.InvocationConfiguration.Output, args.InvocationConfiguration.Error, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsInputError(ex) || ex is InvalidOperationException or KeyNotFoundException or FormatException
+                or System.ComponentModel.Win32Exception or BadImageFormatException)
+            {
+                args.InvocationConfiguration.Error.WriteLine(ex.Message);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
         return command;
     }
 

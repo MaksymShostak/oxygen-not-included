@@ -41,7 +41,10 @@ namespace OniPlayerTests
 
             var observer = new GameObject("ONI Player Tests");
             UnityEngine.Object.DontDestroyOnLoad(observer);
-            observer.AddComponent<RetailSmoke>().Begin(connection, loadedMods, permit);
+            if (permit.Scenario == "moono-pickups")
+                observer.AddComponent<MoonoPickupTrial>().Begin(connection, loadedMods, permit);
+            else
+                observer.AddComponent<RetailSmoke>().Begin(connection, loadedMods, permit);
         }
     }
 }

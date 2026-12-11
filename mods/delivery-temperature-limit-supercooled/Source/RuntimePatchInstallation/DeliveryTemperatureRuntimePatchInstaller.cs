@@ -195,6 +195,7 @@ namespace DeliveryTemperatureLimit
                     lock (boundary.State)
                     lock (boundary.Detours)
                     {
+                        boundary.RequireCurrentRegistry();
                         startupActivePrefixes = CollectActiveHarmonyPrefixDescriptors();
                         patchPlan.VerifySelectedAuthority(startupActivePrefixes);
                         HarmonyPatchContractBindingVerifier.VerifiedBindings preparedPatches =
@@ -813,6 +814,7 @@ namespace DeliveryTemperatureLimit
             lock (boundary.Mutation)
             lock (boundary.State)
             {
+                boundary.RequireCurrentRegistry();
                 // Harmony 2.4.2 resolves factories even when no transpiler is applied.
                 if (Harmony.GetPatchInfo(target)?.Transpilers.Any(patch => patch == null ||
                     ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod)) == true)
@@ -879,6 +881,7 @@ namespace DeliveryTemperatureLimit
             lock (boundary.State)
             lock (boundary.Detours)
             {
+                boundary.RequireCurrentRegistry();
                 if (!boundary.IsUnpatched(callback))
                     throw new HarmonyPatchContractViolationException(
                         "Could not safely invoke the Supercooled transpiler " + GetMethodDisplayName(callback) + ".");
@@ -988,6 +991,7 @@ namespace DeliveryTemperatureLimit
                 Monitor.Enter(boundary.Mutation, ref mutationLockTaken);
                 Monitor.Enter(boundary.State, ref stateLockTaken);
                 Monitor.Enter(boundary.Detours, ref detoursLockTaken);
+                boundary.RequireCurrentRegistry();
 
                 foreach (Module module in preparedPatches.Select(binding => binding.PatchMethod.Module).Distinct())
                 {
@@ -1012,6 +1016,7 @@ namespace DeliveryTemperatureLimit
                     RequireUnregistered(preparedPatch);
 
                     MethodBase target = preparedPatch.TargetMethod;
+                    boundary.RequireCurrentRegistry();
                     VerifyRebuildBase(boundary, target);
                     if (preparedPatch.PatchKind == HarmonyPatchContractKind.Transpiler && !boundary.IsUnpatched(preparedPatch.PatchMethod))
                         throw new HarmonyPatchContractViolationException("Could not safely invoke the prepared transpiler " +
@@ -1022,6 +1027,7 @@ namespace DeliveryTemperatureLimit
                     // A throwing call may leave a nested actor's publication. Only
                     // a returned replacement can attribute a registration to this call.
                     MethodInfo? replacement = register(harmony, preparedPatch);
+                    boundary.RequireCurrentRegistry();
                     if (replacement == null)
                     {
                         if (!prior.IsSamePublication(boundary.ReadPublication(target)))
@@ -1035,6 +1041,7 @@ namespace DeliveryTemperatureLimit
                             "Could not confirm the required registration " + GetMethodDisplayName(preparedPatch.PatchMethod) + ".");
                 }
                 verifyInstallation?.Invoke();
+                boundary.RequireCurrentRegistry();
                 foreach (var (binding, expected, _) in attemptedPatches)
                 {
                     var observed = GetRegistrations(binding).Take(2).ToArray();
@@ -1114,11 +1121,11 @@ namespace DeliveryTemperatureLimit
             FieldInfo? originals = sharedState?.GetField("originals", members);
             MethodInfo? readPatchInfo = sharedState?.GetMethod("GetPatchInfo", members, null, new[] { typeof(MethodBase) }, null);
             FieldInfo? detours = processor.Assembly.GetType("HarmonyLib.PatchTools")?.GetField("detours", members);
-            if (locker == null || !locker.IsInitOnly || locker.FieldType != typeof(object) ||
-                state == null || !state.IsInitOnly || state.FieldType != typeof(Dictionary<MethodBase, byte[]>) ||
-                originals == null || !originals.IsInitOnly || originals.FieldType != typeof(Dictionary<MethodInfo, MethodBase>) ||
+            if (locker == null || locker.FieldType != typeof(object) ||
+                state == null || state.FieldType != typeof(Dictionary<MethodBase, byte[]>) ||
+                originals == null || originals.FieldType != typeof(Dictionary<MethodInfo, MethodBase>) ||
                 readPatchInfo?.ReturnType != typeof(PatchInfo) ||
-                detours == null || !detours.IsInitOnly || !IsNativeDetourDictionary(detours.FieldType))
+                detours == null || !IsNativeDetourDictionary(detours.FieldType))
                 return null;
 
             Type detourType = detours.FieldType.GetGenericArguments()[1];
@@ -1133,7 +1140,14 @@ namespace DeliveryTemperatureLimit
             if (mutation == null || serializedState == null || publishedWrappers == null || activeDetours == null ||
                 target?.PropertyType != typeof(MethodBase) || isApplied?.PropertyType != typeof(bool))
                 return null;
-            return new HarmonyRegistryBoundary(mutation, serializedState, activeDetours, publishedWrappers, target, isApplied, readPatchInfo);
+            // Some game hosts clear the static readonly flag when loading managed DLLs.
+            // The held locks must protect the same live tables throughout the operation.
+            bool IsCurrent() => ReferenceEquals(locker.GetValue(null), mutation) &&
+                ReferenceEquals(state.GetValue(null), serializedState) &&
+                ReferenceEquals(detours.GetValue(null), activeDetours) &&
+                ReferenceEquals(originals.GetValue(null), publishedWrappers);
+            return new HarmonyRegistryBoundary(mutation, serializedState, activeDetours, publishedWrappers,
+                target, isApplied, readPatchInfo, IsCurrent);
         }
 
         private static bool IsNativeDetourDictionary(Type type)
@@ -1221,6 +1235,11 @@ namespace DeliveryTemperatureLimit
                 var (attempt, expected, priorDetour) = attemptedPatches[patchIndex];
                 try
                 {
+                    if (boundary == null || !boundary.IsCurrentRegistry())
+                    {
+                        RecordResidual("the locked Harmony registry is no longer current");
+                        continue;
+                    }
                     if (!HasUniqueLoadedPatchModule(attempt.PatchMethod.Module))
                     {
                         RecordResidual("the patch module is ambiguous");
@@ -1229,13 +1248,13 @@ namespace DeliveryTemperatureLimit
                     var matches = GetRegistrations(attempt).ToArray();
                     if (matches.Length == 0)
                     {
-                        if (boundary == null || !boundary.HasPublishedWrapper(attempt.TargetMethod) ||
+                        if (!boundary.HasPublishedWrapper(attempt.TargetMethod) ||
                             !boundary.IsSameDetour(attempt.TargetMethod, priorDetour))
                             RecordResidual("registry metadata disappeared and the previous detour could not be verified");
                         continue;
                     }
                     MethodBase target = attempt.TargetMethod;
-                    if (boundary == null || matches.Length != 1 || matches[0].Kind != attempt.PatchKind ||
+                    if (matches.Length != 1 || matches[0].Kind != attempt.PatchKind ||
                         !MatchesAttempt(matches[0].Patch, expected) || !boundary.HasPublishedWrapper(target) ||
                         !publications.TryGetValue(target, out HarmonyPublication? owned) || owned == null)
                     {
@@ -1263,7 +1282,9 @@ namespace DeliveryTemperatureLimit
                         continue;
                     }
                     Patches before = Harmony.GetPatchInfo(target)!;
+                    boundary.RequireCurrentRegistry();
                     harmony.Unpatch(attempt.TargetMethod, attempt.PatchMethod);
+                    boundary.RequireCurrentRegistry();
                     if (!HasExactRemovalDelta(before, Harmony.GetPatchInfo(target), attempt.PatchMethod) ||
                         !boundary.HasPublishedWrapper(target))
                     {
@@ -1419,7 +1440,7 @@ namespace DeliveryTemperatureLimit
 
             internal HarmonyRegistryBoundary(object mutation, Dictionary<MethodBase, byte[]> state, IDictionary detours,
                 Dictionary<MethodInfo, MethodBase> publishedWrappers, PropertyInfo detourTarget, PropertyInfo detourApplied,
-                MethodInfo readPatchInfo)
+                MethodInfo readPatchInfo, Func<bool> isCurrentRegistry)
             {
                 Mutation = mutation;
                 State = state;
@@ -1428,11 +1449,19 @@ namespace DeliveryTemperatureLimit
                 this.detourTarget = detourTarget;
                 this.detourApplied = detourApplied;
                 this.readPatchInfo = readPatchInfo;
+                IsCurrentRegistry = isCurrentRegistry;
             }
 
             internal object Mutation { get; }
             internal Dictionary<MethodBase, byte[]> State { get; }
             internal IDictionary Detours { get; }
+            internal Func<bool> IsCurrentRegistry { get; }
+
+            internal void RequireCurrentRegistry()
+            {
+                if (!IsCurrentRegistry())
+                    throw new HarmonyPatchContractViolationException("The locked Harmony registry changed during patch verification.");
+            }
 
             internal bool IsUnpatched(MethodBase method) => !State.ContainsKey(method) && !Detours.Contains(method);
 

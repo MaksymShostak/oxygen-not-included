@@ -78,7 +78,7 @@ namespace OniPlayerTests
 
         internal static string? ActiveModal() => Stack == null ? "unknown" : TopModal()?.GetType().Name;
 
-        private static KScreen? TopModal()
+        internal static KScreen? TopModal()
         {
             var stack = Stack;
             if (stack != null)
@@ -192,9 +192,10 @@ namespace OniPlayerTests
             catch (Exception ex) { self.StopObserving(ex); }
         }
 
-        private static bool MatchesNotice(Notice n)
+        private static bool MatchesNotice(Notice n) => IsPlainNotice(n.Dialog, n.Title, n.Body);
+
+        internal static bool IsPlainNotice(ConfirmDialogScreen? d, string title, string body)
         {
-            var d = n.Dialog;
             if (d == null || d.GetType() != typeof(ConfirmDialogScreen) || !d.deactivateOnConfirmAction || d.onDeactivateCB != null) return false;
             var ok = typeof(ConfirmDialogScreen).GetField("confirmButton", Fields)?.GetValue(d) as GameObject;
             var cancel = typeof(ConfirmDialogScreen).GetField("cancelButton", Fields)?.GetValue(d) as GameObject;
@@ -206,8 +207,8 @@ namespace OniPlayerTests
                 var field = typeof(ConfirmDialogScreen).GetField(name, Fields);
                 if (field == null || field.GetValue(d) != null) return false;
             }
-            return (typeof(ConfirmDialogScreen).GetField("titleText", Fields)?.GetValue(d) as LocText)?.text == n.Title &&
-                (typeof(ConfirmDialogScreen).GetField("popupMessage", Fields)?.GetValue(d) as LocText)?.text == n.Body;
+            return (typeof(ConfirmDialogScreen).GetField("titleText", Fields)?.GetValue(d) as LocText)?.text == title &&
+                (typeof(ConfirmDialogScreen).GetField("popupMessage", Fields)?.GetValue(d) as LocText)?.text == body;
         }
 
         internal void AcknowledgeCompanionNotice()

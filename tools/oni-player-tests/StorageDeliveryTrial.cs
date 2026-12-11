@@ -38,6 +38,7 @@ namespace OniPlayerTests
         private readonly Dictionary<int, int> parentStack = new Dictionary<int, int>();
         private readonly HashSet<int> mixedStacks = new HashSet<int>();
         private readonly Dictionary<FetchChore, Job> jobs = new Dictionary<FetchChore, Job>();
+        private PickupRouteObservation? pickupRoute;
         private readonly HashSet<string> seenDecisions = new HashSet<string>();
         private readonly List<MethodBase> hooks = new List<MethodBase>();
         private JArray transfers = new JArray(), decisions = new JArray(), fallbackTransfers = new JArray();
@@ -221,7 +222,7 @@ namespace OniPlayerTests
         }
 
         internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, StorageTileFixture? tile,
-            Func<bool> owns, out StorageDeliveryTrial? installed)
+            Func<bool> owns, out StorageDeliveryTrial? installed, PickupRouteObservation? route = null)
         {
             installed = null;
             if (active != null || !owns()) throw new InvalidOperationException("The working fixture is no longer exclusively selected.");
@@ -270,6 +271,7 @@ namespace OniPlayerTests
             var receiverLimit = receiver.gameObject.GetComponent(type);
             if (receiverStore == null || receiverFilter == null || receiverLimit == null) throw new InvalidOperationException("Receiver is incomplete.");
             var trial = new StorageDeliveryTrial(attempt, plan, receiverStore, receiverFilter, receiverLimit, type, copy, tile, owns);
+            trial.pickupRoute = route;
             bool wasAccepted = filter.ContainsTag(trial.ceramic);
             if (!wasAccepted && (tile != null || (bool?)plan["enableCeramic"] != true)) throw new InvalidOperationException("The destination excludes ceramic.");
             trial.lineage.Add(coldId, coldId); trial.lineage.Add(hotId, hotId);
@@ -292,8 +294,12 @@ namespace OniPlayerTests
                     tile.ReduceColdControl(adjustment, cold, world);
                 }
                 if (tile == null) trial.start = Now;
-                type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
-                type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
+                // A reload must demonstrate persistence before any setting can be reapplied.
+                if (route?.Reload != true)
+                {
+                    type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
+                    type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
+                }
                 if ((int)type.GetProperty("LowLimit")!.GetValue(limit) != low || (int)type.GetProperty("HighLimit")!.GetValue(limit) != high)
                     throw new InvalidOperationException("The building did not apply the bounded range.");
                 if (tile != null) { trial.start = Now; trial.phase = "bounded"; }
@@ -553,6 +559,7 @@ namespace OniPlayerTests
                 if (!Grid.IsValidCell(workerCell) || (t.persistence == null && Grid.WorldIdx[workerCell] != targetWorld)) return;
                 if (t.jobs.Count >= 128) { t.lost = true; return; }
                 int id = worker.GetComponent<KPrefabID>().InstanceID;
+                t.pickupRoute?.Observe(__instance, context, worker, id, Now);
                 var selected = t.phase == "bounded" && t.sweeps != null ? t.sweeps.BeginJob(__instance, context, id) : (0, -1);
                 t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2, t.persistence == null ? null : worker, Grid.WorldIdx[workerCell]);
             }
