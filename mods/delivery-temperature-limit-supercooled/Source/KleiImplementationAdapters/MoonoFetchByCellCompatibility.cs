@@ -157,7 +157,12 @@ namespace DeliveryTemperatureLimit
                 throw Refused(registration.TargetMethod, "the current Harmony registry was unavailable");
 
             if (stage == RuntimeAuthorityVerificationStage.AfterInstallation)
+            {
+                if (!registry.PickupComparerPublicationVerified)
+                    throw Refused(KleiPickupTemperatureGroupingPatches.ResolvePickupComparerIncludingPriorityCompareTarget(),
+                        "the executing pickup comparer has no confirmed Harmony publication");
                 VerifyInstalledBindings(bindings, registry);
+            }
 
             MethodInfo? outer = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
                 new[] { typeof(Navigator), typeof(WorkerBase) });

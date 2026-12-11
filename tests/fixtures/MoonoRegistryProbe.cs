@@ -123,7 +123,7 @@ internal static class MoonoRegistryProbe
                 "Compare:Transpiler:PickupComparerTranspiler"
             }), "Expected the exact five Klei pickup bindings.");
 
-        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false);
+        object CaptureRegistry() => InvokeStatic(installer, "CaptureHarmonyRegistry", true, false, true);
         Type compatibility = ProductType(product, "MoonoFetchByCellCompatibility");
         object PrepareFromCurrentRegistry()
         {
@@ -174,6 +174,7 @@ internal static class MoonoRegistryProbe
         // Exercise the Off admission boundary without invoking the ONI player or its startup scheduler.
         state.SetValue(null, Enum.Parse(state.FieldType, "Off"));
         Check(before, true);
+        object retainedPlan = useReleaseEngine ? CreateRetainedPlan(product, installer, CaptureRegistry(), before) : null;
         FieldInfo active = tweak.GetField("active", HiddenStatic);
         active.SetValue(null, true);
         RequireRefusal(before, true, "have yet to yield");
@@ -237,12 +238,30 @@ internal static class MoonoRegistryProbe
         Require(Harmony.GetPatchInfo(outer).Prefixes.Any(patch => patch.owner == StatsOwner),
             "The released timing siblings were removed along with the grouping callbacks.");
         Check(after, false);
+        const int admittedId = 371;
+        Type colonyType = game.Assembly.GetType("Game", throwOnError: true);
+        // The managed fixture only supplies a colony reference and ID. The gate
+        // recaptures Harmony state, authorizes the colony and publishes its session.
+        object admittedColony = useReleaseEngine ? RuntimeHelpers.GetUninitializedObject(colonyType) : null;
+        if (useReleaseEngine)
+        {
+            Require(StartGame(admittedColony, () => admittedId), "The game-load gate refused clean Moono removal.");
+            VerifyTemperatureEligibility(product, CaptureSession(product, admittedId));
+        }
 
         // A later game must still reach Klei's pickup path after Moono unregisters.
         foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
         try
         {
             RequireRefusal(after, false, "FetchManager.UpdatePickups", "skipping Harmony prefix");
+            if (useReleaseEngine)
+            {
+                object rejectedColony = RuntimeHelpers.GetUninitializedObject(colonyType);
+                Require(!StartGame(rejectedColony, () => throw new InvalidOperationException("A rejected colony must not start a session.")),
+                    "The game-load gate accepted a skipping dispatcher.");
+                CaptureSession(product, admittedId);
+                VerifyScopedWarning(product, admittedColony, rejectedColony);
+            }
         }
         finally
         {
@@ -277,6 +296,76 @@ internal static class MoonoRegistryProbe
                 new HarmonyMethod(groupPostfix));
             moonoHarmony.Patch(outer, new HarmonyMethod(managerPrefix), new HarmonyMethod(managerPostfix));
         }
+
+        bool StartGame(object colony, Func<int> getGameId) =>
+            (bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, retainedPlan, getGameId);
+    }
+
+    private static object CreateRetainedPlan(Assembly product, Type installer, object initialRegistry, object before)
+    {
+        object prefixes = ReadProperty(initialRegistry, "ActivePrefixes");
+        Array Empty(string name) => Array.CreateInstance(ProductType(product, name), 0);
+        var context = Activator.CreateInstance(ProductType(product, "LoadedModInspectionContext"), HiddenInstance,
+            null, new object[] { Empty("LoadedModCandidate"), prefixes }, null);
+        object definitions = InvokeStatic(installer, "CreateRuntimeCapabilityDefinitions", context);
+        object selection = InvokeStatic(ProductType(product, "RuntimePatchCapabilitySelector"), "Select", definitions,
+            Empty("PreparedRuntimeAuthorityContribution"), Empty("ExternalModIntegrationOutcome"));
+        object plan = InvokeStatic(ProductType(product, "DeliveryTemperatureRuntimePatchPlan"), "Create", false, selection);
+        InvokeInstance(plan, "VerifySelectedAuthority", prefixes, before, initialRegistry);
+        return plan;
+    }
+
+    private static object CaptureSession(Assembly product, int expectedId)
+    {
+        var sessionArgs = new object[] { null };
+        Require((bool)InvokeStatic(ProductType(product, "DeliveryTemperatureGameSessionHost"), "TryCaptureCurrent", sessionArgs),
+            "The game-load gate did not publish a session.");
+        object session = sessionArgs[0];
+        Require((int)ReadProperty(session, "GameInstanceId") == expectedId, "The wrong colony session was published.");
+        return session;
+    }
+
+    private static void VerifyTemperatureEligibility(Assembly product, object session)
+    {
+        object constraint = InvokeStatic(ProductType(product, "DeliveryTemperatureConstraint"), "FromSerializedLimits", 280, 300);
+        object constraints = ReadProperty(session, "TemperatureConstraints");
+        InvokeInstance(constraints, "Register", 7, constraint, false);
+        object builder = Activator.CreateInstance(ProductType(product, "FetchTemperatureEligibilityBuilder"), nonPublic: true);
+        InvokeInstance(builder, "Begin", ReadProperty(session, "Generation"), InvokeInstance(constraints, "CaptureSnapshot"),
+            InvokeInstance(ReadProperty(session, "FetchRequestTopology"), "CaptureVersion"),
+            InvokeInstance(ReadProperty(session, "WorldParentTopology"), "CaptureSnapshot"));
+        var addFetch = builder.GetType().GetMethod("AddTemperatureConstrainedFetchRequest", HiddenInstance);
+        Type tagType = addFetch.GetParameters()[1].ParameterType.GetGenericArguments().Single();
+        object tag = Activator.CreateInstance(tagType, "Iron");
+        var tags = Array.CreateInstance(tagType, 1);
+        tags.SetValue(tag, 0);
+        addFetch.Invoke(builder, new object[] { 1, tags, constraint });
+        Require((bool)InvokeInstance(session, "TryPublishFetchTemperatureEligibility", InvokeInstance(builder, "Build")),
+            "The authorized session did not publish eligibility.");
+        var lookup = new object[] { 1, tag, null };
+        Require((bool)InvokeInstance(ReadProperty(session, "CurrentFetchTemperatureEligibility"), "TryGetStorageEligibility", lookup),
+            "The authorized session did not publish eligibility for the destination.");
+        bool Allows(float kelvin) => (bool)InvokeInstance(lookup[2], "Allows",
+            InvokeStatic(ProductType(product, "TemperatureDecisionBucket"), "FromTemperature", kelvin));
+        Require(Allows(290) && !Allows(310), "The published session did not enforce the temperature limits.");
+    }
+
+    private static void VerifyScopedWarning(Assembly product, object admittedColony, object rejectedColony)
+    {
+        Type reporter = ProductType(product, "RuntimeFailureReporting");
+        int warnings = 0;
+        Func<string, string, bool> show = (title, body) =>
+        {
+            Require(title == "Delivery temperature limits are off" &&
+                body.Contains("Make a copy of your colony save", StringComparison.Ordinal), "The game-load warning was unexpected.");
+            warnings++;
+            return true;
+        };
+        InvokeStatic(reporter, "PresentPendingWarning", admittedColony, show);
+        Require(warnings == 0, "A different colony received the warning.");
+        InvokeStatic(reporter, "PresentPendingWarning", rejectedColony, show);
+        InvokeStatic(reporter, "PresentPendingWarning", rejectedColony, show);
+        Require(warnings == 1, "The rejected colony did not receive exactly one warning.");
     }
 
     private static bool SkipDispatcher() => false;
@@ -299,6 +388,12 @@ internal static class MoonoRegistryProbe
 
     private static object InvokeStatic(Type type, string method, params object[] arguments) =>
         type.GetMethod(method, HiddenStatic).Invoke(null, arguments);
+
+    private static object InvokeInstance(object instance, string method, params object[] arguments) =>
+        instance.GetType().GetMethod(method, HiddenInstance).Invoke(instance, arguments);
+
+    private static object ReadProperty(object instance, string property) =>
+        instance.GetType().GetProperty(property, HiddenInstance).GetValue(instance);
 
     private static void Require(bool condition, string message)
     {

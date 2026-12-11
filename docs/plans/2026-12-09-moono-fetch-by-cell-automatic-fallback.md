@@ -227,6 +227,9 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    For a call that throws after registering, compare the targeted registry entries before and after the call and remove only registrations this attempt can positively identify as its additions, including any from the throwing call.
    Hold Harmony’s mutation, shared registry and detour monitors in order for the known installer path.
    Before compensating a binding, match the exact owner, method, kind and ordering metadata.
+   Require the same metadata publication and executing detour last attributed to this batch on the target.
+   Advance that ownership evidence across a single verified publication from the batch’s own registration or removal.
+   Preserve an identical-looking registration when its publication cannot be attributed to this batch.
    Compare the pre-call detour when metadata for an attempted binding disappears.
    Recognize an unresolved executable change as requiring a restart.
    A class unpatch reads the same registry.
@@ -241,6 +244,8 @@ Keep Grip’s veto proof and FastTrack selection independent; an active FastTrac
    Use the existing `Game.OnPrefabInit` gate before `EnsureGameSession`.
    Capture one Harmony registry snapshot and run the plan verifier in post-install mode inside `TryStartAuthorizedGameSession`’s `try`/`catch (HarmonyPatchContractViolationException)` boundary so registry and Moono evidence refusals stay scoped to that `Game`.
    Hold the Harmony monitors through the selected Moono authority decision.
+   In the Moono-scoped readback, verify that the executing `PickupComparerIncludingPriority.Compare` detour has reached Harmony’s publication step.
+   A class unpatch can replace that detour while the snapshot still contains the prior binding metadata.
    Refresh live identity, relevant registrations, `active == false`, `state` and live `ignored`.
    For launches where Moono’s yielding prefix was observed/admitted at startup, accept a previously proved choice with all five Supercooled pickup-grouping bindings still present and either latched `Off` or still awaiting a guaranteed first check (keeping ordinary non-Moono launches on their existing prefix-only check).
    As a lifecycle boundary (matching Klei’s existing `Game.OnPrefabInit` check), Supercooled verifies visibility and owner policy at `Game.OnPrefabInit` and cannot observe foreign unpatching occurring afterward (such as in `Game.OnSpawn`) before the first `FetchManager.UpdatePickups`.
@@ -332,7 +337,7 @@ A complete cold player trace and both required delivery runs on `766861` are out
 The licensed game available in this checkout is the historical `766087` build.
 [Moono loader ordering](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.Host/ModLoaderInlining.cs#L9-L49) · [Menu resume](https://github.com/tigin-backwards/oni-moono/blob/04e9833c7e3f2345bd7a710706ee905c7d96ada8/src/OniMoono.GameTweaks/LoadSaveAtStart.cs#L8-L46)
 
-The installed `766087` assembly also fails the existing current-build contract because the repository’s selected build is still `764025`.
+The earlier run against installed `766087` failed the existing current-build contract with the reference catalog then set to `764025`.
 The same check failed on the Grip baseline before the Moono edits.
 Update release metadata against the qualified stable pair when that pair is available.
 
@@ -387,32 +392,36 @@ Keep pure-BCL files compiled by `DeliveryTemperatureLimit.Tests.csproj` free of 
 #### Review follow-up evidence
 
 - Clean Moono removal leaves the installed pickup bindings eligible at a later boundary.
-  The installed-assembly test publishes a constrained request and checks that a pickup within its limits is eligible and a hot pickup is refused.
-  The released-host probe also refuses a newly observed outer skipping prefix after removal and accepts a later boundary once the prefix is gone.
+  The released-host probe uses the retained production plan and verifies the temperature eligibility of a request in the session that the game-load gate actually publishes.
+  It exercises a newly registered outer skipping prefix after removal and checks that the gate leaves the admitted session in place and warns only the refused colony.
   [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs) · [Registry probe](../../tests/fixtures/MoonoRegistryProbe.cs)
 - The observed-registration fixture supplies an unresolved postfix factory on each watched target.
   The verifier refuses it without invoking the factory.
   The ordinary warning test delivers the resulting warning only to the refused colony.
   [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs)
-- The terminal decision test accepts harmless `nop` instructions and still refuses a later state write or an incoming jump into the decision sequence.
+- The terminal decision tests accept harmless `nop` instructions and address-taking on a scratch local in the `On` path.
+  They refuse address-taking on the decision local, a later state write or an incoming jump into the decision sequence.
   [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs)
-- The receipt carries the SHA-256 of the tested `Assembly-CSharp.dll` and, for the released-host lane, the SHA-256 of the extracted release archive.
-  The archive digest is computed from the stream used by the probe.
+- The receipt carries the SHA-256 of the candidate, Moono, Harmony and `Assembly-CSharp.dll` from handles held open across both probe lanes.
+  The release receipt also binds the archive stream used for extraction and verifies that the extracted `OniMoono.GameTweaks.dll` matches the DLL passed to the stock lane.
   [Receipt script](../../tests/test_moono_registry.ps1)
 
-#### Open maintainer validation
+#### Reproduced Harmony 2.4.2 findings
 
-The stock Harmony 2.4.2 fixture shows that an older class unpatch reaches the detour monitor and cannot replace a live fixture wrapper during installer readback.
-The comparer case still needs evidence at the game-load decision when wrapper replacement has completed and publication of `PatchInfo` is pending.
-The maintainer needs to verify the executing comparer and the registration snapshot at that same boundary, then determine whether a targeted refusal is reliable.
-General wrapper replay requires a separate design decision.
-[Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
-
-The rollback fixture preserves reentrant replacements with a changed kind or priority and reports missing metadata when a completed patch still executes.
-The identical re-registration case remains open.
-The maintainer needs to establish whether Harmony supplies reliable ownership evidence when the method, owner, kind, index, and ordering are identical.
-An ambiguous replacement must be preserved and reported as requiring a restart.
-[Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
+- **Comparer publication.**
+  The native review of `a1000ca` reproduced a class unpatch between executable replacement and `PatchInfo` publication.
+  The snapshot still showed all five bindings, but the live comparer skipped temperature classes and `HasPublishedWrapper` returned false.
+  The repair makes that observation a scoped refusal while testing a fully published comparer as the positive control.
+  The installed-assembly fixture supplies both observations with the same binding metadata after clean Moono removal.
+  Confirm the actual paused game-load transition on the required player pair during player qualification.
+  General wrapper replay requires a separate design decision.
+  [Installed tests](../../mods/delivery-temperature-limit-supercooled/Tests/HarmonyTranspilerInfrastructure/InstalledMoonoFetchCompatibilityTests.cs)
+- **Replacement ownership.**
+  The native review of `a1000ca` reproduced removal and re-registration during failing readback with the same method, owner, kind, index and ordering.
+  Harmony advanced the target’s `VersionCount` from 1 to 3, and the previous rollback removed the replacement.
+  The stock probe reproduces the failure on `a1000ca` and checks that rollback preserves the replacement, reports that a restart is required and compensates an independently owned addition.
+  It also checks that rollback compensates two proven additions sharing a target and preserves earlier and foreign registrations.
+  [Rollback fixture](../../tests/fixtures/HarmonyRollbackProbe.cs)
 
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
@@ -520,6 +529,10 @@ powershell.exe -NoProfile -NonInteractive -File tests/test_moono_registry.ps1 -M
 ```
 
 Supply `-MoonoReleaseArchive <official-Windows-zip>` to exercise the shipped runtime, the default pickup-related tweaks and the non-skipping sibling callbacks in a separate managed process.
+
+While the repository’s local testing hold is in force, run the Supercooled suite and both probe scripts only on GitHub-hosted Windows runners.
+Use the opt-in `ONI checks` workflow against the published revision and bind the result to that revision’s commit and the probe receipts.
+[Repository testing policy](../../AGENTS.md)
 
 The retail qualification harness binds the product and QA companion assemblies.
 Its standard receipt alone does not attest the Moono host, tweak setting or first-update decision.

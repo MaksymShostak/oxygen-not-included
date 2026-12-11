@@ -65,7 +65,12 @@ namespace DeliveryTemperatureLimit
             {
                 OpCode op = code[index].Key;
                 OperandType operand = op.OperandType;
-                if (operand == OperandType.InlineSwitch || op == OpCodes.Ldloca || op == OpCodes.Ldloca_S)
+                if (operand == OperandType.InlineSwitch)
+                    return false;
+                // The two tests must read the same unaliased decision local.
+                if ((op == OpCodes.Ldloca || op == OpCodes.Ldloca_S) &&
+                    (!(code[index].Value is LocalVariableInfo local) || local.LocalIndex == reason ||
+                        local.LocalIndex < 0 || local.LocalIndex >= body.LocalVariables.Count))
                     return false;
                 if (operand != OperandType.ShortInlineBrTarget && operand != OperandType.InlineBrTarget)
                     continue;

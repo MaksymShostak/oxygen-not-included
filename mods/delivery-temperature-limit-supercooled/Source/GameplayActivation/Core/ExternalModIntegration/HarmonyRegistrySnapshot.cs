@@ -16,13 +16,16 @@ namespace DeliveryTemperatureLimit
 
         internal HarmonyRegistrySnapshot(
             IReadOnlyList<ActiveHarmonyPrefixDescriptor> activePrefixes,
-            IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget)
+            IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget,
+            bool pickupComparerPublicationVerified)
         {
             ActivePrefixes = activePrefixes;
             this.byTarget = byTarget;
+            PickupComparerPublicationVerified = pickupComparerPublicationVerified;
         }
 
         internal IReadOnlyList<ActiveHarmonyPrefixDescriptor> ActivePrefixes { get; }
+        internal bool PickupComparerPublicationVerified { get; }
         internal IEnumerable<MethodBase> Targets => byTarget.Keys;
 
 

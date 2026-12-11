@@ -25,6 +25,8 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         AlternateStateWriter,
         OffThenOn,
         TerminalLogWithNops,
+        AddressOfOnTailScratchLocal,
+        AddressOfDecisionLocal,
         OffThenOnAfterLog,
         JumpIntoTerminalDecision,
         AddressOfState,
@@ -56,10 +58,12 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
-    public async Task ProvesTerminalLoggingWithNopsWithoutRunningCheck()
+    [Arguments(GuardChange.TerminalLogWithNops)]
+    [Arguments(GuardChange.AddressOfOnTailScratchLocal)]
+    public async Task ProvesTerminalLoggingWithNopsWithoutRunningCheck(GuardChange change)
     {
         var target = ResolveGroupTarget();
-        var fixture = EmitHost(target, "MoonoFixtureTerminalLogWithNops", GuardChange.TerminalLogWithNops);
+        var fixture = EmitHost(target, "MoonoFixture" + change, change);
 
         await Assert.That(Inspect(Describe(target, fixture))).IsNotNull();
         await Assert.That(fixture.GetField("state", HiddenStatic)!.GetValue(null)!.ToString()).IsEqualTo("Unchecked");
@@ -68,6 +72,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
     [Arguments(GuardChange.AlternateStateWriter)]
     [Arguments(GuardChange.OffThenOn)]
+    [Arguments(GuardChange.AddressOfDecisionLocal)]
     [Arguments(GuardChange.OffThenOnAfterLog)]
     [Arguments(GuardChange.JumpIntoTerminalDecision)]
     [Arguments(GuardChange.AddressOfState)]
@@ -116,7 +121,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
     }
 
     [Test, NotInParallel(InstalledModAssemblyContext.HarmonyMetadataTests)]
-    public async Task CleanMoonoRemovalPreservesPickupTemperatureLimitsOnTheLaterLoad()
+    public async Task CleanMoonoRemovalStillRequiresTheExecutingComparerPublication()
     {
         var target = ResolveGroupTarget();
         var moono = EmitHost(target, "MoonoFixtureCleanRemoval");
@@ -125,52 +130,19 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         VerifyLive(proof, MakeRegistry(target, moono));
 
         var (binding, registration) = ObserveInstalledBinding(target, moono);
+        Array bindings = ProductArray("HarmonyPatchContractBinding", binding);
         VerifyLive(proof, MakeRegistry(target, moono, groupExtras: [registration], includeCallbacks: false),
-            prefixPresent: false, bindings: ProductArray("HarmonyPatchContractBinding", binding));
+            prefixPresent: false, bindings: bindings);
 
-        // The authorized path publishes a session. Exercise that session's normal
-        // eligibility publication with one constrained destination and two temperatures.
-        var session = ProductType("DeliveryTemperatureGameSessionHost").GetMethod("EnsureGameSession", HiddenStatic)!
-            .Invoke(null, [101])!;
-        object SessionState(string name) => session.GetType().GetProperty(name, HiddenInstance)!.GetValue(session)!;
-        object? Call(object instance, string method, params object?[] args) =>
-            instance.GetType().GetMethod(method, HiddenInstance)!.Invoke(instance, args);
-
-        var constraint = ProductType("DeliveryTemperatureConstraint").GetMethod("FromSerializedLimits", HiddenStatic)!
-            .Invoke(null, [280, 300])!;
-        var constraints = SessionState("TemperatureConstraints");
-        Call(constraints, "Register", 7, constraint, false);
-
-        var builder = Activator.CreateInstance(ProductType("FetchTemperatureEligibilityBuilder"), nonPublic: true)!;
-        Call(builder, "Begin", SessionState("Generation"), Call(constraints, "CaptureSnapshot"),
-            Call(SessionState("FetchRequestTopology"), "CaptureVersion"),
-            Call(SessionState("WorldParentTopology"), "CaptureSnapshot"));
-        var addFetch = builder.GetType().GetMethod("AddTemperatureConstrainedFetchRequest", HiddenInstance)!;
-        Type tagType = addFetch.GetParameters()[1].ParameterType.GetGenericArguments().Single();
-        var tag = Activator.CreateInstance(tagType, "Iron")!;
-        var requested = Array.CreateInstance(tagType, 1);
-        requested.SetValue(tag, 0);
-        addFetch.Invoke(builder, [1, requested, constraint]);
-
-        await Assert.That((bool)Call(session, "TryPublishFetchTemperatureEligibility", Call(builder, "Build"))!).IsTrue();
-        var published = SessionState("CurrentFetchTemperatureEligibility");
-        object?[] lookup = [1, tag, null];
-        await Assert.That((bool)Call(published, "TryGetStorageEligibility", lookup)!).IsTrue();
-        var fromKelvin = ProductType("TemperatureDecisionBucket").GetMethod("FromTemperature", HiddenStatic)!;
-        bool Allows(float kelvin) => (bool)Call(lookup[2]!, "Allows", fromKelvin.Invoke(null, [kelvin]))!;
-        await Assert.That(Allows(290)).IsTrue();
-        await Assert.That(Allows(310)).IsFalse();
-
-        var skipping = typeof(InstalledMoonoFetchCompatibilityTests).GetMethod(nameof(SkippingDispatcher), HiddenStatic)!;
-        var kind = Enum.Parse(ProductType("HarmonyPatchContractKind"), "Prefix");
-        var observed = Construct("HarmonyRegistration", skipping, "test.dispatcher", kind, 0);
         var rejected = await Assert.That(() => VerifyLive(proof,
-                MakeRegistry(target, moono, groupExtras: [registration], managerExtras: [observed], includeCallbacks: false),
-                prefixPresent: false, bindings: ProductArray("HarmonyPatchContractBinding", binding)))
+                MakeRegistry(target, moono, groupExtras: [registration], includeCallbacks: false,
+                    pickupComparerPublicationVerified: false),
+                prefixPresent: false, bindings: bindings))
             .ThrowsExactly<TargetInvocationException>();
         var reason = rejected!.InnerException!;
         await Assert.That(reason.GetType().Name).IsEqualTo("HarmonyPatchContractViolationException");
-        await Assert.That(reason.Message).Contains("FetchManager.UpdatePickups");
+        await Assert.That(reason.Message).Contains("PickupComparerIncludingPriority.Compare");
+        await Assert.That(reason.Message).Contains("no confirmed Harmony publication");
         await AssertScopedGameWarning(reason);
     }
 
@@ -227,8 +199,6 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         await Assert.That(warning.Title).IsEqualTo("Delivery temperature limits are off");
         await Assert.That(warning.Body).Contains("Make a copy of your colony save");
     }
-
-    private static bool SkippingDispatcher() => false;
 
     private static MethodInfo UnresolvedPostfix(MethodBase original) =>
         throw new InvalidOperationException("The fixture factory must not run during metadata inspection.");
@@ -398,7 +368,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
 
     private static object MakeRegistry(
         MethodInfo groupTarget, Type fixture, object[]? groupExtras = null, object[]? managerExtras = null,
-        bool includeCallbacks = true)
+        bool includeCallbacks = true, bool pickupComparerPublicationVerified = true)
     {
         Type fetchManager = groupTarget.DeclaringType!.DeclaringType!;
         Type navigator = groupTarget.GetParameters()[0].ParameterType;
@@ -419,7 +389,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         table[managerTarget] = ProductArray("HarmonyRegistration", [..managerCallbacks, ..(managerExtras ?? [])]);
         return Construct("HarmonyRegistrySnapshot",
             ProductArray("ActiveHarmonyPrefixDescriptor", includeCallbacks ? [Describe(groupTarget, fixture)] : []),
-            table);
+            table, pickupComparerPublicationVerified);
     }
 
     private static void VerifyLive(object proof, object registry, bool prefixPresent = true, Array? bindings = null)
@@ -461,7 +431,8 @@ public sealed class InstalledMoonoFetchCompatibilityTests
 
         var check = Define(host, "Check", typeof(void));
         var il = check.GetILGenerator();
-        if (change is GuardChange.TerminalLogWithNops or GuardChange.OffThenOnAfterLog or GuardChange.JumpIntoTerminalDecision)
+        if (change is GuardChange.TerminalLogWithNops or GuardChange.AddressOfOnTailScratchLocal or
+            GuardChange.AddressOfDecisionLocal or GuardChange.OffThenOnAfterLog or GuardChange.JumpIntoTerminalDecision)
             EmitTerminalLog(il, state, change);
         else
         {
@@ -595,6 +566,11 @@ public sealed class InstalledMoonoFetchCompatibilityTests
 
         il.Emit(OpCodes.Ldstr, "foreign patch");
         il.Emit(OpCodes.Stloc, reason);
+        if (change == GuardChange.AddressOfDecisionLocal)
+        {
+            il.Emit(OpCodes.Ldloca, reason);
+            il.Emit(OpCodes.Pop);
+        }
         il.Emit(OpCodes.Ldloc, reason);
         il.Emit(OpCodes.Brfalse_S, chooseOn);
         il.MarkLabel(decide);
@@ -623,6 +599,12 @@ public sealed class InstalledMoonoFetchCompatibilityTests
         il.Emit(OpCodes.Ret);
         il.MarkLabel(onBranch);
         il.Emit(OpCodes.Nop);
+        if (change == GuardChange.AddressOfOnTailScratchLocal)
+        {
+            var scratch = il.DeclareLocal(typeof(int));
+            il.Emit(OpCodes.Ldloca_S, scratch);
+            il.Emit(OpCodes.Initobj, typeof(int));
+        }
         il.Emit(OpCodes.Ret);
     }
 

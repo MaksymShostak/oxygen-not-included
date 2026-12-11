@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $modPath = (Resolve-Path -LiteralPath $ModAssembly).Path
 $managed = (Resolve-Path -LiteralPath $ManagedDirectory).Path
 $moonoPath = (Resolve-Path -LiteralPath $MoonoAssembly).Path
-$harmonyPath = Join-Path $managed '0Harmony.dll'
+$harmonyPath = (Resolve-Path -LiteralPath (Join-Path $managed '0Harmony.dll')).Path
 $gameAssemblyPath = (Resolve-Path -LiteralPath (Join-Path $managed 'Assembly-CSharp.dll')).Path
 $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) ("oni-moono-registry-" + [guid]::NewGuid().ToString('N'))
@@ -25,13 +25,22 @@ $extractedFiles = [Collections.Generic.List[string]]::new()
 $oldToolsPath = $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH
 $oldCertificate = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE
 $releaseRuntime = $null
-$gameAssembly = $null
+$heldAssemblies = [Collections.Generic.List[IO.FileStream]]::new()
 $releaseArchiveSha256 = $null
+function Get-HeldAssemblySha256([string] $Path) {
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $heldAssemblies.Add($stream)
+    return (Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash
+}
+
 try {
     [void] [IO.Directory]::CreateDirectory($fixtureDirectory)
-    # Keep the hashed installed assembly stable while both probe processes load it.
-    $gameAssembly = [IO.File]::Open($gameAssemblyPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-    [string] $gameAssemblySha256 = (Get-FileHash -Algorithm SHA256 -InputStream $gameAssembly).Hash
+    # Deny writes and replacement while both probe processes load the hashed inputs.
+    [string] $candidateSha256 = Get-HeldAssemblySha256 $modPath
+    [string] $moonoSha256 = Get-HeldAssemblySha256 $moonoPath
+    [string] $gameAssemblySha256 = Get-HeldAssemblySha256 $gameAssemblyPath
+    [string] $harmonySha256 = Get-HeldAssemblySha256 $harmonyPath
+    $harmonyVersion = [Reflection.AssemblyName]::GetAssemblyName($harmonyPath).Version.ToString()
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
     $sdk = & $dotnet --version
@@ -94,7 +103,7 @@ try {
         $runtimeConfig = Join-Path $fixtureDirectory 'OniMoono.runtimeconfig.json'
         $depsFile = Join-Path $fixtureDirectory 'OniMoono.deps.json'
         $releaseMoonoPath = Join-Path $fixtureDirectory 'OniMoono.GameTweaks.dll'
-        if ((Get-FileHash -LiteralPath $releaseMoonoPath).Hash -ne (Get-FileHash -LiteralPath $moonoPath).Hash) {
+        if ((Get-HeldAssemblySha256 $releaseMoonoPath) -ne $moonoSha256) {
             throw 'The Moono DLL and release archive do not match.'
         }
         $releaseOutput = @(& $dotnet exec --runtimeconfig $runtimeConfig --depsfile $depsFile $fixture $managed $modPath $releaseMoonoPath $fixtureDirectory)
@@ -106,8 +115,8 @@ try {
         $releaseRuntime = $reportedRuntime[0].Substring('ONI fixture release runtime '.Length)
     }
 } finally {
-    if ($null -ne $gameAssembly) {
-        $gameAssembly.Dispose()
+    foreach ($assemblyStream in $heldAssemblies) {
+        $assemblyStream.Dispose()
     }
     $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = $oldToolsPath
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = $oldCertificate
@@ -121,11 +130,11 @@ try {
 }
 
 $receipt = [ordered]@{
-    candidateSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $modPath).Hash
-    moonoSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $moonoPath).Hash
+    candidateSha256 = $candidateSha256
+    moonoSha256 = $moonoSha256
     gameAssemblySha256 = $gameAssemblySha256
-    harmonyVersion = [Reflection.AssemblyName]::GetAssemblyName($harmonyPath).Version.ToString()
-    harmonySha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $harmonyPath).Hash
+    harmonyVersion = $harmonyVersion
+    harmonySha256 = $harmonySha256
     runtime = $runtime.Version.ToString()
     verifiedKleiBindings = 5
     admittedOff = $true
@@ -143,6 +152,7 @@ $receipt = [ordered]@{
     verifiedReleaseUnityEngine = [bool] $MoonoReleaseArchive
     verifiedReleaseRuntime = $releaseRuntime
     verifiedReleaseWrapperHooks = [bool] $MoonoReleaseArchive
+    verifiedReleaseGameLoadAuthority = [bool] $MoonoReleaseArchive
 }
 if ($MoonoReleaseArchive) {
     $receipt.releaseArchiveSha256 = $releaseArchiveSha256

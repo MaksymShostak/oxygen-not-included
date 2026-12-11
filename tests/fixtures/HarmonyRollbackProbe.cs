@@ -224,6 +224,38 @@ public static class HarmonyRollbackProbe
 
         var secondTarget = Fixture(nameof(SecondTarget));
         var current = Fixture(nameof(CurrentPrefix));
+        object twoBindingsOnSecondTarget = Bind(nameof(SecondTarget), nameof(EarlierPrefix), "Prefix");
+        Exception sameTargetReadback = ExpectRefusal("two additions to one target", () => InstallWithReadback(() =>
+        {
+            Require(Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)) &&
+                Has(nameof(SecondTarget), CandidateOwner, nameof(EarlierPrefix)), "The shared target lacked both additions.");
+            throw new InvalidOperationException("Refuse readback on the shared target.");
+        }, secondAddition, twoBindingsOnSecondTarget));
+        Require(sameTargetReadback.Message.Contains("Attempt-owned registrations were removed") &&
+            !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)) &&
+            !Has(nameof(SecondTarget), CandidateOwner, nameof(EarlierPrefix)),
+            "Compensating one addition must carry ownership forward for the other addition on that target.");
+
+        Exception identical = ExpectRefusal("an identical replacement", () => InstallWithReadback(() =>
+        {
+            Patch original = Harmony.GetPatchInfo(secondTarget).Prefixes.Single();
+            var replacementHarmony = new Harmony(CandidateOwner);
+            replacementHarmony.Unpatch(secondTarget, current);
+            replacementHarmony.Patch(secondTarget, prefix: new HarmonyMethod(current));
+            Patch replacement = Harmony.GetPatchInfo(secondTarget).Prefixes.Single();
+            Require(original.PatchMethod == replacement.PatchMethod && original.owner == replacement.owner &&
+                original.index == replacement.index && original.priority == replacement.priority &&
+                Enumerable.SequenceEqual(original.before, replacement.before) && Enumerable.SequenceEqual(original.after, replacement.after),
+                "The fixture did not reproduce identical registration metadata.");
+            throw new InvalidOperationException("Refuse readback after an indistinguishable replacement.");
+        }, firstAddition, secondAddition));
+        bool replacementRetained = Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix));
+        bool independentRemoved = !Has(nameof(FirstTarget), CandidateOwner, nameof(CurrentPrefix));
+        Require(identical.Message.Contains("require a fresh process") && replacementRetained && independentRemoved,
+            "Rollback must keep the replacement and remove an independently owned addition. " +
+            $"Replacement retained={replacementRetained}, independent addition removed={independentRemoved}. " + identical);
+        own.Unpatch(secondTarget, current);
+
         Exception changedKind = InterruptRegistration("a changed registration kind", nameof(ReplacePrefixWithPostfix), secondAddition);
         Require(changedKind.Message.Contains("require a fresh process") && Harmony.GetPatchInfo(secondTarget)
             .Postfixes.Any(patch => patch.owner == CandidateOwner && Equals(patch.PatchMethod, current)),
@@ -277,7 +309,7 @@ public static class HarmonyRollbackProbe
             .GetMethod("VerifyInstalledBindings", flags);
         var capture = installer.GetMethod("CaptureHarmonyRegistry", flags);
         object oneBinding = VerifyBindings(Bind(nameof(SecondTarget), nameof(EarlierPrefix), "Prefix"));
-        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false }) });
+        void CheckReadback() => readback.Invoke(null, new[] { oneBinding, capture.Invoke(null, new object[] { true, false, false }) });
         var earlier = new HarmonyMethod(Fixture(nameof(EarlierPrefix)));
         productHarmony.Patch(Fixture(nameof(SecondTarget)), prefix: earlier);
         CheckReadback();
@@ -378,7 +410,7 @@ public static class HarmonyRollbackProbe
 
         bool IsVetoPatched()
         {
-            var registry = collect.Invoke(null, new object[] { false, false });
+            var registry = collect.Invoke(null, new object[] { false, false, false });
             var snapshot = (System.Collections.IEnumerable)registry.GetType()
                 .GetProperty("ActivePrefixes", BindingFlags.Instance | hidden).GetValue(registry);
             var registration = snapshot.Cast<object>().Single(descriptor =>
