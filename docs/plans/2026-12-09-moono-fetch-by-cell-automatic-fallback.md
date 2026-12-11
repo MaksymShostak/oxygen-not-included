@@ -650,6 +650,20 @@ Player compatibility still requires a Moono build that publishes the contract du
 - Verify the processor-creation method before unpatching.
   Preserve the affected registration for restart when the target has surviving inner-patch destinations that exact rollback cannot verify.
 
+#### Full-range review of 81be51f
+
+- Verify the same set of dispatcher transpilers observed at installation.
+  The known offset-table callback can remain across clean Moono removal.
+  A later unverified dispatcher transpiler must refuse only the affected colony.
+- Run selected transpiler preflights through the guarded instruction reader and verify the actual callback before invoking it.
+  Update both source-contract assertions to name the guarded path.
+- Refuse a receipt-backed rebuild when Harmony cannot establish the destinations of surviving inner patches.
+  Verify the patch processor constructor before rollback and translate unreadable placement detours into a scoped authority refusal.
+- **Open scope decision.**
+  A valid V2 receipt for direct pickup can describe a wrapper from which the separate `IsFetchablePickupPostfix` was removed.
+  Rechecking that binding requires expanding the five-binding Slice 002 scope.
+  Keep publication and hosted validation pending the maintainer's decision and a clear review of the resulting candidate.
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

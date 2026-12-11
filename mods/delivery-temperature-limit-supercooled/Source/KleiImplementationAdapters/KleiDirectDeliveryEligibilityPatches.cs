@@ -115,44 +115,12 @@ namespace DeliveryTemperatureLimit
         {
             _ = ResolveFetchManagerIsFetchablePickupTarget();
 
-            MethodInfo clearableTarget =
-                ResolveClearableManagerEvaluateFetchRangeTarget();
-            ILGenerator clearableGenerator;
-            List<CodeInstruction> clearableInstructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    clearableTarget,
-                    out clearableGenerator);
-            _ = clearableGenerator;
-            _ = new List<CodeInstruction>(
-                ClearableManagerEvaluateFetchRangeTranspiler(
-                    clearableInstructions,
-                    clearableTarget));
-
-            MethodInfo beginTarget =
-                ResolveFetchAreaChoreStatesInstanceBeginTarget();
-            ILGenerator beginGenerator;
-            List<CodeInstruction> beginInstructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    beginTarget,
-                    out beginGenerator);
-            _ = beginGenerator;
-            _ = new List<CodeInstruction>(
-                FetchAreaChoreBeginTranspiler(
-                    beginInstructions,
-                    beginTarget));
-
-            MethodInfo candidateDelegateTarget =
-                ResolveFetchAreaChoreCandidateDelegateTarget();
-            ILGenerator candidateDelegateGenerator;
-            List<CodeInstruction> candidateDelegateInstructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    candidateDelegateTarget,
-                    out candidateDelegateGenerator);
-            _ = candidateDelegateGenerator;
-            _ = new List<CodeInstruction>(
-                FetchAreaCandidateDelegateTranspiler(
-                    candidateDelegateInstructions,
-                    candidateDelegateTarget));
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
+                ResolveClearableManagerEvaluateFetchRangeTarget(), ClearableManagerEvaluateFetchRangeTranspiler);
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
+                ResolveFetchAreaChoreStatesInstanceBeginTarget(), FetchAreaChoreBeginTranspiler);
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
+                ResolveFetchAreaChoreCandidateDelegateTarget(), FetchAreaCandidateDelegateTranspiler);
         }
 
         internal static void IsFetchablePickupPostfix(

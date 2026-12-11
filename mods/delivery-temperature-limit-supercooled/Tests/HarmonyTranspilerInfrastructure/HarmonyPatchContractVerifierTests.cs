@@ -1253,7 +1253,7 @@ public sealed class HarmonyPatchContractVerifierTests
         await Assert.That(source).Contains("ResolveFetchablesByPrefabIdUpdatePickupsTarget");
         await Assert.That(source).Contains("ResolvePickupComparerIncludingPriorityCompareTarget");
         await Assert.That(source).Contains("VerifyKleiPickupGroupingPatchContracts");
-        await Assert.That(source).Contains("PatchProcessor.GetOriginalInstructions");
+        await Assert.That(source).Contains("DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler");
         await Assert.That(source).Contains("UpdatePickupsPrefix");
         await Assert.That(source).Contains("UpdatePickupsTranspiler");
         await Assert.That(source).Contains("UpdatePickupsPostfix");
@@ -1481,7 +1481,7 @@ public sealed class HarmonyPatchContractVerifierTests
         await Assert.That(CountOrdinalOccurrences(source, "primaryElement.Temperature")).IsEqualTo(1).Because("The direct adapter must read a candidate's live temperature exactly once in its shared check.");
         await Assert.That(source).Contains("if (!__result)");
         await Assert.That(source).Contains("if (!consumer.CanReach(approachable))");
-        await Assert.That(source).Contains("PatchProcessor.GetOriginalInstructions");
+        await Assert.That(source).Contains("DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler");
         await Assert.That(source.Contains("[HarmonyPatch", StringComparison.Ordinal)).IsFalse();
         await Assert.That(source.Contains("AccessTools", StringComparison.Ordinal)).IsFalse();
         await Assert.That(source.Contains("operand.ToString", StringComparison.Ordinal)).IsFalse();

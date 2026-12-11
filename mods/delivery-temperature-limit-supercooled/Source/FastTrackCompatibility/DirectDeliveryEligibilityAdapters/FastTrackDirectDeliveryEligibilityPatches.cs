@@ -83,18 +83,8 @@ namespace DeliveryTemperatureLimit
         internal static void
             VerifyFastTrackDirectDeliveryEligibilityPatchContracts()
         {
-            MethodInfo comparatorTarget =
-                ResolveChoreComparatorCheckFetchChoreTarget();
-            ILGenerator comparatorGenerator;
-            List<CodeInstruction> comparatorInstructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    comparatorTarget,
-                    out comparatorGenerator);
-            _ = comparatorGenerator;
-            _ = new List<CodeInstruction>(
-                CheckFetchChoreTranspiler(
-                    comparatorInstructions,
-                    comparatorTarget));
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
+                ResolveChoreComparatorCheckFetchChoreTarget(), CheckFetchChoreTranspiler);
         }
 
         internal static IEnumerable<CodeInstruction> CheckFetchChoreTranspiler(

@@ -103,11 +103,11 @@ namespace DeliveryTemperatureLimit
             MethodInfo sumTotalTarget =
                 FastTrackWorldInventoryTemperaturePatches
                     .ResolveBackgroundWorldInventorySumTotalTarget();
-            VerifyTranspiler(
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
                 runUpdateTarget,
                 FastTrackWorldInventoryTemperaturePatches
                     .BackgroundWorldInventoryRunUpdateTranspiler);
-            VerifyTranspiler(
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
                 sumTotalTarget,
                 FastTrackWorldInventoryTemperaturePatches
                     .BackgroundWorldInventorySumTotalTranspiler);
@@ -353,35 +353,6 @@ namespace DeliveryTemperatureLimit
                     " cannot build runtime capability " + actual.Value + ".",
                     nameof(actual));
             }
-        }
-
-        private static void VerifyTranspiler(
-            MethodInfo targetMethod,
-            Func<IEnumerable<CodeInstruction>,
-                System.Reflection.Emit.ILGenerator,
-                IEnumerable<CodeInstruction>> transpiler)
-        {
-            System.Reflection.Emit.ILGenerator generator;
-            List<CodeInstruction> instructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    targetMethod,
-                    out generator);
-            _ = new List<CodeInstruction>(
-                transpiler(instructions, generator));
-        }
-
-        private static void VerifyTranspiler(
-            MethodInfo targetMethod,
-            Func<IEnumerable<CodeInstruction>, IEnumerable<CodeInstruction>>
-                transpiler)
-        {
-            System.Reflection.Emit.ILGenerator generator;
-            List<CodeInstruction> instructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    targetMethod,
-                    out generator);
-            _ = generator;
-            _ = new List<CodeInstruction>(transpiler(instructions));
         }
 
         private static void AddPrefix(

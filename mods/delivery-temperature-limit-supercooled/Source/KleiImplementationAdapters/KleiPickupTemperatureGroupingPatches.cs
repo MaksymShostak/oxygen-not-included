@@ -66,28 +66,10 @@ namespace DeliveryTemperatureLimit
         {
             VerifyPickupWorkerManagedReadContracts();
 
-            MethodInfo updatePickupsTarget =
-                ResolveFetchablesByPrefabIdUpdatePickupsTarget();
-            ILGenerator updatePickupsGenerator;
-            List<CodeInstruction> updatePickupsInstructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    updatePickupsTarget,
-                    out updatePickupsGenerator);
-            _ = updatePickupsGenerator;
-            _ = new List<CodeInstruction>(
-                UpdatePickupsTranspiler(updatePickupsInstructions));
-
-            MethodInfo pickupComparerTarget =
-                ResolvePickupComparerIncludingPriorityCompareTarget();
-            ILGenerator pickupComparerGenerator;
-            List<CodeInstruction> pickupComparerInstructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    pickupComparerTarget,
-                    out pickupComparerGenerator);
-            _ = new List<CodeInstruction>(
-                PickupComparerTranspiler(
-                    pickupComparerInstructions,
-                    pickupComparerGenerator));
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
+                ResolveFetchablesByPrefabIdUpdatePickupsTarget(), UpdatePickupsTranspiler);
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
+                ResolvePickupComparerIncludingPriorityCompareTarget(), PickupComparerTranspiler);
         }
 
         /// <summary>

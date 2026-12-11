@@ -104,17 +104,8 @@ namespace DeliveryTemperatureLimit
         internal static void VerifyFastTrackPickupTemperaturePatchContracts()
         {
             _ = ResolveFetchManagerBeforeUpdatePickupsTarget();
-            MethodInfo addItemTarget =
-                ResolvePickupTagDictionaryAddItemTarget();
-            ILGenerator addItemGenerator;
-            List<CodeInstruction> addItemInstructions =
-                DeliveryTemperatureRuntimePatchInstaller.ReadOriginalInstructions(
-                    addItemTarget,
-                    out addItemGenerator);
-            _ = new List<CodeInstruction>(
-                PickupTagDictionaryAddItemTranspiler(
-                    addItemInstructions,
-                    addItemGenerator));
+            DeliveryTemperatureRuntimePatchInstaller.VerifyTranspiler(
+                ResolvePickupTagDictionaryAddItemTarget(), PickupTagDictionaryAddItemTranspiler);
         }
 
         internal static void BeforeUpdatePickupsPrefix(
