@@ -103,6 +103,12 @@ public static class HarmonyRollbackProbe
         return replacement;
     }
 
+    public static MethodInfo SkipSecondBindingWithoutMutation(Harmony harmony, object prepared)
+    {
+        var (target, method) = ReadBinding(prepared);
+        return method.Name == nameof(EarlierPrefix) ? null : harmony.Patch(target, prefix: new HarmonyMethod(method));
+    }
+
     public static MethodInfo ReplaceAnEarlierWrapperBeforeReturning(Harmony harmony, object prepared)
     {
         var (target, method) = ReadBinding(prepared);
@@ -261,6 +267,14 @@ public static class HarmonyRollbackProbe
             !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)) &&
             !Has(nameof(SecondTarget), CandidateOwner, nameof(EarlierPrefix)),
             "Compensating one addition must carry ownership forward for the other addition on that target.");
+
+        var skipSecondBinding = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType,
+            Fixture(nameof(SkipSecondBindingWithoutMutation)));
+        Exception skipped = ExpectRefusal("a skipped second binding on the same target", () =>
+            applyBatch.Invoke(null, new[] { own, VerifyBindings(secondAddition, twoBindingsOnSecondTarget), skipSecondBinding, null, null, false }));
+        Require(skipped.ToString().Contains("Could not confirm the required registration") &&
+            !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
+            "A skipped registration erased ownership of the earlier binding on its target.");
 
         Exception identical = ExpectRefusal("an identical replacement", () => InstallWithReadback(() =>
         {

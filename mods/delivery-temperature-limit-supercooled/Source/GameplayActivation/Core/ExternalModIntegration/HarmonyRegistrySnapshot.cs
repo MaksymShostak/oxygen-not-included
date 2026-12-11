@@ -20,18 +20,21 @@ namespace DeliveryTemperatureLimit
             IReadOnlyDictionary<MethodBase, IReadOnlyList<HarmonyRegistration>> byTarget,
             bool innerPickupPublicationVerified,
             bool pickupComparerPublicationVerified,
-            HashSet<MethodBase>? confirmedProofPublications)
+            HashSet<MethodBase>? confirmedProofPublications,
+            bool effectiveDecisionPlacementsVerified)
         {
             ActivePrefixes = activePrefixes;
             this.byTarget = byTarget;
             InnerPickupPublicationVerified = innerPickupPublicationVerified;
             PickupComparerPublicationVerified = pickupComparerPublicationVerified;
             this.confirmedProofPublications = confirmedProofPublications;
+            EffectiveDecisionPlacementsVerified = effectiveDecisionPlacementsVerified;
         }
 
         internal IReadOnlyList<ActiveHarmonyPrefixDescriptor> ActivePrefixes { get; }
         internal bool InnerPickupPublicationVerified { get; }
         internal bool PickupComparerPublicationVerified { get; }
+        internal bool EffectiveDecisionPlacementsVerified { get; }
         internal IEnumerable<MethodBase> Targets => byTarget.Keys;
 
         internal bool HasConfirmedProofPublication(MethodBase method) =>

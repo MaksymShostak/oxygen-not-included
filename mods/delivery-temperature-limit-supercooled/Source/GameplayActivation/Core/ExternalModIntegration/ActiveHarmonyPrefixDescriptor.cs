@@ -62,8 +62,12 @@ namespace DeliveryTemperatureLimit
             // Harmony invokes this factory signature for patch methods. The
             // registration itself does not identify the effective callback.
             ParameterInfo[] parameters = method.GetParameters();
-            return parameters.Length == 1 && (parameters[0].ParameterType == typeof(MethodBase) ||
-                parameters[0].ParameterType.IsGenericParameter);
+            if (parameters.Length != 1)
+                return false;
+            Type parameter = parameters[0].ParameterType;
+            // Harmony needs different exact types in the two slots, even if the
+            // registry was only able to recover the open generic definition.
+            return parameter != result && (parameter == typeof(MethodBase) || parameter.IsGenericParameter);
         }
     }
 }

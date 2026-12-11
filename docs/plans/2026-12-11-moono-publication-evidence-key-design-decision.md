@@ -8,6 +8,7 @@ Read the two ADHD sections for a one-minute comparison, or allow four minutes fo
 **Decision · Option A.**
 Keep the standard mod install and consume receipts issued by the publisher from the first publication.
 The current integration contract puts that record in the Moono host.
+The maintainer also approved recording effective decision-callback placements, including a factory that returns `Check` on an unrelated Harmony target.
 [Issue 18](https://github.com/MaksymShostak/oxygen-not-included/issues/18) · [Implementation plan](2026-12-09-moono-fetch-by-cell-automatic-fallback.md#full-range-review-of-ca86186)
 
 ## Why the launch path matters
@@ -100,4 +101,4 @@ Keep `Unchecked` refused pending the separate player qualification of cold launc
 The two options select how to establish startup authority for Slice 002.
 [Cold-start and player qualification plan](2026-12-09-moono-fetch-by-cell-automatic-fallback.md#slice-003--complete-automatic-fallback-on-a-normal-cold-start)
 
-**Next action** Review the [publisher contract](2026-12-09-moono-fetch-by-cell-automatic-fallback.md#standard-install-publisher-contract-v1) before coordinating a compatible Moono build.
+**Next action** Review the [publisher contract](2026-12-09-moono-fetch-by-cell-automatic-fallback.md#standard-install-publisher-contract-v2) before coordinating a compatible Moono build.

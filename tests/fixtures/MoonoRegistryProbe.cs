@@ -20,13 +20,16 @@ internal static class MoonoRegistryProbe
     private const string ProductOwner = "MaksymShostak.DeliveryTemperatureLimit";
     private static int proofTranspilerFactoryCalls;
     private static int bypassedPickupTranspilerCalls;
+    private static MethodInfo offTargetFactoryResult;
+    private static int offTargetFactoryCalls;
 
     private static void Main(string[] args)
     {
         // Stock ONI Harmony uses this serializer for its own in-process patch metadata.
         AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", true);
         string managedDirectory = args[0];
-        string releaseEngineDirectory = args.Length == 4 ? args[3] : null;
+        string releaseEngineDirectory = args.Length >= 4 ? args[3] : null;
+        bool verifyCompatibleInstallation = args.Length == 5 && args[4] == "verify-compatible-installation";
         AppContext.SetData("MonoMod.DMDType", releaseEngineDirectory == null ? "cecil" : "dynamicmethod");
         AssemblyLoadContext.Default.Resolving += (context, name) =>
         {
@@ -39,20 +42,23 @@ internal static class MoonoRegistryProbe
             string path = Path.Combine(managedDirectory, name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
-        PickupPublicationReceiptsV1.Install();
+        PickupPublicationReceiptsV2.Install();
         if (releaseEngineDirectory != null)
         {
             Type unityObject = Type.GetType("UnityEngine.Object, UnityEngine.CoreModule", throwOnError: true);
             Require(unityObject.Assembly.GetName().Name == "OniMoono.UnityEngine",
                 "The release UnityEngine.Object forwarder did not bind to Moono's engine.");
-            Assembly host = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(releaseEngineDirectory, "OniMoono.dll"));
-            PickupPublicationReceiptsV1.ObserveReleasedCopies(host);
-            foreach (string hook in new[]
+            if (!verifyCompatibleInstallation)
             {
-                "GenericMemberScopes", "TranspiledCalls", "TranspiledTryEntries",
-                "MonoInstanceFieldInjection", "PatchFrames", "PatchDependents"
-            })
-                host.GetType("OniMoono.Host." + hook, throwOnError: true).GetMethod("Install").Invoke(null, null);
+                Assembly host = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(releaseEngineDirectory, "OniMoono.dll"));
+                PickupPublicationReceiptsV2.ObserveReleasedCopies(host);
+                foreach (string hook in new[]
+                {
+                    "GenericMemberScopes", "TranspiledCalls", "TranspiledTryEntries",
+                    "MonoInstanceFieldInjection", "PatchFrames", "PatchDependents"
+                })
+                    host.GetType("OniMoono.Host." + hook, throwOnError: true).GetMethod("Install").Invoke(null, null);
+            }
         }
         Assembly product = AssemblyLoadContext.Default.LoadFromAssemblyPath(args[1]);
         Assembly moono = AssemblyLoadContext.Default.LoadFromAssemblyPath(args[2]);
@@ -61,14 +67,17 @@ internal static class MoonoRegistryProbe
         RequireLoadedFrom(moono, args[2]);
         RequireLoadedFrom(gameAssembly, Path.Combine(managedDirectory, "Assembly-CSharp.dll"));
         Run(product, moono, gameAssembly, Path.Combine(managedDirectory, "0Harmony.dll"),
-            releaseEngineDirectory != null);
-        if (releaseEngineDirectory != null)
+            releaseEngineDirectory != null, verifyCompatibleInstallation);
+        if (verifyCompatibleInstallation)
+            Console.WriteLine("ONI fixture compatible host installed a verified plan");
+        else if (releaseEngineDirectory != null)
             Console.WriteLine("ONI fixture release runtime " + Environment.Version);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Run(
-        Assembly product, Assembly moono, Assembly gameAssembly, string harmonyPath, bool useReleaseEngine)
+        Assembly product, Assembly moono, Assembly gameAssembly, string harmonyPath, bool useReleaseEngine,
+        bool verifyCompatibleInstallation)
     {
         RequireLoadedFrom(typeof(Harmony).Assembly, harmonyPath);
         Type tweak = moono.GetType("OniMoono.GameTweaks.FetchByCell", throwOnError: true);
@@ -140,6 +149,13 @@ internal static class MoonoRegistryProbe
         Type publisherType = ProductType(product, "MoonoPickupPublicationReceipts");
         var hostArguments = new object[] { moono, false };
         object releasedPublisher = InvokeStatic(publisherType, "Find", hostArguments);
+        if (verifyCompatibleInstallation)
+        {
+            Require((bool)hostArguments[1] && releasedPublisher != null,
+                "The production binder did not discover the compatible publisher.");
+            VerifyCompatibleHostInstallation(product, gameAssembly, installer, tweak);
+            return;
+        }
         Require((bool)hostArguments[1] == useReleaseEngine && releasedPublisher == null,
             "Expected no publisher and the pinned Moono host only in the release-runtime probe.");
         object fixturePublisher = InvokeStatic(publisherType, "ReadFrom", typeof(MoonoRegistryProbe).Assembly);
@@ -253,7 +269,6 @@ internal static class MoonoRegistryProbe
                 "The Klei guard disturbed the ambiguous detour.");
         }
         Publish(target, hiddenWrapper, hiddenMetadata);
-        InvokeStatic(installer, "RequireAttestedMoonoPickupBeforeInstallation", registryBoundary, receipts);
         Check(before, true);
 
         var (preexistingMetadata, preexistingWrapper) = LeaveOutOfOrderPublication(target, observe);
@@ -279,7 +294,7 @@ internal static class MoonoRegistryProbe
         MethodInfo openProof = typeof(MoonoRegistryProbe).GetMethod(nameof(GenericProofMethod), HiddenStatic);
         MethodInfo closedProof = openProof.MakeGenericMethod(typeof(int));
         var detours = (IDictionary)ReadProperty(registryBoundary, "Detours");
-        lock (PickupPublicationReceiptsV1.RegistryState)
+        lock (PickupPublicationReceiptsV2.RegistryState)
         lock (detours)
         {
             Require((bool)InvokeInstance(registryBoundary, "HasPublisherReceiptForProofMethod", openProof, receipts),
@@ -297,7 +312,7 @@ internal static class MoonoRegistryProbe
         }
 
         MethodInfo reentrantComparer = null;
-        PickupPublicationReceiptsV1.AfterEmptyWrapperRebuilt = original =>
+        PickupPublicationReceiptsV2.AfterEmptyWrapperRebuilt = original =>
         {
             if (!Equals(original, comparerTarget) || reentrantComparer != null)
                 return;
@@ -320,7 +335,7 @@ internal static class MoonoRegistryProbe
         }
         finally
         {
-            PickupPublicationReceiptsV1.AfterEmptyWrapperRebuilt = null;
+            PickupPublicationReceiptsV2.AfterEmptyWrapperRebuilt = null;
         }
         var cleanComparer = new PatchInfo();
         Publish(comparerTarget, Emit(comparerTarget, cleanComparer), cleanComparer);
@@ -336,10 +351,10 @@ internal static class MoonoRegistryProbe
         Require(Harmony.GetPatchInfo(target).Prefixes.Any(prefix => prefix.owner == MoonoOwner && prefix.PatchMethod == groupPrefix),
             "Moono prefix did not remain registered.");
         Type colonyType = game.Assembly.GetType("Game", throwOnError: true);
+        const int offId = 370;
+        object offColony = useReleaseEngine ? RuntimeHelpers.GetUninitializedObject(colonyType) : null;
         if (useReleaseEngine)
         {
-            const int offId = 370;
-            object offColony = RuntimeHelpers.GetUninitializedObject(colonyType);
             Require(StartGame(offColony, () => offId), "The game-load gate refused a clean Off session.");
             VerifyTemperatureEligibility(product, CaptureSession(product, offId));
 
@@ -351,6 +366,30 @@ internal static class MoonoRegistryProbe
             VerifyScopedWarning(product, offColony, missingPublisherColony);
             receipts = fixturePublisher;
         }
+
+        MethodInfo offTarget = typeof(MoonoRegistryProbe).GetMethod(nameof(OffTarget), HiddenStatic);
+        MethodInfo offTargetFactory = typeof(MoonoRegistryProbe).GetMethod(nameof(OffTargetPostfixFactory), HiddenStatic);
+        offTargetFactoryResult = observe;
+        foreign.Patch(offTarget, postfix: new HarmonyMethod(offTargetFactory));
+        Check(after, true);
+        foreign.Unpatch(offTarget, offTargetFactory);
+
+        offTargetFactoryResult = tweak.GetMethod("Check", HiddenStatic);
+        var (factoryMetadata, factoryWrapper) = LeaveOutOfOrderPublication(offTarget, offTargetFactory, postfix: true);
+        int callsAfterEmission = offTargetFactoryCalls;
+        RequireRefusal(after, true, "OffTarget", "outside its expected role");
+        Require(offTargetFactoryCalls == callsAfterEmission, "The placement gate invoked the factory again.");
+        if (useReleaseEngine)
+        {
+            object rejectedColony = RuntimeHelpers.GetUninitializedObject(colonyType);
+            Require(!StartGame(rejectedColony, () => throw new InvalidOperationException("A rejected colony must not start a session.")),
+                "The game-load gate admitted an off-target Moono callback hidden by stale metadata.");
+            CaptureSession(product, offId);
+            VerifyScopedWarning(product, offColony, rejectedColony);
+        }
+        Publish(offTarget, factoryWrapper, factoryMetadata);
+        foreign.Unpatch(offTarget, offTargetFactory);
+        Check(after, true);
 
         MethodInfo skipDispatcher = typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcher), HiddenStatic);
         foreign.Patch(outer, new HarmonyMethod(skipDispatcher));
@@ -407,10 +446,11 @@ internal static class MoonoRegistryProbe
         object admittedColony = useReleaseEngine ? RuntimeHelpers.GetUninitializedObject(colonyType) : null;
         if (useReleaseEngine)
         {
-            Require(StartGame(admittedColony, () => admittedId), "The game-load gate refused clean Moono removal.");
+            Require((bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", admittedColony, absentPrefixPlan,
+                (Func<int>)(() => admittedId), null, receipts, true, null), "The ordinary game-load gate refused clean Moono removal.");
             VerifyTemperatureEligibility(product, CaptureSession(product, admittedId));
 
-            var registryState = PickupPublicationReceiptsV1.RegistryState;
+            var registryState = PickupPublicationReceiptsV2.RegistryState;
             byte[] goodMetadata = registryState[target];
             registryState[target] = new byte[] { 0 };
             try
@@ -457,13 +497,23 @@ internal static class MoonoRegistryProbe
         MethodInfo cleanCopy = Emit(productCallback, new PatchInfo());
         Require(!(bool)InvokeInstance(registryBoundary, "HasPublisherReceipt", productCallback, receipts),
             "An empty replacement obtained a clean-copy receipt before its role was confirmed.");
-        PickupPublicationReceiptsV1.RecordKnownCleanCopy(productCallback, cleanCopy);
+        PickupPublicationReceiptsV2.RecordKnownCleanCopy(productCallback, cleanCopy);
         Require(Harmony.GetPatchInfo(productCallback) == null, "The clean copy must have a publisher receipt and no registry row.");
         Check(after, false);
 
         // A later game must still reach Klei's pickup path after Moono unregisters.
         var (dispatcherMetadata, dispatcherWrapper) = LeaveOutOfOrderPublication(outer, skipDispatcher);
         RequireRefusal(after, false, "FetchManager.UpdatePickups", "live detour state");
+        try
+        {
+            InvokeStatic(installer, "RequireOrdinaryMoonoPickupRoute", registryBoundary, receipts);
+            throw new InvalidOperationException("The ordinary Moono pickup route trusted stale dispatcher metadata.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("FetchManager.UpdatePickups", StringComparison.Ordinal))
+        {
+            // The same route check runs during ordinary installation and game load.
+        }
         RequireGameLoadRefusal("mismatched dispatcher publication", recoveredId);
         Publish(outer, dispatcherWrapper, dispatcherMetadata);
         try
@@ -536,11 +586,13 @@ internal static class MoonoRegistryProbe
                 moonoHarmony.Unpatch(original, HarmonyPatchType.All, MoonoOwner);
         }
 
-        (PatchInfo Metadata, MethodInfo Wrapper) LeaveOutOfOrderPublication(MethodBase original, MethodInfo patch, bool registerPatch = true)
+        (PatchInfo Metadata, MethodInfo Wrapper) LeaveOutOfOrderPublication(
+            MethodBase original, MethodInfo patch, bool registerPatch = true, bool postfix = false)
         {
             // Both class-unpatch replacements finish publishing, but the active wrapper owns the second metadata snapshot.
             if (registerPatch)
-                foreign.Patch(original, new HarmonyMethod(patch));
+                foreign.Patch(original, prefix: postfix ? null : new HarmonyMethod(patch),
+                    postfix: postfix ? new HarmonyMethod(patch) : null);
             var firstMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { original });
             var latestMetadata = (PatchInfo)readMetadata.Invoke(null, new object[] { original });
             typeof(PatchInfo).GetMethod("RemovePatch", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
@@ -549,7 +601,8 @@ internal static class MoonoRegistryProbe
             MethodInfo latestWrapper = Emit(original, latestMetadata);
             Publish(original, latestWrapper, latestMetadata);
             Publish(original, firstWrapper, firstMetadata);
-            Require(!Harmony.GetPatchInfo(original).Prefixes.Any(prefix => prefix.PatchMethod == patch),
+            Patches observed = Harmony.GetPatchInfo(original);
+            Require(!(postfix ? observed.Postfixes : observed.Prefixes).Any(registration => registration.PatchMethod == patch),
                 "The legacy registry must contain the first wrapper's metadata.");
             object legacyBoundary = InvokeStatic(installer, "ResolveRegistryBoundary");
             Require((bool)InvokeInstance(legacyBoundary, "HasPublishedWrapper", original, latestWrapper),
@@ -570,6 +623,32 @@ internal static class MoonoRegistryProbe
             CaptureSession(product, expectedSession);
             VerifyScopedWarning(product, admittedColony, rejectedColony);
         }
+    }
+
+    private static void VerifyCompatibleHostInstallation(Assembly product, Assembly gameAssembly, Type installer, Type tweak)
+    {
+        FieldInfo state = tweak.GetField("state", HiddenStatic);
+        state.SetValue(null, Enum.Parse(state.FieldType, "Off"));
+        tweak.GetField("active", HiddenStatic).SetValue(null, false);
+        var harmony = new Harmony(ProductOwner);
+        MethodInfo install = installer.GetMethod("InstallLoadedModTopologyDependentPatches", HiddenStatic);
+        Array loadedMods = Array.CreateInstance(install.GetParameters()[1].ParameterType.GetGenericArguments().Single(), 0);
+        InvokeStatic(installer, "InstallLoadedModTopologyDependentPatches", harmony, loadedMods);
+
+        Require(installer.GetField("runtimeInstallerState", HiddenStatic).GetValue(null).ToString() == "Installed",
+            "The compatible host did not publish an installed runtime plan.");
+        object plan = installer.GetField("installedPatchPlan", HiddenStatic).GetValue(null);
+        object receipts = installer.GetField("installedMoonoReceipts", HiddenStatic).GetValue(null);
+        object comparerPublication = installer.GetField("installedMoonoComparerPublication", HiddenStatic).GetValue(null);
+        Require(plan != null && receipts != null && comparerPublication != null,
+            "The installed plan did not retain the admitted Moono evidence.");
+
+        const int gameId = 368;
+        object colony = RuntimeHelpers.GetUninitializedObject(gameAssembly.GetType("Game", throwOnError: true));
+        Require((bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", colony, plan,
+            (Func<int>)(() => gameId), comparerPublication, receipts, false, null),
+            "The production-installed compatible plan did not authorize a clean Off colony.");
+        VerifyTemperatureEligibility(product, CaptureSession(product, gameId));
     }
 
     private static object CreateRetainedPlan(Assembly product, Type installer, object initialRegistry, object before)
@@ -640,6 +719,15 @@ internal static class MoonoRegistryProbe
     }
 
     private static bool SkipDispatcher() => false;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void OffTarget() { }
+
+    private static MethodInfo OffTargetPostfixFactory(MethodBase original)
+    {
+        offTargetFactoryCalls++;
+        return offTargetFactoryResult;
+    }
 
     private static MethodInfo SkipDispatcherFactory(MethodBase original) =>
         typeof(MoonoRegistryProbe).GetMethod(nameof(SkipDispatcher), HiddenStatic);

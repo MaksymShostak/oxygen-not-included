@@ -17,6 +17,11 @@ $gameAssemblyPath = (Resolve-Path -LiteralPath (Join-Path $managed 'Assembly-CSh
 $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) ("oni-moono-registry-" + [guid]::NewGuid().ToString('N'))
 $fixture = Join-Path $fixtureDirectory 'MoonoRegistryProbe.dll'
+$compatibleDirectory = Join-Path $fixtureDirectory 'compatible-host'
+$compatibleFixture = Join-Path $compatibleDirectory 'OniMoono.dll'
+$compatibleTweaks = Join-Path $compatibleDirectory 'OniMoono.GameTweaks.dll'
+$fixtureSources = @((Join-Path $PSScriptRoot 'fixtures/MoonoRegistryProbe.cs'),
+    (Join-Path $PSScriptRoot 'fixtures/MoonoPublicationReceiptFixture.cs'))
 $engineAssemblies = @{
     'UnityEngine.dll' = 'oni-moono/player/engine/UnityEngine.dll'
     'UnityEngine.CoreModule.dll' = 'oni-moono/player/engine/UnityEngine.CoreModule.dll'
@@ -25,6 +30,7 @@ $extractedFiles = [Collections.Generic.List[string]]::new()
 $oldToolsPath = $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH
 $oldCertificate = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE
 $releaseRuntime = $null
+$verifiedCompatibleInstallation = $false
 $heldAssemblies = [Collections.Generic.List[IO.FileStream]]::new()
 $releaseArchiveSha256 = $null
 function Get-HeldAssemblySha256([string] $Path) {
@@ -35,7 +41,7 @@ function Get-HeldAssemblySha256([string] $Path) {
 
 try {
     [void] [IO.Directory]::CreateDirectory($fixtureDirectory)
-    # Deny writes and replacement while both probe processes load the hashed inputs.
+    # Deny writes and replacement while the probe processes load the hashed inputs.
     [string] $candidateSha256 = Get-HeldAssemblySha256 $modPath
     [string] $moonoSha256 = Get-HeldAssemblySha256 $moonoPath
     [string] $gameAssemblySha256 = Get-HeldAssemblySha256 $gameAssemblyPath
@@ -60,7 +66,7 @@ try {
         'System.Runtime.Loader', 'System.Collections', 'System.Runtime.Serialization.Formatters', 'netstandard', 'mscorlib') |
         ForEach-Object { '/reference:' + (Join-Path $runtime.Path "$_.dll") }
     $references += "/reference:$harmonyPath"
-    & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$fixture" $references (Join-Path $PSScriptRoot 'fixtures/MoonoRegistryProbe.cs') (Join-Path $PSScriptRoot 'fixtures/MoonoPublicationReceiptFixture.cs')
+    & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$fixture" $references $fixtureSources
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the isolated Moono registry probe.' }
 
     & $dotnet exec --fx-version $runtime.Version.ToString() --runtimeconfig (Join-Path $compilerDirectory 'csc.runtimeconfig.json') $fixture $managed $modPath $moonoPath
@@ -113,6 +119,22 @@ try {
             throw 'The Moono Harmony registry probe did not identify its release runtime.'
         }
         $releaseRuntime = $reportedRuntime[0].Substring('ONI fixture release runtime '.Length)
+
+        # A separate process uses an actual OniMoono identity for publisher discovery.
+        [void] [IO.Directory]::CreateDirectory($compatibleDirectory)
+        $extractedFiles.Add($compatibleFixture)
+        $extractedFiles.Add($compatibleTweaks)
+        [IO.File]::Copy($releaseMoonoPath, $compatibleTweaks)
+        if ((Get-HeldAssemblySha256 $compatibleTweaks) -ne $moonoSha256) {
+            throw 'The compatible host did not receive the exact pinned GameTweaks assembly.'
+        }
+        & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$compatibleFixture" $references $fixtureSources
+        if ($LASTEXITCODE -ne 0) { throw 'Could not compile the compatible host fixture.' }
+        $compatibleOutput = @(& $dotnet exec --runtimeconfig $runtimeConfig --depsfile $depsFile $compatibleFixture $managed $modPath $compatibleTweaks $fixtureDirectory verify-compatible-installation)
+        if ($LASTEXITCODE -ne 0 -or !($compatibleOutput -contains 'ONI fixture compatible host installed a verified plan')) {
+            throw 'The compatible host did not pass the production installation probe.'
+        }
+        $verifiedCompatibleInstallation = $true
     }
 } finally {
     foreach ($assemblyStream in $heldAssemblies) {
@@ -123,6 +145,9 @@ try {
     [IO.File]::Delete($fixture)
     foreach ($extractedFile in $extractedFiles) {
         [IO.File]::Delete($extractedFile)
+    }
+    if ([IO.Directory]::Exists($compatibleDirectory)) {
+        [IO.Directory]::Delete($compatibleDirectory)
     }
     if ([IO.Directory]::Exists($fixtureDirectory)) {
         [IO.Directory]::Delete($fixtureDirectory)
@@ -156,6 +181,7 @@ $receipt = [ordered]@{
     refusedUnverifiedPreexistingPickup = $true
     refusedUnpublishedClosedProofMethod = $true
     refusedMismatchedReceiptAfterRollback = $true
+    verifiedEffectiveDecisionCallbackPlacements = $true
     refusedPreflightFactoryWithoutInvokingIt = $true
     refusedOutOfOrderInnerPickupPublication = $true
     refusedOutOfOrderDispatcherPublication = $true
@@ -167,6 +193,7 @@ $receipt = [ordered]@{
     verifiedReleaseWrapperHooks = [bool] $MoonoReleaseArchive
     verifiedReleaseGameLoadAuthorityWithFixturePublisher = [bool] $MoonoReleaseArchive
     verifiedReleaseGameLoadRefusalWithoutPublisher = [bool] $MoonoReleaseArchive
+    verifiedCompatibleHostProductionInstallation = $verifiedCompatibleInstallation
     verifiedReleaseScopedRefusalForUnreadableMetadata = [bool] $MoonoReleaseArchive
     verifiedReleaseRechecksAbsentPrefixAtGameLoad = [bool] $MoonoReleaseArchive
 }

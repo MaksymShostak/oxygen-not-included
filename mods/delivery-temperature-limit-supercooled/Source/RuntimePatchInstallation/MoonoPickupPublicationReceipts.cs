@@ -1,5 +1,6 @@
 #nullable enable
 
+using HarmonyLib;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -13,12 +14,15 @@ namespace DeliveryTemperatureLimit
     {
         private readonly Dictionary<MethodBase, byte[]> registryState;
         private readonly Dictionary<MethodBase, (byte[]? Metadata, MethodInfo Replacement)> completed;
+        private readonly Dictionary<MethodBase, (MethodInfo Replacement, MethodInfo[] Callbacks)> effectiveDecisionCallbacks;
 
         private MoonoPickupPublicationReceipts(Dictionary<MethodBase, byte[]> registryState,
-            Dictionary<MethodBase, (byte[]?, MethodInfo)> completed)
+            Dictionary<MethodBase, (byte[]?, MethodInfo)> completed,
+            Dictionary<MethodBase, (MethodInfo, MethodInfo[])> effectiveDecisionCallbacks)
         {
             this.registryState = registryState;
             this.completed = completed;
+            this.effectiveDecisionCallbacks = effectiveDecisionCallbacks;
         }
 
         internal static MoonoPickupPublicationReceipts? Find(Assembly? gameTweaks, out bool hostDetected)
@@ -60,20 +64,24 @@ namespace DeliveryTemperatureLimit
         {
             try
             {
-                Type? contract = publisher.GetType("OniMoono.Host.PickupPublicationReceiptsV1", throwOnError: false);
+                Type? contract = publisher.GetType("OniMoono.Host.PickupPublicationReceiptsV2", throwOnError: false);
                 if (contract == null || contract.Assembly != publisher)
                     return null;
 
                 const BindingFlags fields = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
                 FieldInfo? state = contract.GetField("RegistryState", fields);
                 FieldInfo? receipts = contract.GetField("Completed", fields);
+                FieldInfo? placements = contract.GetField("EffectiveDecisionCallbacks", fields);
                 if (state == null || !state.IsInitOnly || state.FieldType != typeof(Dictionary<MethodBase, byte[]>) ||
-                    receipts == null || !receipts.IsInitOnly || receipts.FieldType != typeof(Dictionary<MethodBase, (byte[], MethodInfo)>))
+                    receipts == null || !receipts.IsInitOnly || receipts.FieldType != typeof(Dictionary<MethodBase, (byte[], MethodInfo)>) ||
+                    placements == null || !placements.IsInitOnly ||
+                    placements.FieldType != typeof(Dictionary<MethodBase, (MethodInfo, MethodInfo[])>))
                     return null;
 
                 return state.GetValue(null) is Dictionary<MethodBase, byte[]> registry &&
-                    receipts.GetValue(null) is Dictionary<MethodBase, (byte[]?, MethodInfo)> completed
-                    ? new MoonoPickupPublicationReceipts(registry, completed) : null;
+                    receipts.GetValue(null) is Dictionary<MethodBase, (byte[]?, MethodInfo)> completed &&
+                    placements.GetValue(null) is Dictionary<MethodBase, (MethodInfo, MethodInfo[])> effective
+                    ? new MoonoPickupPublicationReceipts(registry, completed, effective) : null;
             }
             catch (Exception exception) when (EvidenceUnavailable(exception))
             {
@@ -85,6 +93,10 @@ namespace DeliveryTemperatureLimit
 
         internal bool TryGet(MethodBase target, out (byte[]? Metadata, MethodInfo Replacement) receipt) =>
             completed.TryGetValue(target, out receipt) && receipt.Replacement != null;
+
+        internal MethodInfo[]? ReadEffectiveDecisionCallbacks(MethodBase target, MethodInfo appliedReplacement) =>
+            effectiveDecisionCallbacks.TryGetValue(target, out var observed) && observed.Replacement != null &&
+            Equals(AccessTools.Identifiable(observed.Replacement), appliedReplacement) ? observed.Callbacks : null;
 
         private static bool EvidenceUnavailable(Exception exception) =>
             exception is ArgumentException || exception is InvalidOperationException ||

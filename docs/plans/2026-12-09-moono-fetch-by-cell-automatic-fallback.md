@@ -529,30 +529,38 @@ It checks every method inspected for Moono state writes and refuses a generic pr
 The hosted job retains the regression TRX when produced on success or failure, with the artifact path limited to the test report.
 The startup authority decision, a clean full-range review, and hosted validation of a reviewed repair remain open.
 
-#### Standard-install publisher contract V1
+#### Standard-install publisher contract V2
 
 Option A is selected.
 Supercooled consumes the host's receipt table and verifies protected targets before any Moono-dependent registration and again through the game-load gate.
 The standalone Moono release `v2026.12.09.02` has no such contract and must refuse the recognized grouping exception.
 [Key Design Decision](2026-12-11-moono-publication-evidence-key-design-decision.md)
 
-A compatible Moono host should expose these static readonly fields on `OniMoono.Host.PickupPublicationReceiptsV1` in its loaded `OniMoono` assembly, beside `OniMoono.GameTweaks`.
+A compatible Moono host should expose these static readonly fields on `OniMoono.Host.PickupPublicationReceiptsV2` in its loaded `OniMoono` assembly, beside `OniMoono.GameTweaks`.
 
-| Field           | Type                                                                 | Meaning                                                                                                                                   |
-| --------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `RegistryState` | `Dictionary<MethodBase, byte[]>`                                     | The exact `HarmonySharedState.state` dictionary for the same Harmony runtime. Its monitor guards the receipt table.                       |
-| `Completed`     | `Dictionary<MethodBase, (byte[]? Metadata, MethodInfo Replacement)>` | Latest evidenced publication by original method. Preserve the exact bytes stored in `RegistryState` and the matching applied replacement. |
+| Field                        | Type                                                                       | Meaning                                                                                                                                   |
+| ---------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `RegistryState`              | `Dictionary<MethodBase, byte[]>`                                           | The exact `HarmonySharedState.state` dictionary for the same Harmony runtime. Its monitor guards the receipt table.                       |
+| `Completed`                  | `Dictionary<MethodBase, (byte[]? Metadata, MethodInfo Replacement)>`       | Latest evidenced publication by original method. Preserve the exact bytes stored in `RegistryState` and the matching applied replacement. |
+| `EffectiveDecisionCallbacks` | `Dictionary<MethodBase, (MethodInfo Replacement, MethodInfo[] Callbacks)>` | Decision callbacks resolved during emission of the applied replacement. An empty array records that the replacement has none.             |
 
-1. Initialize both fields before the first relevant installation.
+1. Initialize the tables before the first relevant installation.
    Record a publication after the wrapper and registry update complete, while the entry still contains that publication's exact byte array.
 2. Cover existing targets Supercooled will rebuild, the dispatcher and inner pickup method, the inspected Moono callbacks, and all five Supercooled callbacks.
    Include subsequent method and class patches, removals and Moono dependent rebuilds.
 3. Use a null metadata value only to attest a completed original-code copy with no registry row.
    A missing key supplies no evidence for a detoured method.
+4. Record the effective Harmony registration methods for `Check`, `ManagerPre`, `ManagerPost`, `GroupPre`, and `GroupPost` when Harmony emits a replacement.
+   Include callbacks returned by factories during normal emission and bind the list to that exact replacement.
+   Cover every active Harmony detour while the fallback depends on Moono's decision, including replacements with an empty callback list.
+   The contract concerns effective Harmony registrations and does not attest arbitrary managed call graphs.
 
-The consumer compares the receipt to the registry and applied detour under Harmony's existing locks.
-The hosted fixture starts a simulated publisher before Moono registers its tweaks, refuses the unmodified release without receipts, and exercises startup and game-load checks using the same read-only contract.
-Its successful cases qualify consumer behavior with the fixture publisher.
+The consumer compares mutation receipts with the registry and applied detour under Harmony's existing locks.
+It checks where the decision callbacks were placed using the current applied replacements, so stale metadata on an unrelated target cannot hide a factory returning `Check`.
+The hosted fixture starts a simulated publisher before Moono registers its tweaks.
+One process uses the pinned release as the negative publisher control.
+A separate process gives the fixture publisher the actual `OniMoono` assembly identity and calls the production topology-dependent installer.
+Successful hosted cases qualify consumer behavior with those fixture publishers.
 Player compatibility still requires a Moono build that publishes the contract during its normal startup.
 [Fixture publisher](../../tests/fixtures/MoonoPublicationReceiptFixture.cs) · [Receipt consumer](../../mods/delivery-temperature-limit-supercooled/Source/RuntimePatchInstallation/MoonoPickupPublicationReceipts.cs)
 
@@ -585,15 +593,16 @@ Player compatibility still requires a Moono build that publishes the contract du
 - Refuse watched transpiler factories before reading original pickup instructions.
   Match Moono's callback parameter types exactly and treat expected unreadable Harmony metadata as a warning for the affected colony.
   A clean-copy fixture receipt must match the replacement still applied when the receipt is recorded.
-- **Open publisher decision.**
+- **Publisher decision raised by the review.**
   A reversed publication on `IsFetchablePickup` could leave an off-target postfix calling Moono's `Check` after the current metadata no longer lists it.
   A receipt for `Check` verifies the body but cannot establish who calls it.
   The five pickup checks do not establish this absence.
-  Decide whether to extend the producer contract to cover executing decision-callback placements before broadening the checks.
-- **Open positive installation proof.**
+  The maintainer approved the V2 extension to cover effective decision-callback placements.
+- **Positive installation proof raised by the review.**
   The pinned Moono release is the negative control.
   The positive managed probe uses a fixture publisher with the released runtime and calls the production game-load gate.
-  The approved standard install still needs a compatible host with the `OniMoono` identity to exercise publisher discovery and full topology-dependent installation on GitHub-hosted Windows.
+  The separate compatible-identity fixture exercises production discovery and installation when run on GitHub-hosted Windows.
+  Delivery remains pending until this probe passes on the exact candidate revision.
 
 #### Full-range review of f8dbaeb
 
@@ -608,6 +617,18 @@ Player compatibility still requires a Moono build that publishes the contract du
   Keep a negative control for an empty replacement that has yet to publish its registry state.
 - The off-target placement decision and positive compatible-host installation proof remain open.
   Hosted validation awaits a reviewed revision that clears these gates.
+
+#### Full-range review of 1eac38b and V2 implementation
+
+- Verify the executing dispatcher and its prefix behavior on the Moono-hosted path that relies on `GroupPre` being absent.
+  With V2 receipts, also require the effective placement records to confirm that this path has no active decision callback.
+- Preserve the earlier publication when a registration returns null without touching the target.
+  For an installation without publisher receipts, preserve the registration and report a restart when rollback would run through a modified Harmony removal path or execute an unverified surviving callback factory or transpiler.
+- Refuse a modified Supercooled pickup transpiler before preflight calls it.
+  Treat null Harmony registration entries as scoped unreadable evidence.
+  A single generic parameter cannot fill both distinct slots of Harmony's factory signature.
+- Apply the maintainer's approved V2 placement extension and retain a regression for the effective `Check` callback hidden by an out-of-order publication.
+  The archived-runtime probe keeps the real host as the publisher-absence control and gives the compatible fixture its own process for production installation.
 
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 

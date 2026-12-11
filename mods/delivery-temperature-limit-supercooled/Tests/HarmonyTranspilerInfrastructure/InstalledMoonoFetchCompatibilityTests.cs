@@ -487,7 +487,7 @@ public sealed class InstalledMoonoFetchCompatibilityTests
             confirmed.Remove(unconfirmedProofMethod);
         return Construct("HarmonyRegistrySnapshot",
             ProductArray("ActiveHarmonyPrefixDescriptor", includeCallbacks ? [Describe(groupTarget, fixture)] : []),
-            table, innerPickupPublicationVerified, pickupComparerPublicationVerified, confirmed);
+            table, innerPickupPublicationVerified, pickupComparerPublicationVerified, confirmed, false);
 
         void ConfirmProofMethods(Type type)
         {

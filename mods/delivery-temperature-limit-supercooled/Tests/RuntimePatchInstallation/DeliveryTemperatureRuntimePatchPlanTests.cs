@@ -410,6 +410,15 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
     private static T GenericPrefix<T>() => default!;
 
     [Test]
+    public async Task VerifyFactorySignature_RejectsAnOpenPassThroughPostfix()
+    {
+        MethodInfo definition = RequireMethod(nameof(GenericPassThroughPostfix));
+        await Assert.That(ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(definition)).IsFalse();
+    }
+
+    private static T GenericPassThroughPostfix<T>(T value) => value;
+
+    [Test]
     public async Task VerifySelectedAuthority_KeepsMoonoAndGripEvidenceOnTheirOwnTargets()
     {
         var pickupTarget = RequireMethod(nameof(PickupGroupingTarget));

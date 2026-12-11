@@ -73,7 +73,14 @@ namespace DeliveryTemperatureLimit
             MoonoFetchByCellCompatibility? proof = TryInspect(candidate);
             return proof == null ? null : new VerifiedYieldingPrefix(candidate,
                 (stage, prefixPresent, registry) => proof.VerifyLive(stage, prefixPresent, registry, bindings),
-                Array.AsReadOnly(proof.inspectedMethods.Append(proof.dispatcher).ToArray()), bindings);
+                Array.AsReadOnly(proof.inspectedMethods.Append(proof.dispatcher).ToArray()), bindings,
+                new Dictionary<MethodInfo, MethodBase>
+                {
+                    [candidate.PrefixMethod] = groupTarget,
+                    [proof.groupPostfix] = groupTarget,
+                    [proof.managerPrefix] = proof.dispatcher,
+                    [proof.managerPostfix] = proof.dispatcher
+                });
         }
 
         internal static bool IsGroupingRegistration(ActiveHarmonyPrefixDescriptor registration)
@@ -112,9 +119,7 @@ namespace DeliveryTemperatureLimit
 
                 MethodInfo? managerPrefix = PrivateMethod(tweak, "ManagerPre", typeof(void),
                     typeof(FetchManager), typeof(Navigator));
-                Type[] dispatcherParameters = { typeof(Navigator), typeof(WorkerBase) };
-                MethodInfo? dispatcher = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
-                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, null, dispatcherParameters, null);
+                MethodInfo? dispatcher = FindDispatcher();
                 MethodInfo? managerPostfix = PrivateMethod(tweak, "ManagerPost", typeof(void), typeof(FetchManager));
                 MethodInfo? groupPostfix = PrivateMethod(tweak, "GroupPost", typeof(void),
                     typeof(FetchManager.FetchablesByPrefabId), typeof(Navigator));
@@ -123,8 +128,7 @@ namespace DeliveryTemperatureLimit
                 FieldInfo? active = tweak.GetField("active", DeclaredStatic);
                 Type? stateType = tweak.GetNestedType("State", BindingFlags.NonPublic);
                 var inspectedMethods = new HashSet<MethodBase>();
-                if (dispatcher == null || dispatcher.ReturnType != typeof(void) || !HasParameterTypes(dispatcher, dispatcherParameters) ||
-                    managerPrefix == null || managerPostfix == null || groupPostfix == null || check == null ||
+                if (dispatcher == null || managerPrefix == null || managerPostfix == null || groupPostfix == null || check == null ||
                     !HasNames(managerPrefix, "__instance", "navigator") || !HasNames(managerPostfix, "__instance") ||
                     !HasNames(groupPostfix, "__instance", "worker_navigator") ||
                     state == null || active == null || !state.IsPrivate || !active.IsPrivate ||
@@ -294,7 +298,7 @@ namespace DeliveryTemperatureLimit
 
             // While Moono's decision is still used, a factory on another target
             // could register Check without exposing that callback in PatchInfo.
-            if (callbacksRemain && unrelatedFactoryTarget != null)
+            if (callbacksRemain && unrelatedFactoryTarget != null && !registry.EffectiveDecisionPlacementsVerified)
                 throw Refused(unrelatedFactoryTarget, "the effective Harmony factory callback could include a Moono decision callback");
 
             return callbacksRemain;
@@ -349,6 +353,14 @@ namespace DeliveryTemperatureLimit
 
         private static bool HasParameterTypes(MethodInfo method, Type[] parameters) =>
             method.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual(parameters);
+
+        internal static MethodInfo? FindDispatcher()
+        {
+            Type[] parameters = { typeof(Navigator), typeof(WorkerBase) };
+            MethodInfo? method = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, null, parameters, null);
+            return method?.ReturnType == typeof(void) && HasParameterTypes(method, parameters) ? method : null;
+        }
 
         private static bool HasNames(MethodInfo method, params string[] names) =>
             method.GetParameters().Select(parameter => parameter.Name).SequenceEqual(names);

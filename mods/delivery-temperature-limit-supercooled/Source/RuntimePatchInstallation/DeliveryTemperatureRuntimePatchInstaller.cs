@@ -253,6 +253,7 @@ namespace DeliveryTemperatureLimit
                                 publications.TryGetValue(inner, out innerPublication);
                                 if (!HasAttestedInnerPickup(startupBoundary, receipts, innerPublication))
                                     throw new HarmonyPatchContractViolationException("Could not confirm the inner pickup publication after installation.");
+                                RequireOrdinaryMoonoPickupRoute(startupBoundary, receipts);
                                 HarmonyRegistrySnapshot installedRegistry = ReadHarmonyRegistry(
                                     includeOtherKinds: false, discoverMoono: false, startupBoundary);
                                 RequireVerifiedVetoPublication(patchPlan, installedRegistry, startupBoundary, receipts);
@@ -365,6 +366,8 @@ namespace DeliveryTemperatureLimit
                                 "Could not verify the Moono publisher's pickup receipts during game load.");
                         if (verifyAbsence && !HasAttestedInnerPickup(boundary!, receipts, innerPublication))
                             throw new HarmonyPatchContractViolationException("Could not verify the inner pickup publication during game load.");
+                        if (verifyAbsence)
+                            RequireOrdinaryMoonoPickupRoute(boundary!, receipts);
                         HarmonyRegistrySnapshot registry = boundary == null ? CaptureHarmonyRegistry() :
                             ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null, discoverMoono: false, boundary,
                                 verifyPickupPublications: yieldingPrefix != null, comparerPublication, yieldingPrefix, receipts);
@@ -456,6 +459,19 @@ namespace DeliveryTemperatureLimit
             if (!HasAttestedInnerPickup(boundary, receipts, earlierPublication: null))
                 throw new HarmonyPatchContractViolationException(
                     "Could not verify the executing Moono pickup publication before installing the selected plan.");
+            RequireOrdinaryMoonoPickupRoute(boundary, receipts);
+        }
+
+        private static void RequireOrdinaryMoonoPickupRoute(HarmonyRegistryBoundary boundary, MoonoPickupPublicationReceipts? receipts)
+        {
+            MethodInfo? dispatcher = MoonoFetchByCellCompatibility.FindDispatcher();
+            if (dispatcher == null || !(receipts == null ? boundary.IsUnpatched(dispatcher) : boundary.HasPublisherReceipt(dispatcher, receipts)))
+                throw new HarmonyPatchContractViolationException("Could not verify the executing FetchManager.UpdatePickups publication.");
+            if (Harmony.GetPatchInfo(dispatcher)?.Prefixes.Any(patch => patch == null ||
+                ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.PatchMethod)) == true)
+                throw new HarmonyPatchContractViolationException("A skipping Harmony prefix on FetchManager.UpdatePickups can bypass the pickup path.");
+            if (receipts != null)
+                boundary.VerifyEffectiveDecisionPlacements(proof: null, receipts);
         }
 
         private static bool HasAttestedInnerPickup(HarmonyRegistryBoundary boundary,
@@ -477,7 +493,17 @@ namespace DeliveryTemperatureLimit
             foreach (MethodBase targetMethod in Harmony.GetAllPatchedMethods())
             {
                 Patches? patchInformation = Harmony.GetPatchInfo(targetMethod);
-                if (patchInformation != null && patchInformation.Owners.Count != 0)
+                if (patchInformation == null)
+                    continue;
+                bool hasEntries = false;
+                foreach (Patch patch in EnumeratePatchEntries(patchInformation))
+                {
+                    if (patch == null)
+                        throw new HarmonyPatchContractViolationException(
+                            "Harmony returned a missing registration on " + GetMethodDisplayName(targetMethod) + ".");
+                    hasEntries = true;
+                }
+                if (hasEntries)
                     observed.Add(targetMethod, patchInformation);
             }
 
@@ -499,6 +525,7 @@ namespace DeliveryTemperatureLimit
             includeOtherKinds |= discoverMoono && prefixes.Any(MoonoFetchByCellCompatibility.IsGroupingRegistration);
             bool innerPickupPublicationVerified = false;
             bool pickupComparerPublicationVerified = false;
+            bool effectiveDecisionPlacementsVerified = false;
             HashSet<MethodBase>? confirmedProofPublications = null;
             if (includeOtherKinds)
             {
@@ -520,6 +547,8 @@ namespace DeliveryTemperatureLimit
 
                 if (yieldingPrefix != null && receipts != null)
                 {
+                    boundary.VerifyEffectiveDecisionPlacements(yieldingPrefix, receipts);
+                    effectiveDecisionPlacementsVerified = true;
                     confirmedProofPublications = new HashSet<MethodBase>();
                     foreach (MethodBase method in yieldingPrefix.PublicationWatchTargets)
                         if (boundary.HasPublisherReceiptForProofMethod(method, receipts))
@@ -547,7 +576,8 @@ namespace DeliveryTemperatureLimit
             }
 
             return new HarmonyRegistrySnapshot(prefixes.AsReadOnly(), registrations,
-                innerPickupPublicationVerified, pickupComparerPublicationVerified, confirmedProofPublications);
+                innerPickupPublicationVerified, pickupComparerPublicationVerified, confirmedProofPublications,
+                effectiveDecisionPlacementsVerified);
         }
 
         private static void AddRegistrations(
@@ -1069,7 +1099,16 @@ namespace DeliveryTemperatureLimit
                 "Could not establish a stable Harmony registry for the Klei pickup preflight.");
             lock (boundary.Mutation)
             lock (boundary.State)
+            lock (boundary.Detours)
             {
+                foreach (string callback in new[] { nameof(KleiPickupTemperatureGroupingPatches.UpdatePickupsTranspiler),
+                    nameof(KleiPickupTemperatureGroupingPatches.PickupComparerTranspiler) })
+                {
+                    MethodInfo? transpiler = typeof(KleiPickupTemperatureGroupingPatches).GetMethod(callback,
+                        BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    if (transpiler == null || !boundary.IsUnpatched(transpiler))
+                        throw new HarmonyPatchContractViolationException("Could not safely invoke the Supercooled pickup transpiler " + callback + ".");
+                }
                 foreach (MethodBase target in new[] { updateTarget, comparerTarget })
                     if (Harmony.GetPatchInfo(target)?.Transpilers.Any(patch => ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod)) == true)
                         throw new HarmonyPatchContractViolationException(
@@ -1280,7 +1319,12 @@ namespace DeliveryTemperatureLimit
                     // a returned replacement can attribute a registration to this call.
                     MethodInfo? replacement = register(harmony, preparedPatch);
                     if (replacement == null)
-                        publications[target] = null;
+                    {
+                        if (!prior.IsSamePublication(boundary.ReadPublication(target)))
+                            publications[target] = null;
+                        throw new HarmonyPatchContractViolationException(
+                            "Could not confirm the required registration " + GetMethodDisplayName(preparedPatch.PatchMethod) + ".");
+                    }
                     else
                         boundary.TrackPublication(target, prior, publications, receipts, replacement);
                     if (!publications.TryGetValue(target, out HarmonyPublication? admitted) || admitted == null)
@@ -1524,6 +1568,12 @@ namespace DeliveryTemperatureLimit
                         RecordResidual("a surviving callback module is ambiguous");
                         continue;
                     }
+                    if (receipts == null && !boundary.HasVerifiableReceiptlessRemoval(attempt))
+                    {
+                        publications[target] = null;
+                        RecordResidual("the unpatch can execute code outside the stock Harmony removal path");
+                        continue;
+                    }
                     harmony.Unpatch(attempt.TargetMethod, attempt.PatchMethod);
                     if (GetRegistrations(attempt).Any() || !boundary.CanVerifyPublication(target, receipts))
                     {
@@ -1589,10 +1639,13 @@ namespace DeliveryTemperatureLimit
         private static bool HasUniqueRebuildModules(MethodBase target)
         {
             Patches? patches = Harmony.GetPatchInfo(target);
-            return patches == null || patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
-                .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes)
+            return patches == null || EnumeratePatchEntries(patches)
                 .Select(patch => patch.PatchMethod.Module).Distinct().All(HasUniqueLoadedPatchModule);
         }
+
+        private static IEnumerable<Patch> EnumeratePatchEntries(Patches patches) =>
+            patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
+                .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes);
 
         private static void CacheGameLoadAuthorityOutcome(
             Game game,
@@ -1679,6 +1732,46 @@ namespace DeliveryTemperatureLimit
             internal IDictionary Detours { get; }
 
             internal bool IsUnpatched(MethodBase method) => !State.ContainsKey(method) && !Detours.Contains(method);
+
+            internal bool HasVerifiableReceiptlessRemoval(HarmonyPatchContractBinding binding)
+            {
+                Assembly harmonyAssembly = typeof(PatchProcessor).Assembly;
+                if (Detours.Keys.OfType<MethodBase>().Any(method =>
+                    (method.Module.Assembly == harmonyAssembly ||
+                        method.Module.Assembly.GetName().Name?.StartsWith("MonoMod.", StringComparison.Ordinal) == true) &&
+                    ReadDetour(method).IsApplied))
+                    return false;
+
+                Patches? registered = Harmony.GetPatchInfo(binding.TargetMethod);
+                if (registered == null)
+                    return true;
+                return !EnumeratePatchEntries(registered).Any(patch => !Equals(patch.PatchMethod, binding.PatchMethod) &&
+                        ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod)) &&
+                    !registered.Transpilers.Any(patch => !Equals(patch.PatchMethod, binding.PatchMethod) &&
+                        (patch.PatchMethod.Module != typeof(DeliveryTemperatureRuntimePatchInstaller).Module || !IsUnpatched(patch.PatchMethod)));
+            }
+
+            internal void VerifyEffectiveDecisionPlacements(VerifiedYieldingPrefix? proof, MoonoPickupPublicationReceipts receipts)
+            {
+                if (!receipts.IsFor(State))
+                    throw new HarmonyPatchContractViolationException("The Moono publisher does not cover this Harmony registry.");
+
+                foreach (MethodBase target in Detours.Keys.OfType<MethodBase>())
+                {
+                    var (detour, isApplied) = ReadDetour(target);
+                    if (detour == null || !isApplied)
+                        continue;
+
+                    MethodInfo? replacement = ReadIdentifiableTarget(detour);
+                    MethodInfo[]? callbacks = replacement == null ? null : receipts.ReadEffectiveDecisionCallbacks(target, replacement);
+                    if (callbacks == null)
+                        throw new HarmonyPatchContractViolationException(
+                            "Could not verify the effective Moono decision callback placements on " + GetMethodDisplayName(target) + ".");
+                    if (callbacks.Any(callback => proof?.AllowsDecisionCallbackOn(target, callback) != true))
+                        throw new HarmonyPatchContractViolationException(
+                            "An executing Moono decision callback is registered outside its expected role on " + GetMethodDisplayName(target) + ".");
+                }
+            }
 
             internal bool CanVerifyPublication(MethodBase method, MoonoPickupPublicationReceipts? receipts,
                 MethodInfo? replacement = null) => receipts == null
