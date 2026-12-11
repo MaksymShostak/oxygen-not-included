@@ -46,6 +46,7 @@ internal static class MoonoRegistryProbe
             Require(unityObject.Assembly.GetName().Name == "OniMoono.UnityEngine",
                 "The release UnityEngine.Object forwarder did not bind to Moono's engine.");
             Assembly host = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(releaseEngineDirectory, "OniMoono.dll"));
+            PickupPublicationReceiptsV1.ObserveReleasedCopies(host);
             foreach (string hook in new[]
             {
                 "GenericMemberScopes", "TranspiledCalls", "TranspiledTryEntries",
@@ -453,7 +454,10 @@ internal static class MoonoRegistryProbe
         Require(Harmony.GetPatchInfo(productCallback) == null, "The callback detour must be absent from the legacy registry.");
         RequireRefusal(after, false, productCallback.Name, "callback has no confirmed Harmony publication");
         RequireGameLoadRefusal("unpublished Supercooled callback", recoveredId);
-        Emit(productCallback, new PatchInfo());
+        MethodInfo cleanCopy = Emit(productCallback, new PatchInfo());
+        Require(!(bool)InvokeInstance(registryBoundary, "HasPublisherReceipt", productCallback, receipts),
+            "An empty replacement obtained a clean-copy receipt before its role was confirmed.");
+        PickupPublicationReceiptsV1.RecordKnownCleanCopy(productCallback, cleanCopy);
         Require(Harmony.GetPatchInfo(productCallback) == null, "The clean copy must have a publisher receipt and no registry row.");
         Check(after, false);
 

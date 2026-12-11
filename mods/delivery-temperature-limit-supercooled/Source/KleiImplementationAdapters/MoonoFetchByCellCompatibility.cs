@@ -112,8 +112,9 @@ namespace DeliveryTemperatureLimit
 
                 MethodInfo? managerPrefix = PrivateMethod(tweak, "ManagerPre", typeof(void),
                     typeof(FetchManager), typeof(Navigator));
+                Type[] dispatcherParameters = { typeof(Navigator), typeof(WorkerBase) };
                 MethodInfo? dispatcher = typeof(FetchManager).GetMethod(nameof(FetchManager.UpdatePickups),
-                    new[] { typeof(Navigator), typeof(WorkerBase) });
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, null, dispatcherParameters, null);
                 MethodInfo? managerPostfix = PrivateMethod(tweak, "ManagerPost", typeof(void), typeof(FetchManager));
                 MethodInfo? groupPostfix = PrivateMethod(tweak, "GroupPost", typeof(void),
                     typeof(FetchManager.FetchablesByPrefabId), typeof(Navigator));
@@ -122,7 +123,8 @@ namespace DeliveryTemperatureLimit
                 FieldInfo? active = tweak.GetField("active", DeclaredStatic);
                 Type? stateType = tweak.GetNestedType("State", BindingFlags.NonPublic);
                 var inspectedMethods = new HashSet<MethodBase>();
-                if (dispatcher == null || managerPrefix == null || managerPostfix == null || groupPostfix == null || check == null ||
+                if (dispatcher == null || dispatcher.ReturnType != typeof(void) || !HasParameterTypes(dispatcher, dispatcherParameters) ||
+                    managerPrefix == null || managerPostfix == null || groupPostfix == null || check == null ||
                     !HasNames(managerPrefix, "__instance", "navigator") || !HasNames(managerPostfix, "__instance") ||
                     !HasNames(groupPostfix, "__instance", "worker_navigator") ||
                     state == null || active == null || !state.IsPrivate || !active.IsPrivate ||
@@ -341,9 +343,12 @@ namespace DeliveryTemperatureLimit
         {
             MethodInfo? method = type.GetMethod(name, DeclaredStatic, null, parameters, null);
             return method is { IsPrivate: true, IsGenericMethod: false } && method.ReturnType == result &&
-                method.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual(parameters)
+                HasParameterTypes(method, parameters)
                 ? method : null;
         }
+
+        private static bool HasParameterTypes(MethodInfo method, Type[] parameters) =>
+            method.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual(parameters);
 
         private static bool HasNames(MethodInfo method, params string[] names) =>
             method.GetParameters().Select(parameter => parameter.Name).SequenceEqual(names);

@@ -103,6 +103,21 @@ public static class HarmonyRollbackProbe
         return replacement;
     }
 
+    public static MethodInfo ReplaceAnEarlierWrapperBeforeReturning(Harmony harmony, object prepared)
+    {
+        var (target, method) = ReadBinding(prepared);
+        if (Equals(target, Fixture(nameof(SecondTarget))))
+        {
+            MethodInfo earlier = Fixture(nameof(FirstTarget));
+            var state = (Dictionary<MethodBase, byte[]>)typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", true)
+                .GetField("state", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            byte[] stale = state[earlier];
+            harmony.Unpatch(earlier, Fixture(nameof(CurrentPrefix)));
+            state[earlier] = stale;
+        }
+        return harmony.Patch(target, prefix: new HarmonyMethod(method));
+    }
+
     public static MethodInfo InstallPrefixWithDifferentPriority(Harmony harmony, object prepared)
     {
         var (target, method) = ReadBinding(prepared);
@@ -271,6 +286,16 @@ public static class HarmonyRollbackProbe
         Require(missing.ToString().Contains("Could not confirm the required registration") &&
             !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
             "The batch accepted a required binding that had been removed before registration returned.");
+
+        var replaceEarlier = Delegate.CreateDelegate(applyBatch.GetParameters()[2].ParameterType,
+            Fixture(nameof(ReplaceAnEarlierWrapperBeforeReturning)));
+        Exception staleEarlier = ExpectRefusal("a later registration replacing an earlier wrapper", () =>
+            applyBatch.Invoke(null, new[] { own, VerifyBindings(firstAddition, secondAddition), replaceEarlier, null, null, false }));
+        Require(staleEarlier.ToString().Contains("Could not confirm the required registration") &&
+            staleEarlier.Message.Contains("require a fresh process") && Has(nameof(FirstTarget), CandidateOwner, nameof(CurrentPrefix)) &&
+            !Has(nameof(SecondTarget), CandidateOwner, nameof(CurrentPrefix)),
+            "The batch trusted stale metadata for an earlier callback or rolled back a wrapper it could not attribute.");
+        own.Unpatch(Fixture(nameof(FirstTarget)), Fixture(nameof(CurrentPrefix)));
 
         Exception changedKind = InterruptRegistration("a changed registration kind", nameof(ReplacePrefixWithPostfix), secondAddition);
         Require(changedKind.Message.Contains("require a fresh process") && Harmony.GetPatchInfo(secondTarget)

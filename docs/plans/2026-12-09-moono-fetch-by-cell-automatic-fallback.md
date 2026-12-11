@@ -595,6 +595,20 @@ Player compatibility still requires a Moono build that publishes the contract du
   The positive managed probe uses a fixture publisher with the released runtime and calls the production game-load gate.
   The approved standard install still needs a compatible host with the `OniMoono` identity to exercise publisher discovery and full topology-dependent installation on GitHub-hosted Windows.
 
+#### Full-range review of f8dbaeb
+
+- Match receipt-less final readback to the batch's saved publication.
+  The rollback fixture models a later registration leaving different code executing for an earlier callback while the metadata still lists the earlier binding.
+- Recheck prefix authority before publishing a plan that depends on `GroupPre` being absent.
+  Check the trusted Grip module again when its veto is used, and check surviving callback modules before rebuilding during compensation.
+- Keep wrong-type metadata failures scoped to the current colony.
+  Use the Harmony instance bound to the code for read-only Klei preflight, while retaining the single-processor requirement for patching and runtime authority.
+  Require the exact Klei dispatcher signature.
+- Record null-metadata receipts only at an intentional copy site.
+  Keep a negative control for an empty replacement that has yet to publish its registry state.
+- The off-target placement decision and positive compatible-host installation proof remain open.
+  Hosted validation awaits a reviewed revision that clears these gates.
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

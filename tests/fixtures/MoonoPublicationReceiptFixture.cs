@@ -26,6 +26,7 @@ namespace OniMoono.Host
             .Select(contract => contract.GetProperty("IsApplied")).First(property => property != null)!;
         private static readonly MethodInfo RecordMethod = typeof(PickupPublicationReceiptsV1)
             .GetMethod(nameof(RecordCompletedPublication), PrivateStatic)!;
+        private static FieldInfo? copyingField;
         internal static readonly Dictionary<MethodBase, byte[]> RegistryState =
             (Dictionary<MethodBase, byte[]>)SharedState.GetField("state", PrivateStatic)!.GetValue(null)!;
         internal static readonly Dictionary<MethodBase, (byte[]? Metadata, MethodInfo Replacement)> Completed =
@@ -40,7 +41,42 @@ namespace OniMoono.Host
                 transpiler: new HarmonyMethod(typeof(PickupPublicationReceiptsV1), nameof(ObservePublications)));
             harmony.Patch(SharedState.Assembly.GetType("HarmonyLib.PatchFunctions", true)!
                 .GetMethod("UpdateWrapper", PrivateStatic | BindingFlags.Public)!,
-                postfix: new HarmonyMethod(typeof(PickupPublicationReceiptsV1), nameof(RecordCleanCopy)));
+                postfix: new HarmonyMethod(typeof(PickupPublicationReceiptsV1), nameof(AfterWrapperRebuilt)));
+        }
+
+        internal static void ObserveReleasedCopies(Assembly host)
+        {
+            Type dependents = host.GetType("OniMoono.Host.PatchDependents", true)!;
+            copyingField = dependents.GetField("copying", PrivateStatic)!;
+            var harmony = new Harmony("oni.fixture.moono.copy-publisher");
+            harmony.Patch(dependents.GetMethod("Rebuild", PrivateStatic)!,
+                transpiler: new HarmonyMethod(typeof(PickupPublicationReceiptsV1), nameof(ObserveCopySite)));
+        }
+
+        private static IEnumerable<CodeInstruction> ObserveCopySite(IEnumerable<CodeInstruction> instructions, MethodBase original)
+        {
+            var body = instructions.ToList();
+            FieldInfo updateWrapper = original.DeclaringType!.GetField("updateWrapper", PrivateStatic)!;
+            MethodInfo invoke = typeof(MethodBase).GetMethod(nameof(MethodBase.Invoke), new[] { typeof(object), typeof(object[]) })!;
+            int wrapper = body.FindIndex(instruction => instruction.opcode == OpCodes.Ldsfld && Equals(instruction.operand, updateWrapper));
+            int call = wrapper < 0 ? -1 : body.FindIndex(wrapper + 1,
+                instruction => instruction.opcode == OpCodes.Callvirt && Equals(instruction.operand, invoke));
+            if (call < 0 || call + 1 >= body.Count || body[call + 1].opcode != OpCodes.Castclass ||
+                !Equals(body[call + 1].operand, typeof(MethodInfo)))
+                throw new InvalidOperationException("The fixture could not locate Moono's intentional copy site.");
+
+            body[call].opcode = OpCodes.Call;
+            body[call].operand = typeof(PickupPublicationReceiptsV1).GetMethod(nameof(InvokeReleaseRebuild), PrivateStatic)!;
+            return body;
+        }
+
+        private static object? InvokeReleaseRebuild(MethodBase emit, object? instance, object?[] arguments)
+        {
+            bool copying = copyingField?.GetValue(null) is true;
+            object? replacement = emit.Invoke(instance, arguments);
+            if (copying && arguments[0] is MethodBase original && replacement is MethodInfo method)
+                RecordKnownCleanCopy(original, method);
+            return replacement;
         }
 
         private static IEnumerable<CodeInstruction> ObservePublications(
@@ -89,21 +125,25 @@ namespace OniMoono.Host
             }
         }
 
-        private static void RecordCleanCopy(MethodBase original, PatchInfo patchInfo, MethodInfo __result)
+        private static void AfterWrapperRebuilt(MethodBase original, PatchInfo patchInfo)
         {
             if (patchInfo.prefixes.Length != 0 || patchInfo.postfixes.Length != 0 || patchInfo.transpilers.Length != 0 ||
                 patchInfo.finalizers.Length != 0 || patchInfo.innerprefixes.Length != 0 || patchInfo.innerpostfixes.Length != 0)
                 return;
 
             AfterEmptyWrapperRebuilt?.Invoke(original);
+        }
+
+        internal static void RecordKnownCleanCopy(MethodBase original, MethodInfo replacement)
+        {
             lock (RegistryState)
             lock (Detours)
             {
                 object? detour = Detours[original];
                 if (!RegistryState.ContainsKey(original) && detour != null && DetourApplied.GetValue(detour) is true &&
                     DetourTarget.GetValue(detour) is MethodInfo actual &&
-                    Equals(AccessTools.Identifiable(actual), AccessTools.Identifiable(__result)))
-                    Completed[original] = (null, __result);
+                    Equals(AccessTools.Identifiable(actual), AccessTools.Identifiable(replacement)))
+                    Completed[original] = (null, replacement);
             }
         }
     }

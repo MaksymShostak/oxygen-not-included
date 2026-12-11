@@ -253,6 +253,11 @@ namespace DeliveryTemperatureLimit
                                 publications.TryGetValue(inner, out innerPublication);
                                 if (!HasAttestedInnerPickup(startupBoundary, receipts, innerPublication))
                                     throw new HarmonyPatchContractViolationException("Could not confirm the inner pickup publication after installation.");
+                                HarmonyRegistrySnapshot installedRegistry = ReadHarmonyRegistry(
+                                    includeOtherKinds: false, discoverMoono: false, startupBoundary);
+                                RequireVerifiedVetoPublication(patchPlan, installedRegistry, startupBoundary, receipts);
+                                patchPlan.VerifySelectedAuthority(installedRegistry.ActivePrefixes,
+                                    RuntimeAuthorityVerificationStage.AfterInstallation, installedRegistry);
                             };
                         }
                         ApplyPreparedPatchesWithExactRollback(harmony, preparedPatches, verifyInstallation, receipts, moonoHostDetected);
@@ -414,7 +419,7 @@ namespace DeliveryTemperatureLimit
         private static bool HarmonyEvidenceUnavailable(Exception exception) =>
             exception is SerializationException || exception is TypeLoadException || exception is ReflectionTypeLoadException ||
             exception is System.IO.IOException || exception is BadImageFormatException || exception is MemberAccessException ||
-            exception is ArgumentException || exception is NotSupportedException;
+            exception is ArgumentException || exception is NotSupportedException || exception is InvalidCastException;
 
         private static void VerifyGameLoadEvidence(bool verifyMoono, System.Action verify)
         {
@@ -439,8 +444,8 @@ namespace DeliveryTemperatureLimit
                 if (veto == null)
                     continue;
                 if (!boundary.HasPublisherReceipt(veto.TargetMethod, receipts) ||
-                    registry.ActivePrefixes.Any(prefix => prefix.IsSameRegistration(veto)) &&
-                    !boundary.HasPublisherReceipt(veto.PrefixMethod, receipts))
+                    (registry.ActivePrefixes.Any(prefix => prefix.IsSameRegistration(veto)) &&
+                        (!HasUniqueLoadedPatchModule(veto.PrefixMethod.Module) || !boundary.HasPublisherReceipt(veto.PrefixMethod, receipts))))
                     throw new HarmonyPatchContractViolationException("Could not verify the executing Harmony publication for the Grip pickup veto.");
             }
         }
@@ -1060,7 +1065,7 @@ namespace DeliveryTemperatureLimit
 
         private static void VerifyKleiPickupPreflight(MethodBase updateTarget, MethodBase comparerTarget)
         {
-            HarmonyRegistryBoundary boundary = ResolveRegistryBoundary() ?? throw new HarmonyPatchContractViolationException(
+            HarmonyRegistryBoundary boundary = ReadBoundHarmonyRegistry() ?? throw new HarmonyPatchContractViolationException(
                 "Could not establish a stable Harmony registry for the Klei pickup preflight.");
             lock (boundary.Mutation)
             lock (boundary.State)
@@ -1286,8 +1291,11 @@ namespace DeliveryTemperatureLimit
                 foreach (var (binding, expected, _) in attemptedPatches)
                 {
                     var observed = GetRegistrations(binding).Take(2).ToArray();
+                    bool publicationConfirmed = receipts != null ? boundary.HasPublisherReceipt(binding.TargetMethod, receipts) :
+                        publications.TryGetValue(binding.TargetMethod, out HarmonyPublication? owned) && owned != null &&
+                            boundary.IsCurrentPublication(binding.TargetMethod, owned.Value);
                     if (observed.Length != 1 || observed[0].Kind != binding.PatchKind || !MatchesAttempt(observed[0].Patch, expected) ||
-                        !boundary.CanVerifyPublication(binding.TargetMethod, receipts))
+                        !publicationConfirmed)
                         throw new HarmonyPatchContractViolationException(
                             "Could not confirm the required registration " + GetMethodDisplayName(binding.PatchMethod) + ".");
                 }
@@ -1309,10 +1317,7 @@ namespace DeliveryTemperatureLimit
                             : "A Harmony publication on " + GetMethodDisplayName(target) + " is incomplete before registration.");
                     }
 
-                    Patches? patches = Harmony.GetPatchInfo(target);
-                    if (patches != null && patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
-                        .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes)
-                        .Select(patch => patch.PatchMethod.Module).Distinct().Any(module => !HasUniqueLoadedPatchModule(module)))
+                    if (!HasUniqueRebuildModules(target))
                         throw new HarmonyPatchContractViolationException(
                             "A loaded Harmony callback module is ambiguous before rebuilding " + GetMethodDisplayName(target) + ".");
                 }
@@ -1356,15 +1361,17 @@ namespace DeliveryTemperatureLimit
                     "A prepared patch already has a registration on " + GetMethodDisplayName(attempt.TargetMethod) + ".");
         }
 
-        private static HarmonyRegistryBoundary? ResolveRegistryBoundary()
+        private static HarmonyRegistryBoundary? ResolveRegistryBoundary() =>
+            HasSingleHarmonyProcessor() ? ReadBoundHarmonyRegistry() : null;
+
+        private static HarmonyRegistryBoundary? ReadBoundHarmonyRegistry()
         {
             Type processor = typeof(PatchProcessor);
             // Class unpatches use the state and detour monitors separately.
             // Hold both in Harmony's mutation order so an in-flight class job
             // cannot change the active wrapper during verification or acquire
             // a copy of the entries that exist only during a failed attempt.
-            if (!Equals(processor.Assembly.GetName().Version, new Version(2, 4, 2, 0)) ||
-                !HasSingleHarmonyProcessor())
+            if (!Equals(processor.Assembly.GetName().Version, new Version(2, 4, 2, 0)))
                 return null;
 
             const BindingFlags members = BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.NonPublic;
@@ -1511,6 +1518,12 @@ namespace DeliveryTemperatureLimit
                         continue;
                     }
 
+                    if (!HasUniqueRebuildModules(target))
+                    {
+                        publications[target] = null;
+                        RecordResidual("a surviving callback module is ambiguous");
+                        continue;
+                    }
                     harmony.Unpatch(attempt.TargetMethod, attempt.PatchMethod);
                     if (GetRegistrations(attempt).Any() || !boundary.CanVerifyPublication(target, receipts))
                     {
@@ -1572,6 +1585,14 @@ namespace DeliveryTemperatureLimit
         private static IEnumerable<(Patch Patch, HarmonyPatchContractKind? Kind)> WithKind(
             IEnumerable<Patch> patches, HarmonyPatchContractKind? kind) =>
             patches.Select(patch => (patch, kind));
+
+        private static bool HasUniqueRebuildModules(MethodBase target)
+        {
+            Patches? patches = Harmony.GetPatchInfo(target);
+            return patches == null || patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
+                .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes)
+                .Select(patch => patch.PatchMethod.Module).Distinct().All(HasUniqueLoadedPatchModule);
+        }
 
         private static void CacheGameLoadAuthorityOutcome(
             Game game,
