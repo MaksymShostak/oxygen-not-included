@@ -630,6 +630,16 @@ Player compatibility still requires a Moono build that publishes the contract du
 - Apply the maintainer's approved V2 placement extension and retain a regression for the effective `Check` callback hidden by an out-of-order publication.
   The archived-runtime probe keeps the real host as the publisher-absence control and gives the compatible fixture its own process for production installation.
 
+#### Full-range review of f82343c
+
+- Give the compatible-host process a separate dependency layout.
+  Its manifest resolves the fixture `OniMoono.dll` and the digest-verified pinned `OniMoono.GameTweaks.dll` beside it.
+  The negative control uses the archived host in its own layout.
+- Before rebuilding a receipt-backed target, refuse an unresolved factory or a surviving transpiler whose execution cannot be established.
+  Require the exact removal path and compare the surviving registrations after a rollback operation.
+- Recheck all selected Klei pickup bindings and their publications on the ordinary path when a compatible Moono host is present.
+  Resolve dispatcher prefixes through the guarded Harmony metadata reader so unreadable evidence warns only the affected colony.
+
 ### SLICE-003 · Complete automatic fallback on a normal cold start
 
 **Depends on SLICE-002 and SLICE-001’s ordering evidence · REQ-01/02/04/06 · AC-01/02/04/06 · DEC-02–04 · QA-03, interrupted installation.**

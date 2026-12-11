@@ -319,7 +319,7 @@ namespace DeliveryTemperatureLimit
             !(method is DynamicMethod) && method.Module.Equals(registration.PrefixMethod.Module) &&
             proofMethodTokens.Contains(method.MetadataToken);
 
-        private static void VerifyInstalledBindings(
+        internal static void VerifyInstalledBindings(
             IReadOnlyList<HarmonyPatchContractBinding> bindings, HarmonyRegistrySnapshot registry)
         {
             var verifiedModules = new HashSet<Module>();

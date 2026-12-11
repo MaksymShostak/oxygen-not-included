@@ -369,10 +369,12 @@ namespace DeliveryTemperatureLimit
                         if (verifyAbsence)
                             RequireOrdinaryMoonoPickupRoute(boundary!, receipts);
                         HarmonyRegistrySnapshot registry = boundary == null ? CaptureHarmonyRegistry() :
-                            ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null, discoverMoono: false, boundary,
+                            ReadHarmonyRegistry(includeOtherKinds: yieldingPrefix != null || (verifyAbsence && receipts != null), discoverMoono: false, boundary,
                                 verifyPickupPublications: yieldingPrefix != null, comparerPublication, yieldingPrefix, receipts);
                         if (boundary != null)
                             RequireVerifiedVetoPublication(patchPlan, registry, boundary, receipts);
+                        if (verifyAbsence && receipts != null)
+                            VerifyInstalledPickupAfterMoonoAbsence(patchPlan, registry, boundary!, receipts);
                         patchPlan.VerifySelectedAuthority(registry.ActivePrefixes, RuntimeAuthorityVerificationStage.AfterInstallation, registry);
                     });
                 }
@@ -467,11 +469,30 @@ namespace DeliveryTemperatureLimit
             MethodInfo? dispatcher = MoonoFetchByCellCompatibility.FindDispatcher();
             if (dispatcher == null || !(receipts == null ? boundary.IsUnpatched(dispatcher) : boundary.HasPublisherReceipt(dispatcher, receipts)))
                 throw new HarmonyPatchContractViolationException("Could not verify the executing FetchManager.UpdatePickups publication.");
-            if (Harmony.GetPatchInfo(dispatcher)?.Prefixes.Any(patch => patch == null ||
-                ActiveHarmonyPrefixDescriptor.MaySkipOriginal(patch.PatchMethod)) == true)
+            var prefixes = new List<HarmonyRegistration>();
+            Patches? dispatcherPatches = Harmony.GetPatchInfo(dispatcher);
+            if (dispatcherPatches != null)
+                AddRegistrations(prefixes, dispatcherPatches.Prefixes, HarmonyPatchContractKind.Prefix, dispatcher);
+            if (prefixes.Any(prefix => ActiveHarmonyPrefixDescriptor.MaySkipOriginal(prefix.Method)))
                 throw new HarmonyPatchContractViolationException("A skipping Harmony prefix on FetchManager.UpdatePickups can bypass the pickup path.");
             if (receipts != null)
                 boundary.VerifyEffectiveDecisionPlacements(proof: null, receipts);
+        }
+
+        private static void VerifyInstalledPickupAfterMoonoAbsence(DeliveryTemperatureRuntimePatchPlan plan,
+            HarmonyRegistrySnapshot registry, HarmonyRegistryBoundary boundary, MoonoPickupPublicationReceipts receipts)
+        {
+            var bindings = plan.OrderedPatchBindings.Where(binding =>
+                binding.PatchMethod.DeclaringType == typeof(KleiPickupTemperatureGroupingPatches)).ToArray();
+            MoonoFetchByCellCompatibility.VerifyInstalledBindings(bindings, registry);
+            foreach (HarmonyPatchContractBinding binding in bindings)
+            {
+                bool callbackConfirmed = binding.PatchKind == HarmonyPatchContractKind.Transpiler
+                    ? boundary.IsUnpatched(binding.PatchMethod) : boundary.HasPublisherReceipt(binding.PatchMethod, receipts);
+                if (!callbackConfirmed || !boundary.HasPublisherReceipt(binding.TargetMethod, receipts))
+                    throw new HarmonyPatchContractViolationException(
+                        "Could not verify an installed pickup publication for " + GetMethodDisplayName(binding.PatchMethod) + ".");
+            }
         }
 
         private static bool HasAttestedInnerPickup(HarmonyRegistryBoundary boundary,
@@ -586,6 +607,9 @@ namespace DeliveryTemperatureLimit
         {
             foreach (Patch patch in patches)
             {
+                if (patch == null)
+                    throw new HarmonyPatchContractViolationException(
+                        "Harmony returned a missing registration on " + GetMethodDisplayName(target) + ".");
                 MethodInfo? method;
                 try
                 {
@@ -1364,6 +1388,9 @@ namespace DeliveryTemperatureLimit
                     if (!HasUniqueRebuildModules(target))
                         throw new HarmonyPatchContractViolationException(
                             "A loaded Harmony callback module is ambiguous before rebuilding " + GetMethodDisplayName(target) + ".");
+                    if (receipts != null && !current.RebuildUsesVerifiedCallbacks(target))
+                        throw new HarmonyPatchContractViolationException(
+                            "Could not safely rebuild " + GetMethodDisplayName(target) + " with an unverified transpiler or callback factory.");
                 }
             }
             catch (Exception installationException)
@@ -1568,14 +1595,17 @@ namespace DeliveryTemperatureLimit
                         RecordResidual("a surviving callback module is ambiguous");
                         continue;
                     }
-                    if (receipts == null && !boundary.HasVerifiableReceiptlessRemoval(attempt))
+                    if (!boundary.HasVerifiableExactRemoval(attempt) ||
+                        (receipts == null && !boundary.IsStockHarmonyRemovalPath()))
                     {
                         publications[target] = null;
                         RecordResidual("the unpatch can execute code outside the stock Harmony removal path");
                         continue;
                     }
+                    Patches before = Harmony.GetPatchInfo(target)!;
                     harmony.Unpatch(attempt.TargetMethod, attempt.PatchMethod);
-                    if (GetRegistrations(attempt).Any() || !boundary.CanVerifyPublication(target, receipts))
+                    if (!HasExactRemovalDelta(before, Harmony.GetPatchInfo(target), attempt.PatchMethod) ||
+                        !boundary.CanVerifyPublication(target, receipts))
                     {
                         publications[target] = null;
                         RecordResidual("the exact removal could not be confirmed");
@@ -1646,6 +1676,19 @@ namespace DeliveryTemperatureLimit
         private static IEnumerable<Patch> EnumeratePatchEntries(Patches patches) =>
             patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers)
                 .Concat(patches.Finalizers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes);
+
+        private static bool HasExactRemovalDelta(Patches before, Patches? after, MethodInfo removed) =>
+            Preserved(before.Prefixes, after?.Prefixes, removed) && Preserved(before.Postfixes, after?.Postfixes, removed) &&
+            Preserved(before.Transpilers, after?.Transpilers, removed) && Preserved(before.Finalizers, after?.Finalizers, removed) &&
+            Preserved(before.InnerPrefixes, after?.InnerPrefixes, removed) && Preserved(before.InnerPostfixes, after?.InnerPostfixes, removed);
+
+        private static bool Preserved(IEnumerable<Patch> before, IEnumerable<Patch>? after, MethodInfo removed)
+        {
+            Patch[] surviving = before.Where(patch => !Equals(patch.PatchMethod, removed)).ToArray();
+            Patch[] actual = after?.ToArray() ?? Array.Empty<Patch>();
+            return surviving.Length == actual.Length && surviving.Zip(actual,
+                (expected, observed) => Equals(expected.PatchMethod, observed.PatchMethod) && MatchesAttempt(observed, expected)).All(matches => matches);
+        }
 
         private static void CacheGameLoadAuthorityOutcome(
             Game game,
@@ -1733,21 +1776,34 @@ namespace DeliveryTemperatureLimit
 
             internal bool IsUnpatched(MethodBase method) => !State.ContainsKey(method) && !Detours.Contains(method);
 
-            internal bool HasVerifiableReceiptlessRemoval(HarmonyPatchContractBinding binding)
+            internal bool IsStockHarmonyRemovalPath()
             {
                 Assembly harmonyAssembly = typeof(PatchProcessor).Assembly;
-                if (Detours.Keys.OfType<MethodBase>().Any(method =>
+                return !Detours.Keys.OfType<MethodBase>().Any(method =>
                     (method.Module.Assembly == harmonyAssembly ||
                         method.Module.Assembly.GetName().Name?.StartsWith("MonoMod.", StringComparison.Ordinal) == true) &&
-                    ReadDetour(method).IsApplied))
-                    return false;
+                    ReadDetour(method).IsApplied);
+            }
 
-                Patches? registered = Harmony.GetPatchInfo(binding.TargetMethod);
+            internal bool HasVerifiableExactRemoval(HarmonyPatchContractBinding binding)
+            {
+                MethodInfo? unpatch = typeof(Harmony).GetMethod(nameof(Harmony.Unpatch), new[] { typeof(MethodBase), typeof(MethodInfo) });
+                MethodInfo? processorUnpatch = typeof(PatchProcessor).GetMethod(nameof(PatchProcessor.Unpatch), new[] { typeof(MethodInfo) });
+                MethodInfo? remove = typeof(PatchInfo).GetMethod("RemovePatch", BindingFlags.Instance | BindingFlags.NonPublic |
+                    BindingFlags.Public | BindingFlags.DeclaredOnly, null, new[] { typeof(MethodInfo) }, null);
+                return unpatch != null && processorUnpatch != null && remove != null &&
+                    IsUnpatched(unpatch) && IsUnpatched(processorUnpatch) && IsUnpatched(remove) &&
+                    RebuildUsesVerifiedCallbacks(binding.TargetMethod, binding.PatchMethod);
+            }
+
+            internal bool RebuildUsesVerifiedCallbacks(MethodBase target, MethodInfo? removed = null)
+            {
+                Patches? registered = Harmony.GetPatchInfo(target);
                 if (registered == null)
                     return true;
-                return !EnumeratePatchEntries(registered).Any(patch => !Equals(patch.PatchMethod, binding.PatchMethod) &&
+                return !EnumeratePatchEntries(registered).Any(patch => !Equals(patch.PatchMethod, removed) &&
                         ActiveHarmonyPrefixDescriptor.IsPatchMethodFactory(patch.PatchMethod)) &&
-                    !registered.Transpilers.Any(patch => !Equals(patch.PatchMethod, binding.PatchMethod) &&
+                    !registered.Transpilers.Any(patch => !Equals(patch.PatchMethod, removed) &&
                         (patch.PatchMethod.Module != typeof(DeliveryTemperatureRuntimePatchInstaller).Module || !IsUnpatched(patch.PatchMethod)));
             }
 

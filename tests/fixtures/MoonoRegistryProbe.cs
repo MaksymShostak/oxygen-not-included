@@ -289,6 +289,24 @@ internal static class MoonoRegistryProbe
         foreign.Unpatch(target, observe);
         Check(before, true);
 
+        MethodInfo foreignTranspiler = typeof(MoonoRegistryProbe).GetMethod(nameof(ObserveInstructions), HiddenStatic);
+        foreign.Patch(target, transpiler: new HarmonyMethod(foreignTranspiler));
+        try
+        {
+            InvokeStatic(installer, "ApplyPreparedPatchesWithExactRollback", ownHarmony, verified, null, receipts, true);
+            throw new InvalidOperationException("The installation batch invoked a surviving unverified transpiler.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException?.GetType().Name ==
+            "HarmonyPatchContractViolationException" && exception.InnerException.Message.Contains("unverified transpiler", StringComparison.Ordinal))
+        {
+            Require(!Harmony.GetPatchInfo(target).Owners.Contains(ProductOwner),
+                "The protected pickup target changed before its surviving callback was verified.");
+        }
+        finally
+        {
+            foreign.Unpatch(target, foreignTranspiler);
+        }
+
         // Simulate the Harmony detour table retaining an unpublished closed key.
         // This assertion reads the key set only and does not detour a generic body.
         MethodInfo openProof = typeof(MoonoRegistryProbe).GetMethod(nameof(GenericProofMethod), HiddenStatic);
@@ -449,6 +467,22 @@ internal static class MoonoRegistryProbe
             Require((bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", admittedColony, absentPrefixPlan,
                 (Func<int>)(() => admittedId), null, receipts, true, null), "The ordinary game-load gate refused clean Moono removal.");
             VerifyTemperatureEligibility(product, CaptureSession(product, admittedId));
+
+            MethodInfo installedTranspiler = (MethodInfo)bindingMethod.GetValue(bindings[1]);
+            ownHarmony.Unpatch(target, installedTranspiler);
+            try
+            {
+                object rejectedColony = RuntimeHelpers.GetUninitializedObject(colonyType);
+                Require(!(bool)InvokeStatic(installer, "AuthorizeAndStartGameSession", rejectedColony, absentPrefixPlan,
+                    (Func<int>)(() => throw new InvalidOperationException("A rejected colony must not start a session.")),
+                    null, receipts, true, null), "The ordinary gate accepted a published wrapper missing temperature grouping.");
+                CaptureSession(product, admittedId);
+                VerifyScopedWarning(product, admittedColony, rejectedColony);
+            }
+            finally
+            {
+                ownHarmony.Patch(target, transpiler: new HarmonyMethod(installedTranspiler));
+            }
 
             var registryState = PickupPublicationReceiptsV2.RegistryState;
             byte[] goodMetadata = registryState[target];

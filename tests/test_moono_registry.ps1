@@ -122,6 +122,13 @@ try {
 
         # A separate process uses an actual OniMoono identity for publisher discovery.
         [void] [IO.Directory]::CreateDirectory($compatibleDirectory)
+        foreach ($source in @($extractedFiles)) {
+            $name = [IO.Path]::GetFileName($source)
+            if ($name -eq 'OniMoono.dll' -or $name -eq 'OniMoono.GameTweaks.dll') { continue }
+            $destination = Join-Path $compatibleDirectory $name
+            $extractedFiles.Add($destination)
+            [IO.File]::Copy($source, $destination)
+        }
         $extractedFiles.Add($compatibleFixture)
         $extractedFiles.Add($compatibleTweaks)
         [IO.File]::Copy($releaseMoonoPath, $compatibleTweaks)
@@ -130,7 +137,9 @@ try {
         }
         & $dotnet (Join-Path $compilerDirectory 'csc.dll') /nologo /noconfig /nostdlib /target:exe "/out:$compatibleFixture" $references $fixtureSources
         if ($LASTEXITCODE -ne 0) { throw 'Could not compile the compatible host fixture.' }
-        $compatibleOutput = @(& $dotnet exec --runtimeconfig $runtimeConfig --depsfile $depsFile $compatibleFixture $managed $modPath $compatibleTweaks $fixtureDirectory verify-compatible-installation)
+        $compatibleRuntimeConfig = Join-Path $compatibleDirectory 'OniMoono.runtimeconfig.json'
+        $compatibleDepsFile = Join-Path $compatibleDirectory 'OniMoono.deps.json'
+        $compatibleOutput = @(& $dotnet exec --runtimeconfig $compatibleRuntimeConfig --depsfile $compatibleDepsFile $compatibleFixture $managed $modPath $compatibleTweaks $compatibleDirectory verify-compatible-installation)
         if ($LASTEXITCODE -ne 0 -or !($compatibleOutput -contains 'ONI fixture compatible host installed a verified plan')) {
             throw 'The compatible host did not pass the production installation probe.'
         }
