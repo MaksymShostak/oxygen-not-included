@@ -233,7 +233,7 @@ internal sealed class RetailAcceptanceEvidence
                 await WriteNewAsync(Path.Combine(target, "result.json"), result, ownedFiles, token).ConfigureAwait(false);
                 await WriteNewAsync(Path.Combine(target, "Player.log"), log, ownedFiles, token).ConfigureAwait(false);
                 var observed = UnityShutdownFault.Observe(record.RootElement);
-                members.Add(new(attempt, Hash(result), logHash, ReportDigest(observed)));
+                members.Add(new(attempt, Hash(result), logHash, RetailAcceptanceProof.ReportDigest(observed)));
             }
             string manifest = Path.Combine(staging, ManifestName);
             await WriteNewAsync(manifest, JsonSerializer.SerializeToUtf8Bytes(new Index(1, candidate, policy, members.OrderBy(m => m.AttemptId, StringComparer.Ordinal).ToArray()),
@@ -269,12 +269,9 @@ internal sealed class RetailAcceptanceEvidence
         await output.WriteAsync(bytes, token).ConfigureAwait(false);
     }
 
-    internal static string? ReportDigest(UnityShutdownFault? report) =>
-        report == null ? null : Hash(JsonSerializer.SerializeToUtf8Bytes(report, RetailPlayerJson.Options));
-
     internal static void VerifyReportDigest(string? captured, UnityShutdownFault? report)
     {
-        if (captured != ReportDigest(report))
+        if (captured != RetailAcceptanceProof.ReportDigest(report))
             throw new InvalidDataException("The Windows shutdown report differs from the original private bundle.");
     }
 

@@ -172,7 +172,7 @@ if ($args[1] -eq 'inspect-inputs') {
     for ($i = 2; $i -lt $args.Length; $i += 2) { $values[$args[$i]] = $args[$i + 1] }
     if ($values['--release-fixture-manifest'] -ne $PolicyManifest -or $values['--candidate'] -ne $PolicyCandidate) { exit 2 }
     @{ candidateRunId = [IO.Path]::GetFileName($values['--candidate']); candidateDigest = $values['--candidate-digest'];
-       fixtureSha256 = $values['--fixture-sha256']; fixtureBytes = [IO.FileInfo]::new($values['--fixture']).Length;
+       buildProvenanceSha256 = '3' * 64; fixtureSha256 = $values['--fixture-sha256']; fixtureBytes = [IO.FileInfo]::new($values['--fixture']).Length;
        retailFixtureManifestSha256 = (Get-FileHash -LiteralPath $PolicyManifest -Algorithm SHA256).Hash;
        saveReloadTargets = if ($ChildExit -eq 6) { $null } else { @{ binId = 7001; tileId = 8002 } } } | ConvertTo-Json -Compress
     exit 0
@@ -206,7 +206,8 @@ exit $ChildExit
         bytes = [IO.FileInfo]::new($approvedFixture).Length
     }
     @{ fixtures = @($fixtures['blueprints-delivery']) } | ConvertTo-Json | Set-Content -LiteralPath $manifestPath
-    $saveReloadTargets = Assert-ReleaseFixturePolicy
+    $releaseInputs = Assert-ReleaseFixturePolicy
+    $saveReloadTargets = $releaseInputs.saveReloadTargets
     if ($saveReloadTargets.binId -ne 7001 -or $saveReloadTargets.tileId -ne 8002) { throw 'The verified target policy was not retained.' }
     $prefix[-1] = '6'
     Expect-Failure { Assert-ReleaseFixturePolicy; Start-Role 'save-current' @() 900 } 'valid release save reload target IDs'
@@ -290,6 +291,7 @@ exit $ChildExit
     if (!(Read-RoleResult 'save-current' $resultPath).Qualified) { throw 'A qualifying historical version 4 save could not be resumed.' }
     $prefix[-1] = '4'
     $row.status = 'failed'
+    $row.buildProvenanceSha256 = '3' * 64
     $row.gameExitCode = -1073741819
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     Expect-Failure { Read-RoleResult 'save-current' $resultPath } 'reconciled shutdown'
@@ -307,6 +309,10 @@ exit $ChildExit
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     Expect-Failure { Read-RoleResult 'save-current' $resultPath } 'reconciled shutdown'
     if (!(Read-RoleResult inventory $resultPath 4).Qualified) { throw 'Verified inventory could not be used as a prerequisite.' }
+    $row.buildProvenanceSha256 = '4' * 64
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult inventory $resultPath } 'reconciled shutdown'
+    $row.buildProvenanceSha256 = '3' * 64
     $row.observersDetached = $false
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     Expect-Failure { Read-RoleResult inventory $resultPath 4 } 'reconciled shutdown'

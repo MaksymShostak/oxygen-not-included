@@ -363,7 +363,7 @@ function Assert-ReleaseFixturePolicy {
     $manifestSha = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
     if ($verified.candidateRunId -cne [IO.Path]::GetFileName($Candidate) -or $verified.candidateDigest -ne $CandidateDigest -or
         $verified.fixtureSha256 -ne $fixture.sha256 -or $verified.fixtureBytes -ne $fixture.bytes -or
-        $verified.retailFixtureManifestSha256 -ne $manifestSha) {
+        $verified.retailFixtureManifestSha256 -ne $manifestSha -or $verified['buildProvenanceSha256'] -cnotmatch '^[0-9a-f]{64}$') {
         throw 'The pipeline inspected a different candidate, fixture or release manifest.'
     }
     $targets = $verified['saveReloadTargets']
@@ -372,7 +372,7 @@ function Assert-ReleaseFixturePolicy {
         $targets['tileId'] -lt 0 -or $targets['tileId'] -gt [int]::MaxValue -or $targets['binId'] -eq $targets['tileId']) {
         throw 'The approved pipeline did not return valid release save reload target IDs. Build it from this checkout.'
     }
-    return $targets
+    return $verified
 }
 
 function Get-ResultPath([string] $Path) {
@@ -423,7 +423,8 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
     $row = $read.Output | ConvertFrom-Json -AsHashtable
     $approvedShutdown = $false
     if ($read.Code -eq 4 -and $row.status -ceq 'failed' -and $row.gameExitCode -eq -1073741819 -and
-        $row.attemptId -cmatch '^[0-9a-f]{32}$' -and $row.phase -ceq 'complete') {
+        $row.attemptId -cmatch '^[0-9a-f]{32}$' -and $row.phase -ceq 'complete' -and
+        $row['buildProvenanceSha256'] -ceq $releaseInputs.buildProvenanceSha256) {
         $logPath = Get-OrdinaryPath (Join-Path $qaRoot "attempts/$($row.attemptId)/Player.log")
         $review = Invoke-Pipeline (@('test-in-game', 'review-log', '--for-release', '--log', $logPath) + $identity)
         if ($review.Code -eq 0) {
@@ -588,7 +589,8 @@ try {
         }
         $fixtures[$id] = $entry
     }
-    $saveReloadTargets = Assert-ReleaseFixturePolicy
+    $releaseInputs = Assert-ReleaseFixturePolicy
+    $saveReloadTargets = $releaseInputs.saveReloadTargets
 } finally { $manifestLease.Dispose() }
 
 $roles = [ordered]@{

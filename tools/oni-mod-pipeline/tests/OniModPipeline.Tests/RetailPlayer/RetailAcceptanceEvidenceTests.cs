@@ -99,14 +99,15 @@ public sealed class RetailAcceptanceEvidenceTests
             },
             Save = r.Role == "save-current" ? r.Save! with { SourceBuild = 766861 } : r.Save
         }).ToArray();
-        var fault = new UnityShutdownFault(55, Guid.NewGuid(), runs[0].ProcessId, runs[0].StartedUtc,
+        var fault = new UnityShutdownFault(55, new Guid("ace477a1-7ede-4ab1-9243-d0fbca8ca710"), runs[0].ProcessId, runs[0].StartedUtc,
             runs[0].StartedUtc.AddMinutes(2), "UnityPlayer.dll", "6000.3.17.850", "6a16aa52", "c0000005", "0000000000b1b0a1");
         runs[0] = runs[0] with { ShutdownFault = fault };
         var proof = RetailAcceptanceProof.Create(candidate, manifest, runs, source.BundleManifestSha256);
         var roundTrip = JsonSerializer.SerializeToElement(proof, RetailPlayerJson.Options).Deserialize<RetailAcceptanceProof>(RetailPlayerJson.Options)!;
         roundTrip.Validate(candidate);
         await Assert.That(roundTrip.Runs[0].ShutdownFault).IsEqualTo(fault);
-        string? captured = RetailAcceptanceEvidence.ReportDigest(fault);
+        const string captured = "1fb3eed5975b44f2bbeebc38314d25b17b8c6846307bee80a1b63de3304b55c9";
+        await Assert.That(RetailAcceptanceProof.ReportDigest(fault)).IsEqualTo(captured);
         RetailAcceptanceEvidence.VerifyReportDigest(captured, roundTrip.Runs[0].ShutdownFault);
         var replacement = fault with { ReportId = Guid.NewGuid(), EventRecordId = fault.EventRecordId + 1 };
         var replaced = RetailAcceptanceProof.Create(candidate, manifest, runs.Select((r, i) =>

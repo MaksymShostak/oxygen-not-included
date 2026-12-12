@@ -29,6 +29,9 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
     // Keep this encoding separate from the protocol readers and any formatting of reports.
     private static readonly JsonSerializerOptions VersionOneEncoding = new(JsonSerializerDefaults.Web);
 
+    internal static string? ReportDigest(UnityShutdownFault? report) => report == null ? null :
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(report, VersionOneEncoding)));
+
     // The historical proof format uses this fixed boundary for the legacy save.
     internal const int FirstReleaseQualificationBuild = 764025;
 
