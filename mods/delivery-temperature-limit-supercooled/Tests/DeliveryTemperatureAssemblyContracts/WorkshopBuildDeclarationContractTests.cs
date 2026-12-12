@@ -14,8 +14,9 @@ public sealed class WorkshopBuildDeclarationContractTests
     private const string HistoryAndDependency = "I tested on ONI build 764025 with an add-on that requires Moono 1.0 or later.\n";
     private const string ListedStale = "[list]\n[*] [b]Requires Oxygen Not Included build 764025 or later.[/b]\n[/list]\n";
     private const string ListedCurrent = "[list]\n[*] [b]Requires Oxygen Not Included build 766861 or later.[/b]\n[/list]\n";
+    private const string ConsecutiveItems = "[list][*] Restart ONI.[*] [b]Requires Oxygen Not Included build 764025 or later.[/b][/list]\n";
     private static readonly Regex PresentationTags = new(
-        @"\[(?:\*|/?(?:b|i|u|strike|spoiler|h[123]|list|quote|url)|url=[^\]\r\n]*)\]",
+        @"\[(?:(?<boundary>\*|/?(?:h[123]|list|quote)|hr)|/?(?:b|i|u|strike|spoiler|url)|url=[^\]\r\n]*)\]",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MinimumBuildDeclaration = new(
         @"^(?:Before Updating:\s+)?Requires (?:Oxygen Not Included build|the November Quality of Life update, build) [0-9]+ or later\.(?:$|\s)",
@@ -37,6 +38,7 @@ public sealed class WorkshopBuildDeclarationContractTests
     [Arguments(PreviousDescription, PreviousNotes, 766861, "about.bbcode,update.bbcode")]
     [Arguments(Current, Current + ListedStale, 766861, "update.bbcode")]
     [Arguments(Current, ListedCurrent, 766861, "update.bbcode")]
+    [Arguments(Current, Current + ConsecutiveItems, 766861, "update.bbcode")]
     public async Task WorkshopInputs_RequireOneCurrentDeclarationPerFile(
         string description, string notes, int minimumSupportedBuild, string invalidFiles)
     {
@@ -88,11 +90,17 @@ public sealed class WorkshopBuildDeclarationContractTests
         var invalid = new List<string>();
         for (int i = 0; i < paths.Length; i++)
         {
-            // Count the two known requirement forms through presentation markup and compare the original line.
-            var declarations = File.ReadLines(paths[i]).Where(line => MinimumBuildDeclaration.IsMatch(PresentationTags.Replace(line, "").Trim()));
+            var declarations = File.ReadLines(paths[i]).Where(HasBuildDeclaration);
             if (!declarations.SequenceEqual([expected]))
                 invalid.Add(sources[i]);
         }
         return invalid.ToArray();
+    }
+
+    private static bool HasBuildDeclaration(string line)
+    {
+        // Formatting can wrap a claim. A new list item or section starts a new claim even on the same line.
+        string text = PresentationTags.Replace(line, tag => tag.Groups["boundary"].Success ? "\n" : "");
+        return text.Split('\n').Any(part => MinimumBuildDeclaration.IsMatch(part.Trim()));
     }
 }
