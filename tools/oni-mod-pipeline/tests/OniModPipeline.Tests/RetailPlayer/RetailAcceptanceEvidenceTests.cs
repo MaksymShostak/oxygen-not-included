@@ -24,8 +24,8 @@ public sealed class RetailAcceptanceEvidenceTests
     [
         new("blueprints-delivery", "blueprints-delivery.sav", 764961, "delivery source"u8.ToArray()),
         new("blueprints-intervening", "blueprints-intervening.sav", 744825, "intervening source"u8.ToArray()),
-        new("proto-current", "Proto-current.sav", 764961, SaveFixtureInspectorTests.Save("distinct", producerBuild: 764961)),
-        new("proto-legacy", "proto-legacy.sav", 679336, "legacy source"u8.ToArray())
+        new("proto-current", "Proto-current.sav", 764961, SaveFixtureInspectorTests.Save("distinct", 764961, 8641761, 8214294)),
+        new("proto-legacy", "proto-legacy.sav", 679336, SaveFixtureInspectorTests.Save("legacy-36", 679336, 8641761, 8214294))
     ];
 
     private static string SaveHash(string kind) => FixtureFiles.Single(item => item.Id == "proto-" + kind).Sha256;
@@ -101,7 +101,12 @@ public sealed class RetailAcceptanceEvidenceTests
             AttemptId = (i + 1).ToString("x32", System.Globalization.CultureInfo.InvariantCulture),
             RunId = (i + 20).ToString("x32", System.Globalization.CultureInfo.InvariantCulture),
             ProcessId = 101 + i,
-            FixtureSha256 = run.Role == "save-current" ? Hash("current source") : run.FixtureSha256,
+            FixtureSha256 = run.Role switch
+            {
+                "save-current" => Hash("current source"),
+                "save-legacy" => Hash("legacy source"),
+                _ => run.FixtureSha256
+            },
             StartedUtc = started
         }).ToArray();
 

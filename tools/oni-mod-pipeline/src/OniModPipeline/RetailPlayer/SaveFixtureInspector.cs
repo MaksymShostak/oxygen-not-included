@@ -12,31 +12,56 @@ internal static class SaveFixtureInspector
     internal sealed record StoredTarget(string Prefab, float X, float Y, int? SavedId, int? LowK, int? HighK, bool HasStoredLimit);
     internal sealed record Inventory(int Build, int Major, int Minor, long Bytes, string Sha256, string ColonyIdentitySha256, string[] Dlc,
         int PrefabGroups, List<StoredTarget> Targets, string PersistenceFixture);
+    private sealed record SaveHeader(int Build, int Major, int Minor, int Compression, Guid Colony, string[] Dlc);
     private sealed record Member(string Name, byte Type);
     private const int MaxBytes = 256 * 1024 * 1024;
     private const string Limit = "DeliveryTemperatureLimit.TemperatureLimit";
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    internal static Inventory Read(string path, string expectedHash, CancellationToken token)
+    /// <summary>Verify file identity and read native producer metadata without expanding the save body.</summary>
+    internal static (int Build, long Bytes) ReadProducer(string path, string expectedHash)
+    {
+        using var stream = OpenVerifiedFixture(path, expectedHash, out _);
+        using var reader = new BinaryReader(stream, Utf8, true);
+        return (ReadHeader(reader).Build, stream.Length);
+    }
+
+    private static FileStream OpenVerifiedFixture(string path, string expectedHash, out string sha)
     {
         if (!string.Equals(Path.GetExtension(path), ".sav", StringComparison.OrdinalIgnoreCase) || expectedHash.Length != 64 || !expectedHash.All(Uri.IsHexDigit))
             throw new InvalidDataException("Select an explicit .sav file and its 64-digit SHA-256.");
         SmokeWorkspace.CheckPath(path);
-        using var stream = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length is < 16 or > MaxBytes) throw new InvalidDataException("Fixture is outside the 256 MiB input budget.");
-        string sha = Convert.ToHexStringLower(SHA256.HashData(stream));
-        if (!string.Equals(sha, expectedHash, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Fixture SHA-256 mismatch. Expected {expectedHash}, observed {sha}.");
-        stream.Position = 0;
-        using var reader = new BinaryReader(stream, Utf8, true);
+        var stream = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (stream.Length is < 16 or > MaxBytes) throw new InvalidDataException("Fixture is outside the 256 MiB input budget.");
+            sha = Convert.ToHexStringLower(SHA256.HashData(stream));
+            if (!string.Equals(sha, expectedHash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Fixture SHA-256 mismatch. Expected {expectedHash}, observed {sha}.");
+            stream.Position = 0;
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
+    }
+
+    private static SaveHeader ReadHeader(BinaryReader reader)
+    {
         int build = reader.ReadInt32(), headerBytes = Count(reader, 65536), headerVersion = reader.ReadInt32(), compression = reader.ReadInt32();
         if (build <= 0 || headerVersion != 1 || compression is not (0 or 1)) throw new InvalidDataException("Unsupported native save header.");
-        using var header = JsonDocument.Parse(Exactly(reader, headerBytes, stream.Length));
+        using var header = JsonDocument.Parse(Exactly(reader, headerBytes, reader.BaseStream.Length));
         var h = header.RootElement;
         int major = h.GetProperty("saveMajorVersion").GetInt32(), minor = h.GetProperty("saveMinorVersion").GetInt32();
         if (major != 7 || minor is not (36 or 38 or 39)) throw new InvalidDataException("The read-only prefab inventory supports save formats 7.36, 7.38 and 7.39.");
         if (!Guid.TryParse(h.GetProperty("colonyGuid").GetString(), out var colony) || colony == Guid.Empty) throw new InvalidDataException("Missing colony identity.");
         var dlc = h.GetProperty("dlcIds").EnumerateArray().Select(i => i.GetString() ?? throw new InvalidDataException("Invalid DLC ID.")).ToArray();
+        return new(build, major, minor, compression, colony, dlc);
+    }
+
+    internal static Inventory Read(string path, string expectedHash, CancellationToken token)
+    {
+        using var stream = OpenVerifiedFixture(path, expectedHash, out string sha);
+        using var reader = new BinaryReader(stream, Utf8, true);
+        var (build, major, minor, compression, colony, dlc) = ReadHeader(reader);
         var schemas = ReadSchemas(reader, token);
 
         using var payload = new MemoryStream();

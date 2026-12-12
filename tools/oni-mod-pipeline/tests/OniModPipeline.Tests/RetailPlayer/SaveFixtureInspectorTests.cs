@@ -42,7 +42,7 @@ public sealed class SaveFixtureInspectorTests
         await Assert.That(() => SaveFixtureInspector.Read(path, hash, CancellationToken.None)).Throws<InvalidDataException>();
     }
 
-    internal static byte[] Save(string fixture, int producerBuild = 744825)
+    internal static byte[] Save(string fixture, int producerBuild = 744825, int binId = 101, int tileId = 102)
     {
         using var stream = new MemoryStream(); using var file = new BinaryWriter(stream, Encoding.UTF8, true);
         int minor = fixture == "legacy-36" ? 36 : 38;
@@ -65,7 +65,7 @@ public sealed class SaveFixtureInspectorTests
             for (int i = 0; i < count; i++)
             {
                 using var buffer = new MemoryStream(); using var w = new BinaryWriter(buffer, Encoding.UTF8, true);
-                w.Write(new byte[41]); w.Write(2); Text(w, "KPrefabID"); w.Write(4); w.Write(101 + i);
+                w.Write(new byte[41]); w.Write(2); Text(w, "KPrefabID"); w.Write(4); w.Write(i == 0 ? binId : tileId);
                 Text(w, limit); w.Write(fixture == "bad-component-size" ? 480 : 8);
                 w.Write(fixture == "both-disabled" ? 0 : 295 + i); w.Write(250 + i); w.Flush();
                 Text(body, i == 0 ? "StorageLocker" : "StorageTile"); body.Write(1); body.Write((int)buffer.Length); body.Write(buffer.ToArray());

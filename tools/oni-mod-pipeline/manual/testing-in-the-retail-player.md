@@ -391,6 +391,7 @@ Earlier positive-only save records remain readable under their original contract
 ### Run the release qualification suite
 
 Use the [Windows suite driver](../../../tools/oni-player-tests/Invoke-ReleaseQualification.ps1) with the signed candidate and verified companion.
+Build the pipeline CLI from the same checkout as the driver so they use the same release save targets.
 Supply the licensed game directory, game and companion hashes, a fresh external results directory, and the authorized profile.
 The driver runs the two distinct save fixtures, inventories the Blueprints colony, exercises its normal bin and combined UI case, and compares construction across two separate process starts.
 The enabled construction arm requires an explicit temporary options-file opt-in.

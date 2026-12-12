@@ -141,7 +141,7 @@ internal sealed class RetailReleasePreflight(IExternalProcessRunner processRunne
         return await VerifyFilesAsync(inputs, selectedBuild.Value, token).ConfigureAwait(false);
     }
 
-    /// <summary>Rehash the selected inputs at promotion without expanding the native save a second time.</summary>
+    /// <summary>Rehash the selected inputs at promotion without reparsing any native saves.</summary>
     internal static Task<OperationResult<bool>> RecheckAsync(RetailReleaseInputs inputs, CancellationToken token) =>
         VerifyFilesAsync(inputs, inspectCurrentBuild: null, token);
 
@@ -172,8 +172,16 @@ internal sealed class RetailReleasePreflight(IExternalProcessRunner processRunne
                     if (native.Build != selectedBuild || native.Bytes != fixture.Bytes)
                         return RetailReleaseInputs.Refuse<bool>(
                             $"The current Proto fixture's native producer is {native.Build} or its length has changed. It must match the reviewed ONI {selectedBuild} save.");
-                    if (native.PersistenceFixture != "distinct-producer-bounds-present")
-                        return RetailReleaseInputs.Refuse<bool>("The current Proto fixture must contain distinct saved bin and tile bounds.");
+                    if (!ReleaseSaveReloadTargets.HasDistinctBounds(native))
+                        return RetailReleaseInputs.Refuse<bool>(
+                            $"The current Proto fixture must contain distinct saved bounds on qualification bin {ReleaseSaveReloadTargets.BinId} and tile {ReleaseSaveReloadTargets.TileId}.");
+                }
+                else if (fixture.Id == "proto-legacy" && inspectCurrentBuild.HasValue)
+                {
+                    var native = SaveFixtureInspector.ReadProducer(input.Path, fixture.Sha256);
+                    if (native.Build != fixture.ProducerBuild || native.Bytes != fixture.Bytes)
+                        return RetailReleaseInputs.Refuse<bool>(
+                            $"The legacy Proto fixture's native producer is {native.Build} or its length has changed. It must match the reviewed ONI {fixture.ProducerBuild} save and predate build {RetailAcceptanceProof.FirstReleaseQualificationBuild}.");
                 }
                 else
                 {

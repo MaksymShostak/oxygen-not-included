@@ -26,7 +26,7 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
         if (StageRefusalProtocol != 0 && (!StageRefusalPiles || StageRefusalProtocol is not (SaveReloadEvidence.GuardedStageProtocol or SaveReloadEvidence.CurrentStageProtocol)) ||
             HoldRefusalTemperature && StageRefusalProtocol != SaveReloadEvidence.CurrentStageProtocol ||
             (StageRefusalPiles && !PrepareRefusalPiles) || (PrepareRefusalPiles && !VerifyReloadedFilter) || (VerifyReloadedFilter && !BoardForSupply) ||
-            (BoardForSupply && (HistoryProtocol != 2 || Tiles?.Length != 1)) || HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < 764025) ||
+            (BoardForSupply && (HistoryProtocol != 2 || Tiles?.Length != 1)) || HistoryProtocol is not (0 or 2) || Kind is not ("legacy" or "current") || SourceBuild <= 0 || (Kind == "legacy") != (SourceBuild < RetailAcceptanceProof.FirstReleaseQualificationBuild) ||
             !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
             Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
             throw new InvalidDataException("A verified named bin, tile and different intervening colony are required for save qualification.");
@@ -35,6 +35,26 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
                 (t.Stored ? t.LowK is not (>= 0 and <= 10000) || t.HighK is not (>= 0 and <= 10000) : t.LowK != null || t.HighK != null)) ||
             roles.Select(t => t.Id).Distinct().Count() != roles.Length || (DisabledBin != null && DisabledBin.HighK != 0))
             throw new InvalidDataException("Invalid or ambiguous producer-recorded storage roles.");
+    }
+}
+
+/// <summary>Producer-marked targets used by both release preflight and the retail qualification driver.</summary>
+internal static class ReleaseSaveReloadTargets
+{
+    internal const int BinId = 8641761;
+    internal const int TileId = 8214294;
+
+    internal static bool HasDistinctBounds(SaveFixtureInspector.Inventory save)
+    {
+        var bin = WithSavedBounds("StorageLocker", BinId);
+        var tile = WithSavedBounds("StorageTile", TileId);
+        // A stored maximum of zero disables the limit regardless of the stored minimum.
+        return bin != null && tile != null && (bin.HighK != tile.HighK || (bin.HighK != 0 && bin.LowK != tile.LowK));
+
+        SaveFixtureInspector.StoredTarget? WithSavedBounds(string prefab, int id) =>
+            save.Targets.SingleOrDefault(target => target.Prefab == prefab && target.SavedId == id && target.HasStoredLimit &&
+                target.LowK is >= 0 and <= 10000 && target.HighK is >= 0 and <= 10000 &&
+                (target.HighK == 0 || target.HighK > target.LowK));
     }
 }
 

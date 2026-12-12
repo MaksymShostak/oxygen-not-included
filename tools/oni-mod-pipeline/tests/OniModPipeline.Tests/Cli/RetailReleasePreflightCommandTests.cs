@@ -21,6 +21,10 @@ public sealed class RetailReleasePreflightCommandTests
     [Arguments("prepare-release", "false-producer", "producer")]
     [Arguments("validate", "wrong-length", "length")]
     [Arguments("prepare-release", "no-native-bounds", "distinct saved")]
+    [Arguments("validate", "wrong-native-targets", "qualification bin 8641761 and tile 8214294")]
+    [Arguments("prepare-release", "wrong-native-targets", "qualification bin 8641761 and tile 8214294")]
+    [Arguments("validate", "false-legacy-producer", "legacy Proto fixture's native producer is 766861")]
+    [Arguments("prepare-release", "false-legacy-producer", "legacy Proto fixture's native producer is 766861")]
     [Arguments("validate", "invalid-catalog", "Reference selection failed")]
     [Arguments("prepare-release", "legacy-as-current", "764025")]
     [Arguments("validate", "noncanonical-floor", "sync-build-floor")]
@@ -145,13 +149,24 @@ public sealed class RetailReleasePreflightCommandTests
         };
         if (defect == "false-producer") current["producerBuild"] = selected;
         if (defect == "wrong-length") current["bytes"] = current["bytes"]!.GetValue<long>() + 1;
-        if (defect is "no-native-bounds" or "legacy-as-current")
+        if (defect is "no-native-bounds" or "legacy-as-current" or "wrong-native-targets")
         {
-            var save = SaveFixtureInspectorTests.Save(defect == "no-native-bounds" ? "both-disabled" : "distinct", producerBuild: selected);
+            var save = defect == "wrong-native-targets"
+                ? SaveFixtureInspectorTests.Save("distinct", producerBuild: selected)
+                : SaveFixtureInspectorTests.Save(defect == "no-native-bounds" ? "both-disabled" : "distinct", selected, 8641761, 8214294);
             File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(manifest)!, "Proto-current.sav"), save);
             current["bytes"] = save.Length;
             current["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));
             current["producerBuild"] = selected;
+        }
+        if (defect == "false-legacy-producer")
+        {
+            var legacy = policy["fixtures"]!.AsArray().Single(row => (string?)row!["id"] == "proto-legacy")!;
+            string savePath = Path.Combine(Path.GetDirectoryName(manifest)!, "proto-legacy.sav");
+            var save = File.ReadAllBytes(savePath);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(save, 766861);
+            File.WriteAllBytes(savePath, save);
+            legacy["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));
         }
         File.WriteAllText(manifest, policy.ToJsonString());
 

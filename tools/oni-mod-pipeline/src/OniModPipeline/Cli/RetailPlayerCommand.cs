@@ -1,5 +1,6 @@
 using System.CommandLine;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.Diagnostics;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -28,7 +29,7 @@ internal static class RetailPlayerCommand
                     approvedDigest = candidate.FixtureManifestSha256;
                 }
                 var layout = verified.Candidate.Layout;
-                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new
+                var receipt = JsonSerializer.SerializeToNode(new
                 {
                     schemaVersion = 1,
                     staticId = layout.StaticId,
@@ -38,7 +39,16 @@ internal static class RetailPlayerCommand
                     buildProvenanceSha256 = verified.Candidate.PreparedProvenanceSha256,
                     fixtureSha256 = verified.Fixture.Sha256,
                     fixtureBytes = verified.Fixture.ByteLength, retailFixtureManifestSha256 = approvedDigest
-                }));
+                })!.AsObject();
+                if (approvedDigest is not null)
+                {
+                    receipt["saveReloadTargets"] = new JsonObject
+                    {
+                        ["binId"] = ReleaseSaveReloadTargets.BinId,
+                        ["tileId"] = ReleaseSaveReloadTargets.TileId
+                    };
+                }
+                result.InvocationConfiguration.Output.WriteLine(receipt.ToJsonString());
                 return (int)PipelineExitCode.Success;
             }
             catch (Exception error) when (IsInputError(error))

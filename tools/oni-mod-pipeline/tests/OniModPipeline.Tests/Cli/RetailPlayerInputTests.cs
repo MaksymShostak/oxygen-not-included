@@ -32,7 +32,15 @@ public sealed class RetailPlayerInputTests
             "--candidate", candidate.Root, "--candidate-digest", provenance.ReleaseContentDigest,
             "--fixture", fixture, "--fixture-sha256", sha, "--release-fixture-manifest", manifest]);
         await Assert.That(result.ExitCode).IsEqualTo(code).Because(result.StandardError);
-        if (code == 0) await Assert.That(result.StandardOutput).Contains("retailFixtureManifestSha256");
+        if (code == 0)
+        {
+            using var receipt = JsonDocument.Parse(result.StandardOutput);
+            await Assert.That(receipt.RootElement.GetProperty("retailFixtureManifestSha256").GetString())
+                .IsEqualTo(RetailAcceptanceEvidenceTests.TestFixtureManifestSha256);
+            var targets = receipt.RootElement.GetProperty("saveReloadTargets");
+            await Assert.That(targets.GetProperty("binId").GetInt32()).IsEqualTo(8641761);
+            await Assert.That(targets.GetProperty("tileId").GetInt32()).IsEqualTo(8214294);
+        }
     }
 
     [Test]
@@ -109,6 +117,7 @@ public sealed class RetailPlayerInputTests
             await Assert.That(input.GetProperty("fixtureSha256").GetString()).IsEqualTo(FixtureHash);
             await Assert.That(input.GetProperty("fixtureBytes").GetInt64()).IsEqualTo(3L);
             await Assert.That(input.TryGetProperty("verdict", out _)).IsFalse();
+            await Assert.That(input.TryGetProperty("saveReloadTargets", out _)).IsFalse();
         }
         else
         {

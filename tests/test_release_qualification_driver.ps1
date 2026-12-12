@@ -167,7 +167,8 @@ if ($args[1] -eq 'inspect-inputs') {
     if ($values['--release-fixture-manifest'] -ne $PolicyManifest -or $values['--candidate'] -ne $PolicyCandidate) { exit 2 }
     @{ candidateRunId = [IO.Path]::GetFileName($values['--candidate']); candidateDigest = $values['--candidate-digest'];
        fixtureSha256 = $values['--fixture-sha256']; fixtureBytes = [IO.FileInfo]::new($values['--fixture']).Length;
-       retailFixtureManifestSha256 = (Get-FileHash -LiteralPath $PolicyManifest -Algorithm SHA256).Hash } | ConvertTo-Json -Compress
+       retailFixtureManifestSha256 = (Get-FileHash -LiteralPath $PolicyManifest -Algorithm SHA256).Hash;
+       saveReloadTargets = if ($ChildExit -eq 6) { $null } else { @{ binId = 7001; tileId = 8002 } } } | ConvertTo-Json -Compress
     exit 0
 }
 'fake receipt'
@@ -199,7 +200,11 @@ exit $ChildExit
         bytes = [IO.FileInfo]::new($approvedFixture).Length
     }
     @{ fixtures = @($fixtures['blueprints-delivery']) } | ConvertTo-Json | Set-Content -LiteralPath $manifestPath
-    Assert-ReleaseFixturePolicy
+    $saveReloadTargets = Assert-ReleaseFixturePolicy
+    if ($saveReloadTargets.binId -ne 7001 -or $saveReloadTargets.tileId -ne 8002) { throw 'The verified target policy was not retained.' }
+    $prefix[-1] = '6'
+    Expect-Failure { Assert-ReleaseFixturePolicy; Start-Role 'save-current' @() 900 } 'valid release save reload target IDs'
+    $prefix[-1] = '0'
     $approvedManifest = $manifestPath
     $approvedRow = $fixtures['blueprints-delivery']
     $manifestPath = Join-Path $root 'different manifest.json'
@@ -240,7 +245,7 @@ exit $ChildExit
     $SavePhaseSeconds = 180
     $fixtures['blueprints-intervening'] = @{ Path = (Join-Path $root 'sentinel.sav'); sha256 = 'f' * 64 }
     $row.savePlan = @{
-        kind = 'current'; bin = @{ id = 8641761 }; tiles = @(@{ id = 8214294 }); sentinelHash = $fixtures['blueprints-intervening'].sha256;
+        kind = 'current'; bin = @{ id = 7001 }; tiles = @(@{ id = 8002 }); sentinelHash = $fixtures['blueprints-intervening'].sha256;
         observationSeconds = $SavePhaseSeconds; boardForSupply = $true; verifyReloadedFilter = $true; prepareRefusalPiles = $true; stageRefusalPiles = $true;
         stageRefusalProtocol = 3; holdRefusalTemperature = $true
     }
@@ -342,6 +347,8 @@ exit $ChildExit
         $probe.Started.Add($Role)
         if ($Role -like 'save-*' -and (@('--hold-refusal-temperature','--stage-refusal-piles','--prepare-refusal-piles','--verify-reloaded-filter','--prepare-rocket-supply') |
             Where-Object { $_ -cnotin $Controls })) { throw "Missing separate-parcel authorization for $Role." }
+        if ($Role -like 'save-*' -and ($Controls[[Array]::IndexOf($Controls, '--bin-id') + 1] -cne '7001' -or
+            $Controls[[Array]::IndexOf($Controls, '--tile-id') + 1] -cne '8002')) { throw "Incorrect verified targets for $Role." }
         if ($Role -in $inventoryConsumers -and ($Controls[0] -cne '--inventory-result' -or
             $Controls[1] -cne $roleResults['inventory'].Path)) { throw "Incorrect inventory for $Role." }
         if ($Role -ceq 'construction-enabled' -and !(Test-Path -LiteralPath $optionsPath -PathType Leaf)) {

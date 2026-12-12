@@ -366,6 +366,13 @@ function Assert-ReleaseFixturePolicy {
         $verified.retailFixtureManifestSha256 -ne $manifestSha) {
         throw 'The pipeline inspected a different candidate, fixture or release manifest.'
     }
+    $targets = $verified['saveReloadTargets']
+    if ($targets -isnot [Collections.IDictionary] -or $targets['binId'] -isnot [long] -or $targets['tileId'] -isnot [long] -or
+        $targets['binId'] -lt 0 -or $targets['binId'] -gt [int]::MaxValue -or
+        $targets['tileId'] -lt 0 -or $targets['tileId'] -gt [int]::MaxValue -or $targets['binId'] -eq $targets['tileId']) {
+        throw 'The approved pipeline did not return valid release save reload target IDs. Build it from this checkout.'
+    }
+    return $targets
 }
 
 function Get-ResultPath([string] $Path) {
@@ -449,8 +456,8 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
                 ($null -eq $LaunchExitCode -and !$plan.ContainsKey('holdRefusalTemperature') -and (
                     ($row.saveEvaluationVersion -eq 6 -and $staged -and $numbered -and $plan.stageRefusalProtocol -eq 2) -or
                     (!$hasProtocol -and (($row.saveEvaluationVersion -eq 5 -and $staged) -or ($row.saveEvaluationVersion -eq 4 -and !$staged)))))
-            if (!$supported -or $plan.kind -cne $Role.Substring(5) -or $plan.bin.id -ne 8641761 -or
-                @($plan.tiles).Count -ne 1 -or $plan.tiles[0].id -ne 8214294 -or $plan.sentinelHash -ne $fixtures['blueprints-intervening'].sha256 -or
+            if (!$supported -or $plan.kind -cne $Role.Substring(5) -or $plan.bin.id -ne $saveReloadTargets.binId -or
+                @($plan.tiles).Count -ne 1 -or $plan.tiles[0].id -ne $saveReloadTargets.tileId -or $plan.sentinelHash -ne $fixtures['blueprints-intervening'].sha256 -or
                 $plan.observationSeconds -ne $SavePhaseSeconds -or $plan.boardForSupply -ne $true -or
                 $plan.verifyReloadedFilter -ne $true -or $plan.prepareRefusalPiles -ne $true) { throw "Unexpected save/reload controls for $Role." }
         }
@@ -562,7 +569,7 @@ try {
         }
         $fixtures[$id] = $entry
     }
-    Assert-ReleaseFixturePolicy
+    $saveReloadTargets = Assert-ReleaseFixturePolicy
 } finally { $manifestLease.Dispose() }
 
 $roles = [ordered]@{
@@ -597,7 +604,7 @@ try {
         if ($roleResults.Contains($role)) { continue }
         if ($role -like 'save-*') {
             $sentinel = $fixtures['blueprints-intervening']
-            $roleResults[$role] = Start-Role $role @('--fixture-kind', $role.Substring(5), '--bin-id', '8641761', '--tile-id', '8214294',
+            $roleResults[$role] = Start-Role $role @('--fixture-kind', $role.Substring(5), '--bin-id', [string]$saveReloadTargets.binId, '--tile-id', [string]$saveReloadTargets.tileId,
                 '--intervening-save', $sentinel.Path, '--intervening-sha256', $sentinel.sha256, '--phase-seconds', [string]$SavePhaseSeconds,
                 '--acknowledge-saved-mod-notice', '--prepare-rocket-supply', '--verify-reloaded-filter', '--prepare-refusal-piles', '--stage-refusal-piles', '--hold-refusal-temperature') $SaveTimeoutSeconds
             continue
