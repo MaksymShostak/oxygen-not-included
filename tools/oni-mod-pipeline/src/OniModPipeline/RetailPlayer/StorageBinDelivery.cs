@@ -162,20 +162,10 @@ internal static class StorageBinDelivery
             row.GetProperty("world").GetInt32() != plan.World || row.GetProperty("lowK").GetInt32() != plan.LowK ||
             row.GetProperty("highK").GetInt32() != (relaxed ? 0 : plan.HighK) || !row.GetProperty("acceptsCeramic").GetBoolean())
             return new("failed", "The observed Storage Bin, effective filter or phase differs from the independent plan.");
-        bool lost = row.GetProperty("lost").GetBoolean(), moved = false, refused = false;
+        bool lost = row.GetProperty("lost").GetBoolean(), moved = false;
         double maximumColdKg = plan.ColdControl is { } prepared
             ? prepared.AfterKg + Math.Max(0.001, prepared.AfterKg * 0.0001) : double.PositiveInfinity;
-        foreach (var decision in row.GetProperty("decisions").EnumerateArray())
-        {
-            double time = decision.GetProperty("time").GetDouble(), k = decision.GetProperty("kelvin").GetDouble();
-            if (double.IsFinite(time) && time >= start && time <= end && time <= start + plan.PhaseSeconds && double.IsFinite(k) && k >= 0 &&
-                decision.GetProperty("source").GetInt32() == plan.HotId && !Allows(plan, k) &&
-                Flag(decision, "originalRan") && Flag(decision, "beforeProduct") &&
-                decision.TryGetProperty("afterProduct", out var product) && product.ValueKind == JsonValueKind.False &&
-                !decision.GetProperty("allowed").GetBoolean() &&
-                decision.GetProperty("binId").GetInt32() == plan.BinId && decision.GetProperty("cell").GetInt32() == plan.Cell &&
-                decision.GetProperty("world").GetInt32() == plan.World && StorageTileDelivery.ValidEventMaterial(plan, decision, relaxed)) refused = true;
-        }
+        bool refused = HasHotRefusal(plan, row, start, end, relaxed);
         foreach (var transfer in row.GetProperty("transfers").EnumerateArray())
         {
             double completed = transfer.GetProperty("time").GetDouble();
@@ -213,6 +203,22 @@ internal static class StorageBinDelivery
             : "No completed Duplicant delivery of the cold control was observed.");
         if (!relaxed && !refused) return new("inconclusive", "The bounded run did not observe the product narrow a true native decision to false for the hot source.");
         return new("passed", "Measured phase controls completed.");
+    }
+
+    internal static bool HasHotRefusal(StorageBinPlan plan, JsonElement row, double start, double end, bool relaxed)
+    {
+        foreach (var decision in row.GetProperty("decisions").EnumerateArray())
+        {
+            double time = decision.GetProperty("time").GetDouble(), k = decision.GetProperty("kelvin").GetDouble();
+            if (double.IsFinite(time) && time >= start && time <= end && time <= start + plan.PhaseSeconds && double.IsFinite(k) && k >= 0 &&
+                decision.GetProperty("source").GetInt32() == plan.HotId && !Allows(plan, k) &&
+                Flag(decision, "originalRan") && Flag(decision, "beforeProduct") &&
+                decision.TryGetProperty("afterProduct", out var product) && product.ValueKind == JsonValueKind.False &&
+                !decision.GetProperty("allowed").GetBoolean() &&
+                decision.GetProperty("binId").GetInt32() == plan.BinId && decision.GetProperty("cell").GetInt32() == plan.Cell &&
+                decision.GetProperty("world").GetInt32() == plan.World && StorageTileDelivery.ValidEventMaterial(plan, decision, relaxed)) return true;
+        }
+        return false;
     }
 
     internal static bool IsPhysicalDeposit(StorageBinPlan plan, JsonElement transfer, string phase, double start, double end, double earliestAssignment)

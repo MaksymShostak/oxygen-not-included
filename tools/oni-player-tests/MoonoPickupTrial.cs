@@ -31,6 +31,8 @@ namespace OniPlayerTests
         private Assembly product = null!;
         private Process? host;
         private int earliestFrame, nextLog;
+        private ConfirmDialogScreen? warningDialog;
+        private int warningFirstFrame, warningLastFrame;
         private FixtureLoadControls? controls;
         private StorageDeliveryTrial? delivery;
         private PickupRouteObservation? route;
@@ -189,8 +191,14 @@ namespace OniPlayerTests
                 if (!FixtureLoadControls.IsPlainNotice(dialog, title, body)) { WaitingFor("interactive dialog " + title); return; }
                 if (title == WarningTitle && body == WarningBody && stage == "warning" && phase == Phase.Menu)
                 {
-                    // Hold the real, active dialog through the host's two frame captures.
-                    if (Time.frameCount < 1850) return;
+                    // Count only consecutive observations of this exact foreground dialog.
+                    int frame = Time.frameCount;
+                    if (warningDialog != dialog || warningLastFrame != frame - 1) warningFirstFrame = frame;
+                    warningDialog = dialog;
+                    warningLastFrame = frame;
+                    if (frame < 1850) return;
+                    result["warningFirstFrame"] = warningFirstFrame;
+                    result["warningLastFrame"] = warningLastFrame;
                     result["warningTitle"] = title;
                     result["warningBody"] = body;
                     dialog.OnSelect_OK();
@@ -259,10 +267,17 @@ namespace OniPlayerTests
             var hot = facts["hottest"]!;
             var plan = new JObject
             {
-                ["world"] = world, ["binId"] = bin["id"], ["cell"] = BinCell,
-                ["lowK"] = LowK, ["highK"] = HighK, ["phaseSeconds"] = 90,
-                ["coldId"] = cold["id"], ["coldCell"] = cold["cell"],
-                ["hotId"] = hot["id"], ["hotCell"] = hot["cell"], ["enableCeramic"] = !reload
+                ["world"] = world,
+                ["binId"] = bin["id"],
+                ["cell"] = BinCell,
+                ["lowK"] = LowK,
+                ["highK"] = HighK,
+                ["phaseSeconds"] = 90,
+                ["coldId"] = cold["id"],
+                ["coldCell"] = cold["cell"],
+                ["hotId"] = hot["id"],
+                ["hotCell"] = hot["cell"],
+                ["enableCeramic"] = !reload
             };
             result["plan"] = plan;
             route = new PickupRouteObservation(plan, reload);
@@ -376,12 +391,28 @@ namespace OniPlayerTests
             if (hot == null || cold == null || hot.storage != null || cold.storage != null || Choices.Count >= 24) return;
             var navigator = worker.GetComponent<Navigator>();
             if (navigator == null || !(context.data is Pickupable selected)) return;
+            // Read the two actual candidates retained by Klei's grouping for this material.
+            if (!Game.Instance.fetchManager.prefabIdToFetchables.TryGetValue(hot.KPrefabID.PrefabTag, out var group)) return;
+            var nearer = group.finalPickups.SingleOrDefault(p => p.pickupable == hot);
+            var eligible = group.finalPickups.SingleOrDefault(p => p.pickupable == cold);
+            if (nearer.pickupable == null || eligible.pickupable == null) return;
             Choices.Add(new JObject
             {
-                ["worker"] = workerId, ["chore"] = chore.id, ["selected"] = selected.KPrefabID.InstanceID, ["time"] = time,
-                ["hotId"] = hot.KPrefabID.InstanceID, ["coldId"] = cold.KPrefabID.InstanceID,
-                ["hotK"] = hot.PrimaryElement.Temperature, ["coldK"] = cold.PrimaryElement.Temperature,
-                ["hotKg"] = hot.PrimaryElement.Mass, ["coldKg"] = cold.PrimaryElement.Mass,
+                ["worker"] = workerId,
+                ["chore"] = chore.id,
+                ["selected"] = selected.KPrefabID.InstanceID,
+                ["time"] = time,
+                ["hotId"] = hot.KPrefabID.InstanceID,
+                ["coldId"] = cold.KPrefabID.InstanceID,
+                ["hotK"] = hot.PrimaryElement.Temperature,
+                ["coldK"] = cold.PrimaryElement.Temperature,
+                ["hotKg"] = hot.PrimaryElement.Mass,
+                ["coldKg"] = cold.PrimaryElement.Mass,
+                ["hotUnreservedKg"] = hot.UnreservedFetchAmount,
+                ["hotPriority"] = nearer.masterPriority,
+                ["coldPriority"] = eligible.masterPriority,
+                ["hotTagBitsHash"] = nearer.tagBitsHash,
+                ["coldTagBitsHash"] = eligible.tagBitsHash,
                 ["hotCost"] = hot.GetNavigationCost(navigator, hot.cachedCell),
                 ["coldCost"] = cold.GetNavigationCost(navigator, cold.cachedCell)
             });

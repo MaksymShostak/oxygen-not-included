@@ -5,7 +5,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Check the native warning or tie a worker's route choice to a bounded Ceramic deposit.</summary>
 internal static class MoonoPickupEvidence
 {
-    internal static void Verify(MoonoPickupWorkspace work, JsonElement frame, string stage, string log,
+    internal static SmokeVerdict Verify(MoonoPickupWorkspace work, JsonElement frame, string stage, string log,
         string gameSha, string productSha, string companionSha, int? savedBin)
     {
         if (SmokeEvidence.Text(frame, "error") is { Length: > 0 } error)
@@ -38,16 +38,20 @@ internal static class MoonoPickupEvidence
                 !frame.GetProperty("warningDismissed").GetBoolean() || !frame.GetProperty("menuResponsive").GetBoolean())
                 throw new InvalidDataException("The pickup conflict, save guidance, dismissal or subsequent menu response was not established.");
             var capture = new FileInfo(Path.Combine(Path.GetDirectoryName(log)!, "warning-1800.png"));
-            if (!capture.Exists || capture.Length == 0) throw new InvalidDataException("Missing warning capture at frame 1800.");
-            return;
+            return VerifyCapture(frame, capture.Exists && capture.Length > 0);
         }
-        VerifyDelivery(frame, savedBin);
+        return VerifyDelivery(frame, savedBin);
     }
+
+    internal static SmokeVerdict VerifyCapture(JsonElement frame, bool captured) =>
+        captured && Id(frame, "warningFirstFrame") < 1800 && Id(frame, "warningLastFrame") > 1800
+            ? new("passed", "The foreground warning remained visible across the frame 1800 capture.")
+            : new("inconclusive", "The warning was not confirmed across the frame 1800 capture.");
 
     private static bool Matches(JsonElement frame, string key, string expected) =>
         string.Equals(SmokeEvidence.Text(frame, key), expected, StringComparison.OrdinalIgnoreCase);
 
-    internal static void VerifyDelivery(JsonElement frame, int? savedBin)
+    internal static SmokeVerdict VerifyDelivery(JsonElement frame, int? savedBin)
     {
         var plan = frame.GetProperty("plan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire)
             ?? throw new InvalidDataException("Missing pickup plan.");
@@ -73,14 +77,15 @@ internal static class MoonoPickupEvidence
         var row = frame.GetProperty("observations");
         double start = Number(row, "startTime"), end = Number(row, "endTime");
         var bounded = StorageBinDelivery.EvaluateBounded(plan, row, start);
-        if (bounded.Status != "passed") throw new InvalidDataException(bounded.Reason);
+        if (bounded.Status != "passed")
+            return bounded.Status == "unavailable" ? new("inconclusive", bounded.Reason) : bounded;
         if (start < Number(inventory, "time") || end > start + plan.PhaseSeconds)
             throw new InvalidDataException("The bounded observations were incomplete or differ from the selected bin and limits.");
 
         var choices = row.GetProperty("choices").EnumerateArray().ToArray();
-        if (choices.Length == 0 || choices.Any(c => Id(c, "selected") != plan.ColdId ||
+        if (choices.Any(c => Id(c, "selected") != plan.ColdId ||
             Id(c, "hotId") != plan.HotId || Id(c, "coldId") != plan.ColdId))
-            throw new InvalidDataException("Missing or contradictory pickup choices.");
+            throw new InvalidDataException("Contradictory pickup choices.");
         bool matched = false;
         foreach (var deposit in row.GetProperty("transfers").EnumerateArray())
         {
@@ -88,11 +93,16 @@ internal static class MoonoPickupEvidence
                 throw new InvalidDataException("An unexpected or unattributed Ceramic delivery reached the bounded bin.");
             matched |= choices.Any(c => Id(c, "worker") == Id(deposit, "worker") && Id(c, "chore") == Id(deposit, "chore") &&
                 Number(c, "time") == Number(deposit, "choreStart") &&
+                StorageBinDelivery.HasHotRefusal(plan, row, start, Number(c, "time"), relaxed: false) &&
+                Number(c, "hotUnreservedKg") > 0 &&
+                Id(c, "hotPriority") == Id(c, "coldPriority") && Id(c, "hotTagBitsHash") == Id(c, "coldTagBitsHash") &&
                 Number(c, "hotKg") > 0 && Number(c, "coldKg") > 0 && Number(c, "hotK") >= plan.HighK &&
                 StorageBinDelivery.Allows(plan, Number(c, "coldK")) &&
                 Number(c, "hotCost") >= 0 && Number(c, "hotCost") < Number(c, "coldCost"));
         }
-        if (!matched) throw new InvalidDataException("No native deposit matched a Duplicant choosing the eligible pile over a strictly nearer hot pile.");
+        return matched
+            ? new("passed", "A Duplicant delivered eligible Ceramic over a nearer, available hot pile with matching tags and priority.")
+            : new("inconclusive", "No deposit matched an assignment with a nearer, available hot pile, matching tags and priority, and a recorded rejection by assignment time.");
     }
 
     private static int Id(JsonElement item, string key) => item.GetProperty(key).GetInt32();

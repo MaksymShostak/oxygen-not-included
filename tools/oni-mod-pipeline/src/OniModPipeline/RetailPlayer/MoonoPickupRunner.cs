@@ -40,16 +40,28 @@ internal static class MoonoPickupRunner
         bool closed = true;
         var passed = new List<string>();
         string? failure = null;
+        string? inconclusive = null;
         try
         {
             var product = await work.PrepareAsync(archive, mod, build, companion, companionSha, token);
             var player = await new ContentHasher().HashFileAsync(work.Executable, token);
             Write(Path.Combine(work.Evidence, "inputs.json"), new
             {
-                schemaVersion = 1, build.SourceCommit, build.ReleaseVersion, build.PrimaryOutputPath,
+                schemaVersion = 1,
+                build.SourceCommit,
+                build.ReleaseVersion,
+                build.PrimaryOutputPath,
                 receiptSha256 = Convert.ToHexStringLower(await SHA256.HashDataAsync(heldReceipt, token)),
-                product, companionSha256 = companionSha, original.Build, fixtureSha256 = original.Sha256,
-                original.ColonyIdentitySha256, game = runtime, moonoArchiveSha256 = ArchiveSha, player, stop, seconds
+                product,
+                companionSha256 = companionSha,
+                original.Build,
+                fixtureSha256 = original.Sha256,
+                original.ColonyIdentitySha256,
+                game = runtime,
+                moonoArchiveSha256 = ArchiveSha,
+                player,
+                stop,
+                seconds
             });
             using var lease = new RetailAttemptLease(Path.Combine(work.Profile, "profile.lock"));
             lease.Reconcile(null);
@@ -107,11 +119,19 @@ internal static class MoonoPickupRunner
                     closed = true;
                     lease.Clear();
                 }
-                Write(Path.Combine(evidence, "process.json"), new { attempt, stage, process.Id, process.ExitCode,
-                    armed, fetchByCell = warning, fixtureSha256 = warning ? "" : sourceSha,
-                    log = await new ContentHasher().HashFileAsync(log, token) });
+                Write(Path.Combine(evidence, "process.json"), new
+                {
+                    attempt,
+                    stage,
+                    process.Id,
+                    process.ExitCode,
+                    armed,
+                    fetchByCell = warning,
+                    fixtureSha256 = warning ? "" : sourceSha,
+                    log = await new ContentHasher().HashFileAsync(log, token)
+                });
                 if (process.ExitCode != 0) throw new InvalidDataException($"Moono {stage} exited with code {process.ExitCode}.");
-                MoonoPickupEvidence.Verify(work, frame, stage, log, runtime.Sha256, product.Sha256, companionSha, savedBin);
+                var verdict = MoonoPickupEvidence.Verify(work, frame, stage, log, runtime.Sha256, product.Sha256, companionSha, savedBin);
                 if (!warning)
                 {
                     string copy = Path.Combine(privateDirectory, "colony.sav");
@@ -130,6 +150,12 @@ internal static class MoonoPickupRunner
                         !saved.Targets.Any(t => t.Prefab == "StorageLocker" && t.SavedId == savedBin && t.LowK == 250 && t.HighK == 295))
                         throw new InvalidDataException("The private checkpoint did not preserve the colony and the selected bin's limits.");
                     Write(Path.Combine(evidence, "checkpoint.json"), saved);
+                }
+                if (verdict.Status != "passed")
+                {
+                    if (verdict.Status == "inconclusive") inconclusive = verdict.Reason;
+                    else failure = verdict.Reason;
+                    break;
                 }
                 passed.Add(stage);
                 if (stage == stop) break;
@@ -157,18 +183,28 @@ internal static class MoonoPickupRunner
                 failure += " Original fixture verification failed. " + ex.Message;
             }
         }
-        var result = new { schemaVersion = 1, scenario = "moono-pickups", stop, passed, failure, work.Evidence,
-            status = failure != null ? "failed" : stop == "reload" ? "passed" : "partial" };
+        var result = new
+        {
+            schemaVersion = 1,
+            scenario = "moono-pickups",
+            stop,
+            passed,
+            failure,
+            inconclusive,
+            work.Evidence,
+            status = failure != null ? "failed" : inconclusive != null ? "inconclusive" : stop == "reload" ? "passed" : "partial"
+        };
         Write(Path.Combine(work.Evidence, "result.json"), result);
         await output.WriteLineAsync(JsonSerializer.Serialize(result, StorageBinDelivery.Wire));
-        return failure == null ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
+        return failure == null && inconclusive == null ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
     }
 
     private static ProcessStartInfo Launch(MoonoPickupWorkspace work, string game, string log, bool warning)
     {
         var start = new ProcessStartInfo(work.Executable)
         {
-            UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(work.Executable)!
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetDirectoryName(work.Executable)!
         };
         foreach (var arg in new[] { "--game", game, "--run-home", work.Home, "--launcher", "off", "--no-forward",
                      "--splash", "none", "-screen-fullscreen", "0", "-screen-width", "1440", "-screen-height", "900",

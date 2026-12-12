@@ -26,15 +26,21 @@ The seven retail release checks still use a prepared candidate.
    Review any installation or saved-mod notices before dismissing them.
    Leave the inactive-limits dialog to the runner so it can observe and dismiss the warning.
    The runner waits for the main menu to become responsive again.
-4. Inspect the warning capture and the three stage reports under the printed evidence directory.
+4. Inspect `warning/warning-1800.png` and the three stage reports under the printed evidence directory.
+   The same foreground dialog must remain visible across the capture frame.
    The runner uses Moono's `--run-home` to stage the two Local mods, toggle only `fetch-by-cell` and load private copies.
-   It checks the nearer hot ceramic's rejection, the assigned Duplicant's actual route costs and the eligible deposit into the bin at cell `137495`.
+   It checks that the nearer hot ceramic still has unreserved mass at assignment and that both pickups have matching priorities and tag hashes.
+   Supercooled must reject the hot pile by the time the Duplicant takes the errand.
+   The runner matches that worker's actual route costs to the eligible deposit into the bin at cell `137495`.
    A fresh player loads the native checkpoint.
    The bin must already have the same limits of 250 K inclusive and 295 K exclusive before a second delivery.
    The runner removes its private home after the players exit and rechecks the original fixture digest.
 
 Use `--stop-after warning` or `--stop-after delivery` for a partial observation.
 Only a completed `reload` result and a readable warning capture qualify the pair.
+An `inconclusive` result means the observations were insufficient, for example when the route costs tie or the worker never delivers.
+Both `inconclusive` and `failed` block qualification and return a nonzero exit code.
+An out-of-range delivery, changed saved bounds or incomplete cleanup fails the run.
 This command runs the licensed player directly.
 Keep the Supercooled regression suite and both managed compatibility probes on GitHub-hosted Windows under the [testing policy](../../../AGENTS.md).
 
