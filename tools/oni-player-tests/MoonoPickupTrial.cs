@@ -386,7 +386,8 @@ namespace OniPlayerTests
             cold = FixtureCeramicPile.Find((int)plan["coldId"]!, (int)plan["coldCell"]!, world);
         }
 
-        internal void Observe(FetchChore chore, Chore.Precondition.Context context, GameObject worker, int workerId, double time)
+        internal void Observe(FetchChore chore, Chore.Precondition.Context context, GameObject worker, int workerId,
+            double time, bool hotRefusedAtAssignment)
         {
             if (hot == null || cold == null || hot.storage != null || cold.storage != null || Choices.Count >= 24) return;
             var navigator = worker.GetComponent<Navigator>();
@@ -402,6 +403,7 @@ namespace OniPlayerTests
                 ["chore"] = chore.id,
                 ["selected"] = selected.KPrefabID.InstanceID,
                 ["time"] = time,
+                ["hotRefusedAtAssignment"] = hotRefusedAtAssignment,
                 ["hotId"] = hot.KPrefabID.InstanceID,
                 ["coldId"] = cold.KPrefabID.InstanceID,
                 ["hotK"] = hot.PrimaryElement.Temperature,

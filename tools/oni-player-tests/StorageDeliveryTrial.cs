@@ -559,7 +559,8 @@ namespace OniPlayerTests
                 if (!Grid.IsValidCell(workerCell) || (t.persistence == null && Grid.WorldIdx[workerCell] != targetWorld)) return;
                 if (t.jobs.Count >= 128) { t.lost = true; return; }
                 int id = worker.GetComponent<KPrefabID>().InstanceID;
-                t.pickupRoute?.Observe(__instance, context, worker, id, Now);
+                // Multiple callbacks can share one game-clock timestamp. Snapshot the refusal now.
+                t.pickupRoute?.Observe(__instance, context, worker, id, Now, t.hotRefused);
                 var selected = t.phase == "bounded" && t.sweeps != null ? t.sweeps.BeginJob(__instance, context, id) : (0, -1);
                 t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2, t.persistence == null ? null : worker, Grid.WorldIdx[workerCell]);
             }

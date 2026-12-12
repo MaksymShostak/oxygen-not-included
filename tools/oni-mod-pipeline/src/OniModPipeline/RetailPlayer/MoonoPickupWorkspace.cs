@@ -167,7 +167,10 @@ internal sealed class MoonoPickupWorkspace
     {
         SmokeWorkspace.CheckPath(source);
         SmokeWorkspace.CheckPath(target);
-        File.Copy(source, target);
+        // A protected source must not leave a read-only copy that Windows cannot remove.
+        using var input = File.OpenRead(source);
+        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        input.CopyTo(output);
     }
 
     internal static void Write(string path, object record)

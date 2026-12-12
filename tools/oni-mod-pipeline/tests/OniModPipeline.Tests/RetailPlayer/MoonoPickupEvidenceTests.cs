@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
@@ -14,6 +15,7 @@ public sealed class MoonoPickupEvidenceTests
     [Arguments("different-priority", "inconclusive")]
     [Arguments("different-tags", "inconclusive")]
     [Arguments("late-refusal", "inconclusive")]
+    [Arguments("later-in-same-tick", "inconclusive")]
     [Arguments("idle", "inconclusive")]
     [Arguments("missing-choice", "inconclusive")]
     [Arguments("wrong-worker", "inconclusive")]
@@ -43,6 +45,7 @@ public sealed class MoonoPickupEvidenceTests
             new { worker = trial == "wrong-worker" ? 9 : 77, chore = 810, time = 101,
                 hotId = plan.HotId, coldId = plan.ColdId, selected = trial == "wrong-source" ? plan.HotId : plan.ColdId,
                 hotUnreservedKg = trial == "reserved-nearer-pile" ? 0 : 1000,
+                hotRefusedAtAssignment = trial != "later-in-same-tick",
                 hotPriority = 5, coldPriority = trial == "different-priority" ? 6 : 5,
                 hotTagBitsHash = -109, coldTagBitsHash = trial == "different-tags" ? 109 : -109,
                 hotCost = trial == "cost-tie" ? 130 : 110, coldCost = 130, hotK = 335, coldK = 270, hotKg = 1000, coldKg = 1000 }
@@ -78,5 +81,23 @@ public sealed class MoonoPickupEvidenceTests
     {
         var frame = JsonSerializer.SerializeToElement(new { warningFirstFrame = first, warningLastFrame = last });
         await Assert.That(MoonoPickupEvidence.VerifyCapture(frame, captured).Status).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task PrivateCopyOfProtectedSaveCanBeDeletedWithoutChangingOriginal()
+    {
+        using var directory = new TemporaryDirectory();
+        string source = directory.GetPath("protected.sav"), copy = directory.GetPath("colony.sav");
+        File.WriteAllText(source, "original colony");
+        File.SetAttributes(source, File.GetAttributes(source) | FileAttributes.ReadOnly);
+
+        MoonoPickupWorkspace.Copy(source, copy);
+
+        await Assert.That(File.ReadAllText(copy)).IsEqualTo("original colony");
+        await Assert.That(new FileInfo(copy).IsReadOnly).IsFalse();
+        File.Delete(copy);
+        await Assert.That(File.Exists(copy)).IsFalse();
+        await Assert.That(new FileInfo(source).IsReadOnly).IsTrue();
+        await Assert.That(File.ReadAllText(source)).IsEqualTo("original colony");
     }
 }

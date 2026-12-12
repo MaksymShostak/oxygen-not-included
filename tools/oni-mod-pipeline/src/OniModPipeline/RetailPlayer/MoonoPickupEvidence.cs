@@ -92,7 +92,7 @@ internal static class MoonoPickupEvidence
             if (SmokeEvidence.Text(deposit, "assignmentPhase") != "bounded" || Id(deposit, "source") != plan.ColdId)
                 throw new InvalidDataException("An unexpected or unattributed Ceramic delivery reached the bounded bin.");
             matched |= choices.Any(c => Id(c, "worker") == Id(deposit, "worker") && Id(c, "chore") == Id(deposit, "chore") &&
-                Number(c, "time") == Number(deposit, "choreStart") &&
+                Number(c, "time") == Number(deposit, "choreStart") && c.GetProperty("hotRefusedAtAssignment").GetBoolean() &&
                 StorageBinDelivery.HasHotRefusal(plan, row, start, Number(c, "time"), relaxed: false) &&
                 Number(c, "hotUnreservedKg") > 0 &&
                 Id(c, "hotPriority") == Id(c, "coldPriority") && Id(c, "hotTagBitsHash") == Id(c, "coldTagBitsHash") &&
