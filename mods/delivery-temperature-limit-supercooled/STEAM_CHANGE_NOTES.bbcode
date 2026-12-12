@@ -1,67 +1,24 @@
-[h3]Universal Translators and Calibrated Thermometers[/h3]
+[h3]The Thermometer Is Off Duty[/h3]
 
-Colony broadcast update: Meep's attempt to explain temperature limits to Nisbet by waving a red-hot Obsidian boulder has been judged "informative, but unnecessarily hazardous."
+[b]Requires Oxygen Not Included build 766861 or later.[/b]
 
-This update adds translations, rebuilds Options and the temperature controls, and removes repeated inventory scans from delivery checks. The Sleet Wheat has cautiously withdrawn its complaint.
+If another mod takes over pickup selection, Supercooled now warns you that [b]delivery temperature limits are off[/b] and lets you return to the main menu. Previously, a handled compatibility conflict could open ONI's crash dialog.
 
-[b]Before Updating:[/b] Requires the November Quality of Life update, build [b]764025[/b] or later. Update older game installations before installing this release.
+[b]Protect your colony save[/b]
 
-[b]Changes[/b]
+Make a copy before continuing. Saving over the original while limits are inactive can erase the limits you set on buildings.
+
+[b]Using Moono Tweaks?[/b]
 [list]
-[*] [b]The Printing Pod Has Been Studying:[/b] Added 18 translation catalogs covering Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Italian, Japanese, Korean, Polish, Brazilian Portuguese, Spanish, Thai, Turkish, Ukrainian, and Vietnamese. The Portuguese locale alias uses Brazilian Portuguese too. Text follows ONI's selected language, including failure warnings.
-
-[*] [b]Rebuilt Mod Options:[/b] Construction settings and resource warnings have dedicated sections. Temperatures follow ONI's °C, °F, or K setting. Construction fields appear only when enabled; switching the option off and on preserves your edits. [b]Restore defaults[/b] changes the draft; [b]Save settings[/b] saves it. Option changes require restarting ONI; cancelling leaves saved settings alone. The mod bundles the updated PLib options library for the November Quality of Life update.
-
-[*] [b]Thermo Sensor-Style Temperature Controls:[/b] The side-screen has a distinct [b]Delivery Temperature Limit[/b] header, independent [b]At least[/b] and [b]Below[/b] fields, external unit labels, and [b]Clear[/b]. The lower boundary is included; the upper is excluded. Equal boundaries warn that nothing can match; reversed boundaries and invalid numbers are rejected. Nisbet's "close enough" exemption has been revoked.
-
-[*] [b]Help Without the Wall of Text:[/b] The [b]?[/b] control explains the current range and boundaries on hover or keyboard focus, and can be pinned open. Only warnings and errors remain beneath the fields.
-
-[*] [b]The Camera Has Been Released:[/b] Temperature fields capture shortcuts only while you are editing. Tab moves between controls, Enter commits a field edit, and Escape cancels it. Outside editing, WASD panning, Space to pause, and normal game shortcuts remain available; consecutive numeric keystrokes no longer open unrelated menus. Duplicants may still sprint towards magma, but you can once again pan over in time to witness the decision.
-
-[*] [b]Less Asteroid Staring:[/b] Delivery checks use each building's configured range directly. The optional temperature-aware [b]Lacks Resources[/b] warning reuses collected resource amounts; disabling it skips its temperature inventory tracking while keeping delivery filtering. Planetoids and rockets use the same approach. Neither needs an asteroid census whenever Nisbet picks up a rock.
-
-[*] [b]Clean State Between Colonies:[/b] Temporary temperature-tracking data is cleared when leaving or changing colonies. Saved temperature limits and mod settings are retained. Storage Bins from abandoned colonies have therefore lost their ability to haunt new ones.
-
-[*] [b]Fast Track Compatibility:[/b] Support is best-effort. Fast Track Beta 0.18.6.0 relies on older game APIs for its default pickup and reachability options. Leave Fast Track disabled with the November Quality of Life update. A working settings combination still needs in-game verification. Delivery Temperature Limit runs on its own. An unsupported active replacement can prevent temperature enforcement from starting.
-
-[*] [b]Local Support Reports:[/b] [b]Report a bug...[/b] keeps your Options edits and opens a separate reporting screen. Reports identify the running ONI build and redact known private paths from mod metadata. Standard reports skip [i]Player.log[/i]. [b]Include game log (optional)[/b] adds a bounded, redacted excerpt and shows whether it was included, shortened or unavailable. Review it before sharing. [b]Continue to GitHub[/b] opens a fresh issue summary with your log-sharing choice. The report records summary shortening and stays local until you attach it.
+[*] Turn off [b]Fetch checks by pile[/b] in Moono Tweaks. Leave Supercooled enabled.
+[*] Restart ONI and load the copy.
+[*] Check the saved limits on your buildings before continuing.
 [/list]
 
-[b]Fixes[/b]
+I checked this workaround on ONI build 766861 with Moono v2026.12.09.02. A Duplicant walked past a nearer pile of hot Ceramic, delivered the cooler Ceramic, then did it again after reloading the save. The Sleet Wheat has withdrawn its request for a blast door.
+
+[b]Other compatibility fixes[/b]
 [list]
-
-[*] [b]Sweep errands[/b] now check the pickup against each bin's limits. If the first bin rejects a hot rock, the sweep can continue to the next eligible bin.
-
-[*] [b]Storage availability[/b] now combines the temperature ranges of reachable bins requesting the same material, even when ONI groups different filters together. Each parent world tracks its own ranges.
-
-[*] [b]Carpooling Now Checks the Thermometer:[/b] Fixed a delivery-batching bug inherited from the original Delivery Temperature Limit mod. Bundled deliveries checked only the first destination, so a picky Storage Bin could receive whatever a relaxed neighbour accepted, even when configured to accept nothing. Deliveries are now bundled only when every destination would accept the load. Duplicants may make an extra trip; they have been told it counts as cardio.
-
-[*] [b]Blueprint Thermometer Reports for Duty:[/b] Fixed the build menu's temperature controls being skipped when screens loaded in an unexpected order. If the controls miss initial setup, they now appear when you first select a building.
-
-[*] [b]The Controls Remember Their Shift:[/b] Fixed missing temperature side-screens on eligible buildings when loading existing saves, temperature-input initialisation crashes, and an Options-button failure. Your Refrigerator should no longer need a formal invitation to display its thermometer after a reload.
-
-[*] [b]Broken Thermometers Announce Themselves:[/b] Added error handling for the mod's delivery checks and temperature controls. Errors caught by these checks are recorded and reported to the player. Gameplay errors disable temperature enforcement until you restart ONI; controls-only errors disable the editor until restart. Saved limits are retained.
+[*] Supercooled recognises the held-item check in [b]Grip Now Included 1.2.0[/b]. Grip can keep held items out of fetch errands while Supercooled checks the temperature of other pickups.
+[*] If a conflict appears when loading a colony, Supercooled warns you there too. If ONI is busy showing another dialog, the warning waits until it can be displayed.
 [/list]
-
-[b]Existing Colonies[/b]
-[list]
-[*] [b]Your Bins Remember:[/b] Saved building and construction-site temperature limits are retained. With the November Quality of Life update, [b]Copy Settings[/b] transfers both temperature limits to the receiving building. Copying from a building with cleared limits clears the receiver's limits too.
-
-[*] [b]Old Thermometers, Missing Labels:[/b] Older custom construction defaults did not record which temperature unit they used. Options may ask you to confirm whether those values meant °C, °F, or K before saving the updated settings. Saved defaults then use Kelvin internally so changing display units does not reinterpret them. Please check the labels; 45 K is a bold choice for the next bedroom.
-
-[*] [b]New Defaults Apply to New Blueprints:[/b] Changing construction defaults does not rewrite existing construction-site limits. Options are shared across colonies; buildings retain individual temperature controls.
-[/list]
-
-[b]Compatibility Notes[/b]
-[list]
-[*] If compatibility checks cannot provide temperature-aware resource warnings, the game keeps its normal [b]Lacks Resources[/b] calculation and your preference is retained. Delivery filtering can remain active independently. Options shows a notice when these warnings are unavailable.
-[/list]
-
-[b]Known Issues[/b]
-[list]
-[*] Duplicants still have opinions about which rock is nearest. Temperature was the only behaviour approved for this maintenance window.
-[/list]
-
-Automated checks exercised Copy Settings, sweep errands, and storage availability against the game assemblies from the November Quality of Life update.
-
-Every colony remains its own lovingly overcomplicated thermodynamic incident. No Duplicants were asked to benchmark molten tungsten.
