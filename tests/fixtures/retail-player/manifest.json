@@ -50,10 +50,10 @@
     {
       "id": "proto-current",
       "file": "Proto-current.sav",
-      "producerBuild": 764961,
+      "producerBuild": 766861,
       "saveFormat": "7.39",
-      "bytes": 7820287,
-      "sha256": "e4345b0ccea3a1fdc54d6179324bb41ade5fa984b4e0dec71b8b87f3c70b08ba",
+      "bytes": 9245122,
+      "sha256": "955aee3a2f5a25ec238d02b2c0431cc963ff0abb43c540e352ff48bc5f1e5357",
       "dlcIds": [
         "EXPANSION1_ID",
         "DLC2_ID",

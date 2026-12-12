@@ -1,5 +1,5 @@
 schema-version = 1
-retail-fixture-manifest-sha256 = "5bd430e7e7e19d599b75ea201192750fbe1cd47fd30a052651d20ab9929f3e4a"
+retail-fixture-manifest-sha256 = "9b311e5a72c8d42b23ed4e58ba9009b0b955820f6fb86ac3c44b8fc3c8f87d93"
 
 [catalogs]
 directory = "translations"
