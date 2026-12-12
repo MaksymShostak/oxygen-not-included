@@ -235,6 +235,13 @@ internal sealed record CandidateLayout
         return false;
     }
 
+    /// <summary>Render a final path relative to this run. Reject the run itself and paths outside it.</summary>
+    internal string GetPortablePath(string finalPath)
+    {
+        EnsureStrictDescendant(CandidateDirectory, finalPath);
+        return Path.GetRelativePath(CandidateDirectory, finalPath).Replace(Path.DirectorySeparatorChar, '/');
+    }
+
     internal string GetStagingPath(string stagingDirectory, string finalPath)
     {
         if (!IsOwnedTransientSibling(stagingDirectory) ||

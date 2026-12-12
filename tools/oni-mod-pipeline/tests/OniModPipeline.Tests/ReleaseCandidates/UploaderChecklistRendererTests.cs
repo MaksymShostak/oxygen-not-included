@@ -38,10 +38,12 @@ public sealed class UploaderChecklistRendererTests
         remote.Preview = [.. preview, 1];
         string changed = await Refresh();
         await Assert.That(changed).Contains("Select Update Preview Image", StringComparison.Ordinal);
-        await Assert.That(changed).Contains(Path.Combine(fixture.Layout.WorkshopListingDirectory, "preview.png"), StringComparison.Ordinal);
+        await Assert.That(changed).Contains("`workshop-listing/preview.png`", StringComparison.Ordinal);
+        await Assert.That(changed).DoesNotContain(fixture.ArtifactsDirectory, StringComparison.Ordinal);
         remote.Preview = null;
         string unavailable = await Refresh();
         await Assert.That(unavailable).Contains("Automatic preview comparison was unavailable", StringComparison.Ordinal);
+        await Assert.That(unavailable).Contains("`workshop-listing/preview.png`", StringComparison.Ordinal);
         remote.Preview = preview;
         await Assert.That(await Refresh()).IsEqualTo(matched);
 
@@ -92,7 +94,7 @@ public sealed class UploaderChecklistRendererTests
         await Assert.That(checklist).Contains("[ ] Paragraphs, blank lines, ---, headings, and [list] blocks remain separate after paste.", StringComparison.Ordinal);
         await Assert.That(checklist).Contains($"[ ] Change notes come from `{candidate.Layout.ChangeNotesPath}`.", StringComparison.Ordinal);
         await Assert.That(checklist).Contains($"[ ] Preview comes from `{Path.Combine(candidate.Layout.WorkshopListingDirectory, "preview.png")}`.", StringComparison.Ordinal);
-        await Assert.That(checklist).Contains("[ ] Title, mod types, tags, and DLC compatibility match release-summary.md.", StringComparison.Ordinal);
+        await Assert.That(checklist).Contains($"[ ] Title, mod types, tags, and DLC compatibility match `{candidate.Layout.ReleaseSummaryPath}`.", StringComparison.Ordinal);
         await Assert.That(checklist).Contains("[ ] The final form has been reviewed immediately before Publish.", StringComparison.Ordinal);
         await Assert.That(checklist).EndsWith("Publish is a deliberate authenticated human action. ONI Mod Pipeline does not perform or record it.\n", StringComparison.Ordinal);
         await Assert.That(checklist).DoesNotContain("Publication remains blocked", StringComparison.Ordinal);

@@ -7,6 +7,7 @@ using System.Text;
 
 namespace MaksymShostak.OniModPipeline.ReleaseCandidates;
 
+/// <summary>Both documents use the candidate state and current run's layout for every handoff path.</summary>
 internal sealed record ReleaseDocumentContext(
     OniMetadata Metadata,
     CandidateLayout Layout,
@@ -20,9 +21,25 @@ internal sealed record ReleaseDocumentContext(
     AcceptanceTestResults? AcceptanceResults = null,
     IReadOnlyDictionary<string, bool>? AutomatedTestRequirements = null)
 {
-    internal string PreviewPath => Path.Combine(
-        Layout.WorkshopListingDirectory,
-        Path.GetFileName(Listing.PreviewPath));
+    private bool Ready => State == ReleaseCandidateState.ReadyForUpload;
+
+    internal string PathGuidance => Ready
+        ? $"Candidate: `{Layout.CandidateDirectory}`. Use these paths only after successful verification here. Verify again after any move."
+        : $"Paths are relative to the run directory `{Layout.RunId}`. Publication remains blocked until candidate state is ready-for-upload.";
+
+    internal string ContentDirectory => DisplayPath(Layout.WorkshopContentDirectory);
+    internal string ListingDirectory => DisplayPath(Layout.WorkshopListingDirectory);
+    internal string DescriptionPath => DisplayPath(Layout.DescriptionPath);
+    internal string ChangeNotesPath => DisplayPath(Layout.ChangeNotesPath);
+    internal string SummaryPath => DisplayPath(Layout.ReleaseSummaryPath);
+
+    // Preparation supplies staged files. Only their filenames survive promotion to these layout directories.
+    internal string PreviewPath => DisplayPath(Path.Combine(Layout.WorkshopListingDirectory, Path.GetFileName(Listing.PreviewPath)));
+
+    internal string TestReportPath(AutomatedTestResult test) =>
+        DisplayPath(Path.Combine(Layout.AutomatedTestResultsDirectory, Path.GetFileName(test.TrxPath)));
+
+    private string DisplayPath(string finalPath) => Ready ? finalPath : Layout.GetPortablePath(finalPath);
 }
 
 internal static class ReleaseSummaryRenderer
@@ -39,6 +56,7 @@ internal static class ReleaseSummaryRenderer
         builder.AppendLine($"- Version: `{context.Metadata.Version}`");
         builder.AppendLine($"- Repository commit: `{context.Provenance.RepositoryCommit}`");
         builder.AppendLine($"- Release-content digest: `{context.ContentManifest.ContentDigest}`");
+        builder.AppendLine($"- {context.PathGuidance}");
         builder.AppendLine(
             $"- Prepared at (UTC): `{context.Provenance.PreparedAtUtc.ToString("O", CultureInfo.InvariantCulture)}`");
         builder.AppendLine($"- Build status: `{(context.Provenance.SourceBytesUnchanged ? "passed" : "failed")}`");
@@ -68,7 +86,7 @@ internal static class ReleaseSummaryRenderer
                 builder.AppendLine(
                     $"| {EscapeTable(test.TestProjectId)} | {(required ? "yes" : "no")} | " +
                     $"{(test.Passed ? "passed" : "failed")} | " +
-                    $"`{MapToFinalCandidatePath(context, test.TrxPath)}` |");
+                    $"`{context.TestReportPath(test)}` |");
             }
         }
 
@@ -116,10 +134,10 @@ internal static class ReleaseSummaryRenderer
         builder.AppendLine();
         builder.AppendLine("## ONI Uploader handoff");
         builder.AppendLine();
-        builder.AppendLine($"- Update Data directory: `{context.Layout.WorkshopContentDirectory}`");
-        builder.AppendLine($"- Listing directory: `{context.Layout.WorkshopListingDirectory}`");
-        builder.AppendLine($"- Description: `{context.Layout.DescriptionPath}`");
-        builder.AppendLine($"- Change notes: `{context.Layout.ChangeNotesPath}`");
+        builder.AppendLine($"- Update Data directory: `{context.ContentDirectory}`");
+        builder.AppendLine($"- Listing directory: `{context.ListingDirectory}`");
+        builder.AppendLine($"- Description: `{context.DescriptionPath}`");
+        builder.AppendLine($"- Change notes: `{context.ChangeNotesPath}`");
         builder.AppendLine($"- Preview: `{context.PreviewPath}`");
         builder.AppendLine(
             $"- Preview format and size: `{context.Listing.Preview.Format}`, `{context.Listing.Preview.ByteLength.ToString(CultureInfo.InvariantCulture)} bytes`");
@@ -153,12 +171,4 @@ internal static class ReleaseSummaryRenderer
         value.Replace("|", "\\|", StringComparison.Ordinal)
             .Replace("\r", " ", StringComparison.Ordinal)
             .Replace("\n", " ", StringComparison.Ordinal);
-
-    private static string MapToFinalCandidatePath(
-        ReleaseDocumentContext context,
-        string stagedPath)
-    {
-        var fileName = Path.GetFileName(stagedPath);
-        return Path.Combine(context.Layout.AutomatedTestResultsDirectory, fileName);
-    }
 }

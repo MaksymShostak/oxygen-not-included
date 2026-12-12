@@ -1,7 +1,7 @@
 # Preparing ONI mod releases
 
 Prepare one immutable candidate from reviewed, committed source.
-Use the same candidate directory for installation, acceptance and the manual ONI Uploader handoff.
+Keep the same run ID and release-content digest through installation, acceptance and the manual ONI Uploader handoff.
 
 | Where you are in the release | Continue here                                                                                                                                                           |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -139,10 +139,10 @@ The candidate separates uploadable content from lifecycle evidence:
 
 Before installing, open these generated files:
 
-- `release-evidence/release-summary.md` for the version, commit, digest, build, tests, tags, DLC compatibility, and absolute handoff paths;
+- `release-evidence/release-summary.md` for the version, commit, digest, build, tests, tags, DLC compatibility, and paths relative to the run directory;
 - `release-evidence/release-content-manifest.json` for every content path, byte length, SHA-256, role, and canonical digest;
 - `release-evidence/acceptance-test-plan.json` for the immutable checks and their evidence sources; and
-- `release-evidence/uploader-checklist.md` for the current lifecycle state and exact final form mappings.
+- `release-evidence/uploader-checklist.md` for the current lifecycle state and form mappings.
 
 Confirm that the candidate identifies the intended commit and version, contains only the intended runtime and listing files, reports every required automated test as passed, and remains in `awaiting-acceptance` before installation.
 
@@ -160,6 +160,21 @@ dotnet test --project mods/delivery-temperature-limit-supercooled/Tests/Delivery
 Retain the TRX outside the candidate under its run ID and content digest.
 Require a passing `ExactReleaseCandidate` package row whose captured output identifies that run ID, source commit and content digest.
 The preparation TRX describes the earlier build and remains part of the original evidence.
+
+### Inspect a transferred candidate
+
+Extract the full `release-candidates/<static-id>/<version>/<run-id>` hierarchy under the receiving artifact root.
+Keep the original exact-package TRX separately outside the candidate.
+Set `$candidate` to the absolute path of the extracted run directory.
+The preparation command's absolute path belongs to the machine that created the run.
+Resolve both documents' relative paths from `$candidate`, one level above `release-evidence`.
+Disregard absolute paths in older copies and leave the indexed documents untouched.
+
+Before any lifecycle write, compare the run ID, source commit, manifest and content digest with the retained record.
+Check the full inventory for missing or extra files and verify every indexed file's length and SHA-256 against `release-readiness-report.json`.
+For Delivery Temperature Limit, use the retained content digest and external TRX hash to [recheck the downloaded pair](testing-in-the-retail-player.md#recheck-listing-and-log-evidence-offline).
+Stop if the original report is missing or any comparison fails.
+The package check leaves the candidate in its existing state and grants no upload permission.
 
 ## Map candidate areas to the Uploader correctly
 
@@ -197,7 +212,7 @@ ONI Mod Pipeline can detect duplicate subscribed copies and report `ONIP2005`, b
 
 ## Install the exact candidate once
 
-Pass the exact directory printed by `prepare-release`:
+Pass the absolute path of the inspected run directory on this machine:
 
 ```text
 oni-mod-pipeline install --candidate <exact-candidate-directory> --target local
@@ -215,6 +230,9 @@ Candidate installation:
 The receipt records the candidate identity, content digest, target, absolute destination, installation time, and successful installed-file verification.
 A candidate may receive only one installation receipt.
 If a receipt already exists, installation fails before changing the destination.
+Moving the candidate leaves the recorded installation fixed.
+If the verifier cannot check that exact installation, stop the handoff.
+Never retarget the receipt or substitute a different Local or Dev installation.
 
 ## Collect retail gameplay evidence
 
@@ -337,11 +355,16 @@ It derives one lifecycle state:
 | `verification-failed` | Evidence or content is missing, inconsistent, unsafe, or tampered.                       | Preserve the candidate and diagnose the exact failure. An irreversible invalidation cannot be rehabilitated.  |
 
 Only `ready-for-upload` exits successfully.
-Each verification refreshes the handoff documents.
+The verifier checks the prior evidence index before refreshing the following files in order.
 
 - `release-evidence/release-summary.md`;
 - `release-evidence/uploader-checklist.md`; and
 - `release-evidence/release-readiness-report.json`.
+
+The three replacements are separate operations.
+If verification fails or stops midway, disregard any visible ready checklist.
+Check the recorded state and index before retrying and preserve any mismatch for diagnosis.
+Never repair the index in place or retry an irreversibly invalidated run.
 
 Run verification immediately before the final Uploader handoff.
 The candidate digest identifies the same immutable bytes across runs.
@@ -351,7 +374,10 @@ If another verification holds the lock, retry after it finishes.
 
 ## Complete the manual Uploader handoff
 
-Open the candidate's generated `uploader-checklist.md` and check each item against the visible authenticated form:
+Use only the checklist and summary from a successful `ready-for-upload` verification at the current location.
+Both documents now provide absolute paths on the verifying machine.
+After any move, repeat the transfer checks and verify again before using those paths.
+Open the freshly verified `release-evidence/uploader-checklist.md` and check each item against the visible authenticated form:
 
 - [ ] Candidate state is `ready-for-upload`.
 - [ ] **Update Data** points exactly to the candidate's `workshop-content` directory.

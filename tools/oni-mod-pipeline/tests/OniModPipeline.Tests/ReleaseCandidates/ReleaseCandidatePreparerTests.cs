@@ -158,8 +158,8 @@ public sealed class ReleaseCandidatePreparerTests
         await Assert.That(evidencePaths).DoesNotContain("release-evidence/release-readiness-report.json");
 
         var summary = await File.ReadAllTextAsync(fixture.Layout.ReleaseSummaryPath);
-        await Assert.That(summary).Contains(fixture.Layout.WorkshopContentDirectory, StringComparison.Ordinal);
-        await Assert.That(summary).Contains(fixture.Layout.DescriptionPath, StringComparison.Ordinal);
+        await Assert.That(summary).Contains("`workshop-content`", StringComparison.Ordinal);
+        await Assert.That(summary).Contains("`workshop-listing/description.bbcode`", StringComparison.Ordinal);
         await Assert.That(summary).Contains(result.Value.ContentManifest.ContentDigest, StringComparison.Ordinal);
         await Assert.That(summary).Contains("awaiting-acceptance", StringComparison.Ordinal);
         await Assert.That(summary).Contains("tweaks", StringComparison.Ordinal);
@@ -167,10 +167,10 @@ public sealed class ReleaseCandidatePreparerTests
 
         var checklist = await File.ReadAllTextAsync(fixture.Layout.UploaderChecklistPath);
         await Assert.That(checklist).Contains("Publication remains blocked until candidate state is ready-for-upload.", StringComparison.Ordinal);
-        await Assert.That(checklist).Contains(fixture.Layout.WorkshopContentDirectory, StringComparison.Ordinal);
-        await Assert.That(checklist).Contains(fixture.Layout.DescriptionPath, StringComparison.Ordinal);
-        await Assert.That(checklist).Contains(fixture.Layout.ChangeNotesPath, StringComparison.Ordinal);
-        await Assert.That(checklist).Contains(Path.Combine(fixture.Layout.WorkshopListingDirectory, "preview.png"), StringComparison.Ordinal);
+        await Assert.That(checklist).Contains("`workshop-content`", StringComparison.Ordinal);
+        await Assert.That(checklist).Contains("`workshop-listing/description.bbcode`", StringComparison.Ordinal);
+        await Assert.That(checklist).Contains("`workshop-listing/change-notes.bbcode`", StringComparison.Ordinal);
+        await Assert.That(checklist).Contains("`workshop-listing/preview.png`", StringComparison.Ordinal);
 
         await Assert.That(fixture.Trace.Where(step => PreparationFixture.MajorSteps.Contains(step)).ToArray()).IsEquivalentTo(new[]
             {

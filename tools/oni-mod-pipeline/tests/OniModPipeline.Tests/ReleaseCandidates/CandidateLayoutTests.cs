@@ -5,6 +5,19 @@ namespace MaksymShostak.OniModPipeline.Tests.ReleaseCandidates;
 public sealed class CandidateLayoutTests
 {
     [Test]
+    public async Task GetPortablePath_RequiresAFinalPathInsideThisRun()
+    {
+        using var root = new TemporaryDirectory();
+        var layout = CandidateLayout.Create(root.Path, "Example.Mod", "1.0.0", "20260827T140302.1234567Z-0123456789abcdef");
+        await Assert.That(layout.GetPortablePath(layout.DescriptionPath)).IsEqualTo("workshop-listing/description.bbcode");
+        await Assert.That(() => layout.GetPortablePath(layout.CandidateDirectory)).ThrowsExactly<InvalidOperationException>();
+        await Assert.That(() => layout.GetPortablePath(Path.Combine(layout.CandidateDirectory, "..", "other-run")))
+            .ThrowsExactly<InvalidOperationException>();
+        await Assert.That(() => layout.GetPortablePath(layout.CreateTransientSiblingPath("staging", Guid.NewGuid())))
+            .ThrowsExactly<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task Create_WhenSegmentsAreValid_DerivesEveryCandidateAndEvidencePath()
     {
         using var temporaryDirectory = new TemporaryDirectory();

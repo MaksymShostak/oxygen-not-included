@@ -12,28 +12,21 @@ internal static class UploaderChecklistRenderer
         var builder = new StringBuilder();
         builder.AppendLine("# ONI Uploader checklist");
         builder.AppendLine();
-        builder.AppendLine($"Candidate: `{context.Layout.CandidateDirectory}`");
+        builder.AppendLine(context.PathGuidance);
         builder.AppendLine($"Content digest: `{context.ContentManifest.ContentDigest}`");
         builder.AppendLine($"Current state: `{context.State.ToCanonicalName()}`");
         builder.AppendLine();
-        if (context.State != ReleaseCandidateState.ReadyForUpload)
-        {
-            builder.AppendLine(
-                "Publication remains blocked until candidate state is ready-for-upload.");
-            builder.AppendLine();
-        }
-
         builder.AppendLine("[ ] Candidate state is ready-for-upload.");
         builder.AppendLine(
-            $"[ ] Update Data points exactly to `{context.Layout.WorkshopContentDirectory}`.");
+            $"[ ] Update Data points exactly to `{context.ContentDirectory}`.");
         builder.AppendLine(
             "[ ] The displayed data path is not the mutable Dev/Local test directory.");
         builder.AppendLine(
-            $"[ ] Description comes from `{context.Layout.DescriptionPath}`.");
+            $"[ ] Description comes from `{context.DescriptionPath}`.");
         builder.AppendLine(
             "[ ] Paragraphs, blank lines, ---, headings, and [list] blocks remain separate after paste.");
         builder.AppendLine(
-            $"[ ] Change notes come from `{context.Layout.ChangeNotesPath}`.");
+            $"[ ] Change notes come from `{context.ChangeNotesPath}`.");
         if (item == null)
             builder.AppendLine($"[ ] Preview comes from `{context.PreviewPath}`.");
         else if (status == PublishedPreviewStatus.Differs)
@@ -41,7 +34,7 @@ internal static class UploaderChecklistRenderer
         else if (status == PublishedPreviewStatus.Unknown)
             builder.AppendLine($"[ ] Automatic preview comparison was unavailable for item `{item}`. Compare the published image with `{context.PreviewPath}` before deciding whether to select Update Preview Image.");
         builder.AppendLine(
-            "[ ] Title, mod types, tags, and DLC compatibility match release-summary.md.");
+            $"[ ] Title, mod types, tags, and DLC compatibility match `{context.SummaryPath}`.");
         builder.AppendLine(
             "[ ] The final form has been reviewed immediately before Publish.");
         builder.AppendLine();
