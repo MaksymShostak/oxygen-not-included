@@ -12,9 +12,13 @@ public sealed class WorkshopBuildDeclarationContractTests
     private const string PreviousNotes = "[b]Before Updating:[/b] Requires the November Quality of Life update, build [b]764025[/b] or later. Update older game installations before installing this release.\n";
     private const string History = "I checked this workaround on ONI build 764025 with Moono.\n";
     private const string HistoryAndDependency = "I tested on ONI build 764025 with an add-on that requires Moono 1.0 or later.\n";
+    private const string ListedStale = "[list]\n[*] [b]Requires Oxygen Not Included build 764025 or later.[/b]\n[/list]\n";
+    private const string ListedCurrent = "[list]\n[*] [b]Requires Oxygen Not Included build 766861 or later.[/b]\n[/list]\n";
+    private static readonly Regex PresentationTags = new(
+        @"\[(?:\*|/?(?:b|i|u|strike|spoiler|h[123]|list|quote|url)|url=[^\]\r\n]*)\]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MinimumBuildDeclaration = new(
-        @"^(?:\[b\]Before Updating:\[/b\] )?(?:\[b\])?Requires (?:Oxygen Not Included build|the November Quality of Life update, build) " +
-        @"(?:[0-9]+|\[b\][0-9]+\[/b\]) or later\.(?:\[/b\])?(?:$|\s)",
+        @"^(?:Before Updating:\s+)?Requires (?:Oxygen Not Included build|the November Quality of Life update, build) [0-9]+ or later\.(?:$|\s)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     [Test]
@@ -31,6 +35,8 @@ public sealed class WorkshopBuildDeclarationContractTests
     [Arguments(Current + PreviousDescription, Current, 766861, "about.bbcode")]
     [Arguments(Current, Current + PreviousNotes, 766861, "update.bbcode")]
     [Arguments(PreviousDescription, PreviousNotes, 766861, "about.bbcode,update.bbcode")]
+    [Arguments(Current, Current + ListedStale, 766861, "update.bbcode")]
+    [Arguments(Current, ListedCurrent, 766861, "update.bbcode")]
     public async Task WorkshopInputs_RequireOneCurrentDeclarationPerFile(
         string description, string notes, int minimumSupportedBuild, string invalidFiles)
     {
@@ -82,8 +88,8 @@ public sealed class WorkshopBuildDeclarationContractTests
         var invalid = new List<string>();
         for (int i = 0; i < paths.Length; i++)
         {
-            // Count the two known requirement forms without interpreting historical prose.
-            var declarations = File.ReadLines(paths[i]).Where(line => MinimumBuildDeclaration.IsMatch(line.Trim()));
+            // Count the two known requirement forms through presentation markup and compare the original line.
+            var declarations = File.ReadLines(paths[i]).Where(line => MinimumBuildDeclaration.IsMatch(PresentationTags.Replace(line, "").Trim()));
             if (!declarations.SequenceEqual([expected]))
                 invalid.Add(sources[i]);
         }
