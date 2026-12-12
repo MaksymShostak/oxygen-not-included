@@ -19,7 +19,7 @@ public sealed class WorkshopBuildDeclarationContractTests
         @"\[(?:(?<boundary>\*|/?(?:h[123]|list|quote|hr))|/?(?:b|i|u|strike|spoiler|url)|url=[^\]\r\n]*)\]",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MinimumBuildDeclaration = new(
-        @"^(?:Before Updating:\s+)?Requires (?:Oxygen Not Included build|the November Quality of Life update, build) [0-9]+ or later\.(?:$|\s)",
+        @"\bRequires (?:Oxygen Not Included build|the November Quality of Life update, build) [0-9]+ or later\.(?:$|\s)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     [Test]
@@ -40,6 +40,7 @@ public sealed class WorkshopBuildDeclarationContractTests
     [Arguments(Current, ListedCurrent, 766861, "update.bbcode")]
     [Arguments(Current, Current + ConsecutiveItems, 766861, "update.bbcode")]
     [Arguments(Current, Current + "[hr][/hr]" + Stale, 766861, "update.bbcode")]
+    [Arguments(Current, Current + "Compatibility: " + Stale, 766861, "update.bbcode")]
     public async Task WorkshopInputs_RequireOneCurrentDeclarationPerFile(
         string description, string notes, int minimumSupportedBuild, string invalidFiles)
     {
@@ -101,7 +102,7 @@ public sealed class WorkshopBuildDeclarationContractTests
     private static bool HasBuildDeclaration(string line)
     {
         // Formatting can wrap a claim. A new list item or section starts a new claim even on the same line.
-        string text = PresentationTags.Replace(line, tag => tag.Groups["boundary"].Success ? "\n" : "");
-        return text.Split('\n').Any(part => MinimumBuildDeclaration.IsMatch(part.Trim()));
+        string text = PresentationTags.Replace(line, tag => tag.Groups["boundary"].Success ? " " : "");
+        return MinimumBuildDeclaration.IsMatch(text);
     }
 }
