@@ -4,6 +4,7 @@ using System.Text.Json;
 using DeliveryTemperatureLimit.Tests.OniModPipelineIntegration;
 
 namespace DeliveryTemperatureLimit.Tests.DeliveryTemperatureAssemblyContracts;
+
 public sealed class CurrentOniRuntimeContractTests
 {
     private const string ExpectedBuildBranch = "release";
@@ -36,7 +37,10 @@ public sealed class CurrentOniRuntimeContractTests
         var verify = new ProcessStartInfo(Environment.GetEnvironmentVariable("ONI_MOD_PIPELINE_PYTHON") ??
             (OperatingSystem.IsWindows() ? "python.exe" : "python3"))
         {
-            WorkingDirectory = repository, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true
+            WorkingDirectory = repository,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            CreateNoWindow = true
         };
         verify.ArgumentList.Add("-I");
         verify.ArgumentList.Add("-B");
@@ -72,13 +76,14 @@ public sealed class CurrentOniRuntimeContractTests
     [Test]
     public async Task ModMetadata_MatchesSupportedOniRuntimeContract()
     {
+        const string mod = "mods/delivery-temperature-limit-supercooled";
         var repository = await RequiredEnvironmentVariable("ONI_MOD_PIPELINE_REPOSITORY_ROOT");
         var arguments = new List<string>();
         if (Environment.GetEnvironmentVariable("ONI_MOD_PIPELINE_CLI_ASSEMBLY") is { Length: > 0 } cli)
             arguments.Add(cli);
         else
             arguments.AddRange(["run", "--project", "tools/oni-mod-pipeline/src/OniModPipeline/OniModPipeline.csproj", "--no-restore", "--"]);
-        arguments.AddRange(["sync-build-floor", "--mod", "mods/delivery-temperature-limit-supercooled", "--format", "json"]);
+        arguments.AddRange(["sync-build-floor", "--mod", mod, "--format", "json"]);
         if (Environment.GetEnvironmentVariable("ONI_MOD_PIPELINE_PYTHON") is { Length: > 0 } python)
             arguments.AddRange(["--python", python]);
         var result = await DotnetCommandRunner.RunAsync(repository, arguments);
@@ -87,6 +92,15 @@ public sealed class CurrentOniRuntimeContractTests
         var metadata = response.RootElement.GetProperty("value");
         await Assert.That(metadata.GetProperty("supportedContent").GetString()).IsEqualTo("ALL");
         await Assert.That(metadata.GetProperty("apiVersion").GetInt32()).IsEqualTo(2);
+
+        int floor = metadata.GetProperty("minimumSupportedBuild").GetInt32();
+        string modRoot = Path.Combine(repository, mod);
+        using var profile = CommittedWorkshopInventory.ParseProfile(repository,
+            await File.ReadAllBytesAsync(Path.Combine(modRoot, "oni-mod-pipeline.toml")));
+        var invalid = WorkshopBuildDeclarationContractTests.FindInvalidDeclarations(
+            modRoot, profile.RootElement.GetProperty("workshop-listing"), floor);
+        await Assert.That(invalid).IsEmpty().Because(
+            $"Expected exactly one minimum build declaration for {floor} in each Workshop input. Check {string.Join(", ", invalid)}.");
     }
 
     [Test]
