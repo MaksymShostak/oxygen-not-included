@@ -29,9 +29,9 @@ internal sealed record StorageBinPlan(int World, int BinId, int Cell, int ColdId
 internal sealed record StorageBinSelection(string InventoryPath, int Cell, int LowK, int HighK, int PhaseSeconds, bool EnableCeramic,
     bool AddFallback = false, bool UseIntermediate = false, bool IsStorageTile = false, bool AllowTilePlacement = false, float? ColdControlKg = null)
 {
-    internal (StorageBinPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
+    internal async Task<(StorageBinPlan Plan, string InventoryAttempt)> ReadAsync(RetailPlayerInputs inputs, SmokeWorkspace workspace, CancellationToken token)
     {
-        var record = StorageBinFixtureEvidence.ReadVerified(InventoryPath, inputs, workspace);
+        var record = await StorageBinFixtureEvidence.ReadVerifiedAsync(InventoryPath, inputs, workspace, token).ConfigureAwait(false);
         var facts = record.GetProperty("storageBinFixture");
         int world = facts.GetProperty("world").GetInt32();
         if (facts.GetProperty("liveDuplicants").GetInt32() < 1 || facts.GetProperty("looseCeramicStacks").GetInt32() < 2)

@@ -414,20 +414,36 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
     $fixture = $fixtures[$spec.Fixture]
     $path = Get-ResultPath $Path
     $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-    $read = Invoke-Pipeline @('test-in-game', 'inspect-result', '--result', $path, '--candidate-digest', $CandidateDigest,
+    $identity = @('--result', $path, '--candidate-digest', $CandidateDigest,
         '--fixture-sha256', $fixture.sha256, '--launch-mode', 'unattended', '--profile-scope', $spec.Scope, '--scenario', $spec.Scenario)
+    $read = Invoke-Pipeline (@('test-in-game', 'inspect-result') + $identity)
     if ($read.Code -notin 0, 4 -or ($null -ne $LaunchExitCode -and $read.Code -ne $LaunchExitCode)) {
         throw "The pipeline did not confirm the $Role outcome."
     }
     $row = $read.Output | ConvertFrom-Json -AsHashtable
-    $accepted = ($read.Code -eq 0 -and $row.status -eq 'passed') -or
+    $approvedShutdown = $false
+    if ($read.Code -eq 4 -and $row.status -ceq 'failed' -and $row.gameExitCode -eq -1073741819 -and
+        $row.attemptId -cmatch '^[0-9a-f]{32}$' -and $row.phase -ceq 'complete') {
+        $logPath = Get-OrdinaryPath (Join-Path $qaRoot "attempts/$($row.attemptId)/Player.log")
+        $review = Invoke-Pipeline (@('test-in-game', 'review-log', '--for-release', '--log', $logPath) + $identity)
+        if ($review.Code -eq 0) {
+            $report = $review.Output | ConvertFrom-Json -AsHashtable
+            $fault = $report['shutdownException']
+            $approvedShutdown = $null -ne $fault -and $report.status -ceq 'passed' -and
+                $report.candidateDigest -ceq $CandidateDigest -and $report.attemptId -ceq $row.attemptId -and
+                $report.content.sha256 -ceq $row.sessionLog.sha256 -and $fault.issue -ceq 'UUM-146676' -and
+                $fault.eventRecordId -gt 0 -and $fault.gameExitCode -eq $row.gameExitCode -and
+                ($fault.scenarioStatus -ceq 'passed' -or ($Role -eq 'inventory' -and $fault.scenarioStatus -ceq 'unavailable'))
+        }
+    }
+    $accepted = $approvedShutdown -or ($read.Code -eq 0 -and $row.status -eq 'passed') -or
         ($Role -eq 'inventory' -and $read.Code -eq 4 -and $row.status -eq 'unavailable')
     $inconclusive = $LaunchExitCode -eq 4 -and $row.status -ceq 'inconclusive'
     if ((!$accepted -and !$inconclusive) -or $row.candidateRunId -cne [IO.Path]::GetFileName($Candidate) -or $row.phase -cne 'complete' -or
         $row.expectedProductSha256 -ne $productSha -or $row.expectedCompanionSha256 -ne $CompanionSha256 -or
         $row.observedGameSha256 -ne $RuntimeAssemblySha256 -or $row.terminalEvidenceVersion -ne 2 -or
         $row.terminalAcknowledged -ne $true -or $row.operatorRecoveryRequired -ne $false -or
-        $row.gameExitCode -ne 0 -or $row.workingCopyVerified -ne $true -or $row.observersDetached -ne $true -or
+        ($row.gameExitCode -ne 0 -and !$approvedShutdown) -or $row.workingCopyVerified -ne $true -or $row.observersDetached -ne $true -or
         $row.fixtureIdentityMatched -ne $true -or
         (!$inconclusive -and $row.observedLogMarkers -ne $true)) {
         throw "The $Role result does not qualify for these exact inputs or lacks reconciled shutdown: $path"
@@ -467,7 +483,7 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
         throw "The $Role result belongs to a different inventory attempt."
     }
     $comparison = if ($Role -like 'construction-*') { $row.constructionPlan.comparisonId } else { $null }
-    $log = if ($Role -ne 'inventory') {
+    $log = if ($Role -ne 'inventory' -or $approvedShutdown) {
         $logPath = Get-OrdinaryPath (Join-Path $qaRoot "attempts/$($row.attemptId)/Player.log")
         if ($row.sessionLog.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
             (Get-FileHash -LiteralPath $logPath -Algorithm SHA256).Hash -ne $row.sessionLog.sha256) {
@@ -476,6 +492,9 @@ function Read-RoleResult([string] $Role, [string] $Path, [Nullable[int]] $Launch
         $logPath
     } else { $null }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha) { throw "The $Role result changed during inspection." }
+    if ($approvedShutdown) {
+        Write-Warning "$Role retained exit $($row.gameExitCode). Windows event $($fault.eventRecordId) matched the approved Unity shutdown exception ($($fault.issue))."
+    }
     return @{ Path = $path; AttemptId = $row.attemptId; ComparisonId = $comparison; Sha256 = $sha; Log = $log; Qualified = $accepted }
 }
 

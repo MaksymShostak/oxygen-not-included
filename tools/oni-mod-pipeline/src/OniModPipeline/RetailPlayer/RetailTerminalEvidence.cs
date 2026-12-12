@@ -77,8 +77,10 @@ internal sealed record RetailTerminalEvidence(int? ExitCode, bool? WorkingCopyVe
         return controls;
     }
 
-    internal bool HasCompleteCustody =>
-        Acknowledged == true && RecoveryRequired == false && ExitCode == 0 &&
+    internal bool HasCompleteCustody => HasVerifiedCleanup && ExitCode == 0;
+
+    internal bool HasVerifiedCleanup =>
+        Acknowledged == true && RecoveryRequired == false &&
         WorkingCopyVerified == true && ObserversDetached == true;
 
     private static bool IsAttributed(JsonElement log)

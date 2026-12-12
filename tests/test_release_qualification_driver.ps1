@@ -161,6 +161,12 @@ if ($args[1] -eq 'inspect-result') {
     Get-Content -Raw -LiteralPath $SyntheticRowPath
     exit $ChildExit
 }
+if ($args[1] -eq 'review-log') {
+    $row = Get-Content -Raw -LiteralPath $SyntheticRowPath | ConvertFrom-Json
+    if ('--for-release' -notin $args -or '--log' -notin $args -or '--result' -notin $args -or !$row.mockReport) { exit 4 }
+    $row.mockReport | ConvertTo-Json -Depth 6
+    exit 0
+}
 if ($args[1] -eq 'inspect-inputs') {
     $values = @{}
     for ($i = 2; $i -lt $args.Length; $i += 2) { $values[$args[$i]] = $args[$i + 1] }
@@ -283,6 +289,30 @@ exit $ChildExit
     $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
     if (!(Read-RoleResult 'save-current' $resultPath).Qualified) { throw 'A qualifying historical version 4 save could not be resumed.' }
     $prefix[-1] = '4'
+    $row.status = 'failed'
+    $row.gameExitCode = -1073741819
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult 'save-current' $resultPath } 'reconciled shutdown'
+    $row.mockReport = @{
+        status = 'passed'; candidateDigest = $CandidateDigest; attemptId = $row.attemptId; content = $row.sessionLog
+        shutdownException = @{ issue = 'UUM-146676'; eventRecordId = 123; gameExitCode = $row.gameExitCode; scenarioStatus = 'passed' }
+    }
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    if (!(Read-RoleResult 'save-current' $resultPath).Qualified) { throw 'Verified shutdown attribution could not be resumed.' }
+    $row.mockReport.attemptId = '9' * 32
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult 'save-current' $resultPath } 'reconciled shutdown'
+    $row.mockReport.attemptId = $row.attemptId
+    $row.mockReport.shutdownException.scenarioStatus = 'unavailable'
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult 'save-current' $resultPath } 'reconciled shutdown'
+    if (!(Read-RoleResult inventory $resultPath 4).Qualified) { throw 'Verified inventory could not be used as a prerequisite.' }
+    $row.observersDetached = $false
+    $row | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath
+    Expect-Failure { Read-RoleResult inventory $resultPath 4 } 'reconciled shutdown'
+    $row.observersDetached = $true
+    $row.Remove('mockReport')
+    $row.gameExitCode = 0
     $row.status = 'inconclusive'
     $row.observedLogMarkers = $false
     $row.saveEvaluationVersion = 8

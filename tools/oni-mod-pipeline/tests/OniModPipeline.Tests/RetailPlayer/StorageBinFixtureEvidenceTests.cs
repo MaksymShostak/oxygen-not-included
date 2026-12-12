@@ -101,8 +101,11 @@ public sealed class StorageBinFixtureEvidenceTests
         await File.WriteAllTextAsync(result, record.ToJsonString());
 
         if (reusable)
-            await Assert.That(StorageBinFixtureEvidence.ReadVerified(result, inputs, workspace).GetProperty("status").GetString()).IsEqualTo("unavailable");
+        {
+            var verified = await StorageBinFixtureEvidence.ReadVerifiedAsync(result, inputs, workspace, CancellationToken.None);
+            await Assert.That(verified.GetProperty("status").GetString()).IsEqualTo("unavailable");
+        }
         else
-            await Assert.That(() => StorageBinFixtureEvidence.ReadVerified(result, inputs, workspace)).Throws<InvalidDataException>();
+            await Assert.That(() => StorageBinFixtureEvidence.ReadVerifiedAsync(result, inputs, workspace, CancellationToken.None)).Throws<InvalidDataException>();
     }
 }

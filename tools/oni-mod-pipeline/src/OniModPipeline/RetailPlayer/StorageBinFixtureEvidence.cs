@@ -7,7 +7,7 @@ internal static class StorageBinFixtureEvidence
 {
     internal const string Scenario = "storage-bin-fixture";
 
-    internal static JsonElement ReadVerified(string inventoryPath, RetailPlayerInputs inputs, SmokeWorkspace workspace)
+    internal static async Task<JsonElement> ReadVerifiedAsync(string inventoryPath, RetailPlayerInputs inputs, SmokeWorkspace workspace, CancellationToken token)
     {
         var path = Path.GetFullPath(inventoryPath);
         SmokeWorkspace.CheckPath(path);
@@ -17,9 +17,18 @@ internal static class StorageBinFixtureEvidence
         var record = SmokeResultReader.Read(path, inputs.Candidate.ContentDigest, inputs.Fixture.Sha256, launch,
             workspace.Scope == "isolated" ? "isolated" : "shared-profile-storage-bin", Scenario);
         var terminal = RetailTerminalEvidence.Read(record);
-        if (SmokeEvidence.Text(record, "status") is not ("passed" or "unavailable") || SmokeEvidence.Text(record, "phase") != "complete" ||
+        bool reconciled = terminal.HasCompleteCustody && SmokeEvidence.Text(record, "status") is "passed" or "unavailable";
+        if (!reconciled && UnityShutdownFault.Observe(record) is { } fault)
+        {
+            string attempt = record.GetProperty("attemptId").GetString()!;
+            if (!Guid.TryParseExact(attempt, "N", out _)) throw new InvalidDataException("Invalid inventory attempt.");
+            string logPath = Path.Combine(Path.GetDirectoryName(workspace.PrivateDirectory)!, attempt, "Player.log");
+            var log = await SessionLogReview.ReadAsync(logPath, attempt, Scenario, token).ConfigureAwait(false);
+            reconciled = SessionLogReview.VerifyBinding(record, log, fault).Status == "passed";
+        }
+        if (!reconciled || SmokeEvidence.Text(record, "phase") != "complete" ||
             SmokeEvidence.Text(record, "observedGameSha256") != workspace.GameHash || SmokeEvidence.Text(record, "expectedProductSha256") != workspace.ProductHash ||
-            !terminal.HasCompleteCustody || !terminal.ObservedLogMarkers)
+            !terminal.ObservedLogMarkers)
             throw new InvalidDataException("Select a reconciled inventory for this exact game, product and fixture.");
         return record;
     }

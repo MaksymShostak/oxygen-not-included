@@ -1,6 +1,7 @@
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.ModTest;
+using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.WorkshopListing;
 using System.Globalization;
 using System.Text;
@@ -117,6 +118,13 @@ internal static class ReleaseSummaryRenderer
             builder.AppendLine(
                 $"- Recorded at (UTC): `{context.AcceptanceResults.RecordedAtUtc.ToString("O", CultureInfo.InvariantCulture)}`");
             builder.AppendLine();
+            if (context.AcceptanceResults.RetailEvidence is { } proof)
+            {
+                foreach (var run in proof.Runs)
+                    if (run.ShutdownFault is { } fault)
+                        builder.AppendLine($"- {run.Role} passed gameplay. The player failed on exit with 0xC0000005. Windows event {fault.EventRecordId} matched the approved Unity shutdown exception ({UnityShutdownFault.Issue}).");
+                if (proof.Runs.Any(r => r.ShutdownFault != null)) builder.AppendLine();
+            }
             builder.AppendLine(hasRetailChecks ? "| Acceptance check | Required | Source | Outcome | Note |" : "| Acceptance check | Required | Outcome | Note |");
             builder.AppendLine(hasRetailChecks ? "| --- | --- | --- | --- | --- |" : "| --- | --- | --- | --- |");
             foreach (var result in context.AcceptanceResults.Checks)

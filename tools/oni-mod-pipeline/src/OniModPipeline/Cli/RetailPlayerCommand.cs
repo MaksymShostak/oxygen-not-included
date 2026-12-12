@@ -183,7 +183,8 @@ internal static class RetailPlayerCommand
         var scenario = new Option<string>("--scenario") { Required = true };
         var playerMode = new Option<string>("--player-mode") { DefaultValueFactory = _ => "windowed" };
         var baseline = new Option<string?>("--windowed-baseline");
-        foreach (Option item in new Option[] { resultFile, log, digest, fixture, launch, scope, scenario, playerMode, baseline }) command.Options.Add(item);
+        var forRelease = new Option<bool>("--for-release") { Description = "Check the approved release-specific Unity shutdown exception against local Windows evidence." };
+        foreach (Option item in new Option[] { resultFile, log, digest, fixture, launch, scope, scenario, playerMode, baseline, forRelease }) command.Options.Add(item);
         command.SetAction(async (args, token) =>
         {
             try
@@ -192,9 +193,27 @@ internal static class RetailPlayerCommand
                     args.GetValue(launch)!, args.GetValue(scope)!, args.GetValue(scenario)!, args.GetValue(playerMode)!, args.GetValue(baseline));
                 string attempt = record.GetProperty("attemptId").GetString()!;
                 var content = await SessionLogReview.ReadAsync(args.GetValue(log)!, attempt, args.GetValue(scenario)!, token).ConfigureAwait(false);
-                var result = SessionLogReview.VerifyBinding(record, content);
-                args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, attemptId = attempt,
-                    candidateDigest = args.GetValue(digest), status = result.Status, reason = result.Reason, content }, RetailPlayerJson.Options));
+                var shutdown = args.GetValue(forRelease) ? UnityShutdownFault.Observe(record) : null;
+                var result = SessionLogReview.VerifyBinding(record, content, shutdown);
+                var report = JsonSerializer.SerializeToNode(new
+                {
+                    schemaVersion = 1,
+                    attemptId = attempt,
+                    candidateDigest = args.GetValue(digest),
+                    status = result.Status,
+                    reason = result.Reason,
+                    content
+                }, RetailPlayerJson.Options)!;
+                if (shutdown != null && result.Status == "passed")
+                    report["shutdownException"] = JsonSerializer.SerializeToNode(new
+                    {
+                        issue = UnityShutdownFault.Issue,
+                        eventRecordId = shutdown.EventRecordId,
+                        gameExitCode = record.GetProperty("gameExitCode"),
+                        scenarioStatus = record.GetProperty("scenarioVerdict")
+                            .Deserialize<SmokeVerdict>(RetailPlayerJson.Options)!.Status
+                    });
+                args.InvocationConfiguration.Output.WriteLine(report.ToJsonString(RetailPlayerJson.Options));
                 return result.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
             }
             catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)

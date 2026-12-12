@@ -32,8 +32,11 @@ internal sealed class RetailAcceptanceEvidence
         return new(full, Hash(manifest));
     }
 
-    internal async Task<RetailAcceptanceProof> VerifyAsync(RetailAcceptanceCandidate candidate, CancellationToken token)
+    internal async Task<RetailAcceptanceProof> VerifyAsync(RetailAcceptanceCandidate candidate, CancellationToken token,
+        RetailAcceptanceProof? recordedProof = null)
     {
+        if (recordedProof != null && (recordedProof.Candidate != candidate || recordedProof.BundleManifestSha256 != indexHash))
+            throw new InvalidDataException("The recorded retail proof belongs to a different candidate or bundle.");
         byte[] manifest = await RetailEvidenceInput.ReadBytesAsync(path, MaximumManifest, token).ConfigureAwait(false);
         if (Hash(manifest) != indexHash) throw new InvalidDataException("The selected retail evidence manifest changed.");
         using var manifestDocument = JsonDocument.Parse(manifest, StrictDocument);
@@ -66,14 +69,21 @@ internal sealed class RetailAcceptanceEvidence
                 throw new InvalidDataException("The replayed result has different candidate, process or retained observations.");
             var terminal = RetailTerminalEvidence.Read(record);
             if (terminal.EvidenceVersion != RetailTerminalEvidence.CurrentVersion || terminal.OriginalV2Result != null ||
-                !terminal.HasCompleteCustody || !terminal.ObservedLogMarkers)
+                !terminal.HasVerifiedCleanup || !terminal.ObservedLogMarkers)
                 throw new InvalidDataException("A release process requires complete fixture, tick, observer and shutdown custody.");
             string logPath = Path.Combine(directory, "Player.log");
             var log = await SessionLogReview.ReadAsync(logPath, member.AttemptId, scenario, token).ConfigureAwait(false);
             if (log.Sha256 != member.LogSha256 || log.DiagnosisCount != 0)
                 throw new InvalidDataException("A selected original log differs from its capture or contains a diagnostic.");
-            RequirePassed(SessionLogReview.VerifyBinding(record, log), "shutdown-bound process log");
-            string role = ReplayGameplay(scenario, record, construction, out var saved);
+            // Capture and recording require a live Windows event. Only final verification can
+            // reuse its measurement from the validated write-once receipt for these same bytes.
+            var fault = recordedProof == null ? UnityShutdownFault.Observe(record) :
+                recordedProof.Runs.SingleOrDefault(r => r.AttemptId == member.AttemptId &&
+                    r.ResultSha256 == member.ResultSha256 && r.Log.Sha256 == member.LogSha256)?.ShutdownFault;
+            if (fault == null && !terminal.HasCompleteCustody)
+                throw new InvalidDataException("The player exit lacks a verified release shutdown exception.");
+            RequirePassed(SessionLogReview.VerifyBinding(record, log, fault), "shutdown-bound process log");
+            string role = ReplayGameplay(scenario, record, construction, fault, out var saved);
             var identity = new RetailRunIdentity(record.GetProperty("gameBuild").GetInt32(), Text(record, "observedGameSha256"),
                 Text(record, "expectedCompanionSha256"), IdentifiersDigest(record, "activeDlc", unordered: true),
                 IdentifiersDigest(record, "activeMods", unordered: false));
@@ -82,17 +92,17 @@ internal sealed class RetailAcceptanceEvidence
             string? comparison = scenario == ConstructionDelivery.Scenario ? Text(record.GetProperty("constructionPlan"), "comparisonId") : null;
             runs.Add(new(role, member.AttemptId, Text(record, "runId"), record.GetProperty("processId").GetInt32(),
                 record.GetProperty("processStartedUtc").GetDateTimeOffset(), Text(record, "fixtureSha256"), member.ResultSha256, identity,
-                new(member.LogSha256, log.Bytes, log.Lines, markers), comparison, saved));
+                new(member.LogSha256, log.Bytes, log.Lines, markers), comparison, saved, fault));
         }
         if (!construction.TryGetValue("construction-enabled", out var enabled) || !construction.TryGetValue("construction-disabled", out var disabled))
             throw new InvalidDataException("A measured enabled and disabled construction pair is required.");
-        RequirePassed(ConstructionDelivery.Compare(enabled, disabled, ConstructionDelivery.Reassess(enabled), ConstructionDelivery.Reassess(disabled)),
+        RequirePassed(ConstructionDelivery.Compare(enabled, disabled, ConstructionDelivery.ReassessGameplay(enabled), ConstructionDelivery.ReassessGameplay(disabled)),
             "matched construction comparison");
         return RetailAcceptanceProof.Create(candidate, index.FixtureManifest, runs, indexHash);
     }
 
     private static string ReplayGameplay(string scenario, JsonElement record, Dictionary<string, JsonElement> construction,
-        out RetailRestoredColony? saved)
+        UnityShutdownFault? fault, out RetailRestoredColony? saved)
     {
         saved = null;
         int world = record.GetProperty("lastWorld").GetInt32();
@@ -105,7 +115,7 @@ internal sealed class RetailAcceptanceEvidence
                 RequirePassed(StorageBinDelivery.Evaluate(bin, record.GetProperty("bounded"), record.GetProperty("relaxed"), world, last), "ordinary bin");
                 return "bin";
             case ConstructionDelivery.Scenario:
-                if (Text(record, "status") != "passed")
+                if (fault == null && Text(record, "status") != "passed")
                     throw new InvalidDataException("A release construction arm must have recorded a passing verdict under its own evaluation version.");
                 var arm = Plan<ConstructionPlan>(record, "constructionPlan");
                 string role = arm.Enabled ? "construction-enabled" : "construction-disabled";
@@ -120,7 +130,7 @@ internal sealed class RetailAcceptanceEvidence
             case SaveReloadEvidence.Scenario:
                 var plan = Plan<SaveReloadPlan>(record, "savePlan");
                 int retained = record.GetProperty("saveEvaluationVersion").GetInt32();
-                if (Text(record, "status") != "passed")
+                if (fault == null && Text(record, "status") != "passed")
                     throw new InvalidDataException("A release save trial must have recorded a passing verdict under its own evaluation version.");
                 if (!plan.VerifyReloadedFilter || retained != SaveReloadEvidence.EvaluationVersion(plan) && !(plan.StageRefusalProtocol == SaveReloadEvidence.CurrentStageProtocol &&
                         retained == SaveReloadEvidence.HeldFilterEvaluationVersion))

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
 
@@ -17,7 +18,8 @@ internal sealed record RetailRestoredColony(int SourceBuild, string SourceColony
 
 internal sealed record RetailAcceptanceRun(string Role, string AttemptId, string RunId, int ProcessId,
     DateTimeOffset StartedUtc, string FixtureSha256, string ResultSha256, RetailRunIdentity Player,
-    RetailLogProof Log, string? ConstructionComparison, RetailRestoredColony? Save);
+    RetailLogProof Log, string? ConstructionComparison, RetailRestoredColony? Save,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] UnityShutdownFault? ShutdownFault = null);
 
 /// <summary>Compact, candidate-bound measurements retained after the six original result and log pairs were replayed.</summary>
 internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptanceCandidate Candidate,
@@ -61,6 +63,7 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
             Runs.Any(r => r.Log == null) || Runs.Select(r => r.Log.Sha256).Distinct(StringComparer.Ordinal).Count() != Runs.Length ||
             Runs.Select(r => r.Player).Distinct().Count() != 1)
             throw new InvalidDataException("The release requires six distinct roles, processes, results and logs for the same game, companion and loadout.");
+        var reports = new HashSet<Guid>();
         foreach (var run in Runs)
         {
             if (!Guid.TryParseExact(run.AttemptId, "N", out _) || !Guid.TryParseExact(run.RunId, "N", out _) ||
@@ -68,6 +71,8 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
                 run.Player.GameBuild < FirstReleaseQualificationBuild || !new[] { run.Player.GameSha256, run.Player.CompanionSha256,
                     run.Player.ActiveDlcSha256, run.Player.OrderedModsSha256, run.Log.Sha256 }.All(IsHash))
                 throw new InvalidDataException("A release process has incomplete identity or measurement hashes.");
+            if (run.ShutdownFault is { } fault && (!fault.Matches(candidate, run) || !reports.Add(fault.ReportId)))
+                throw new InvalidDataException("The Unity shutdown report does not identify a distinct approved process for this candidate.");
             var m = run.Log.Markers;
             if (m == null || run.Log.Bytes is <= 0 or > 32 * 1024 * 1024 || run.Log.Lines > run.Log.Bytes ||
                 m.Initialized <= 0 || m.Prefabs <= m.Initialized || m.Load <= m.Prefabs || m.Ticks <= m.Load ||

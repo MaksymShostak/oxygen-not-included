@@ -836,7 +836,7 @@ internal sealed partial class ReleaseCandidateVerifier : IReleaseCandidateVerifi
         try
         {
             var selection = RetailAcceptanceCandidate.SelectExternalEvidence(layout, retailEvidencePath);
-            var replay = await RetailAcceptanceEvidence.Read(selection).VerifyAsync(identity, cancellationToken).ConfigureAwait(false);
+            var replay = await RetailAcceptanceEvidence.Read(selection).VerifyAsync(identity, cancellationToken, recordedProof).ConfigureAwait(false);
             plan.ValidateRetailProof(replay, identity);
             if (recordedProof != null && !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(replay, WriteJsonOptions),
                     JsonSerializer.SerializeToElement(recordedProof, WriteJsonOptions)))

@@ -259,6 +259,11 @@ Keep the successful bundle available for acceptance recording and final verifica
 A stale candidate run, changed file, failed control or incomplete process prevents qualification.
 The generated manifest pins the actual result and log bytes used for each role.
 
+For the original Supercooled 2026.12.12 package only, follow the [Unity shutdown exception](testing-in-the-retail-player.md#supercooled-20261212-shutdown-exception).
+Run qualification and acceptance recording on the player machine while the matching Windows events are available.
+Keep the failed process records intact.
+All six gameplay roles and their original logs remain mandatory.
+
 For a retail-only plan, verifying a completed bundle before recording it reports `awaiting-acceptance` (exit 6) with `retail-acceptance-record-pending`.
 Record the bundle against the installed candidate to complete this step.
 

@@ -19,9 +19,9 @@ internal sealed record ConstructionPlan(string ComparisonId, bool Enabled, int W
 
 internal sealed record ConstructionSelection(string ComparisonId, bool Enabled, string InventoryPath, int Cell, int PhaseSeconds)
 {
-    internal (ConstructionPlan Plan, string InventoryAttempt) Read(RetailPlayerInputs inputs, SmokeWorkspace workspace)
+    internal async Task<(ConstructionPlan Plan, string InventoryAttempt)> ReadAsync(RetailPlayerInputs inputs, SmokeWorkspace workspace, CancellationToken token)
     {
-        var record = StorageBinFixtureEvidence.ReadVerified(InventoryPath, inputs, workspace);
+        var record = await StorageBinFixtureEvidence.ReadVerifiedAsync(InventoryPath, inputs, workspace, token).ConfigureAwait(false);
         var facts = record.GetProperty("storageBinFixture");
         var piles = facts.GetProperty("ceramicExamples").EnumerateArray().OrderBy(p => p.GetProperty("kelvin").GetDouble()).ToArray();
         if (facts.GetProperty("suggestedTileCell").GetInt32() != Cell || facts.GetProperty("liveDuplicants").GetInt32() < 1 ||
@@ -201,10 +201,14 @@ internal static class ConstructionDelivery
         var recorded = new SmokeVerdict(record.GetProperty("status").GetString()!, record.GetProperty("reason").GetString()!);
         if (recorded.Status == "failed" || SmokeEvidence.Text(record, "phase") != "complete" ||
             !record.TryGetProperty("construction", out var row) || row.ValueKind != JsonValueKind.Object) return recorded;
+        return RetailTerminalEvidence.Read(record).Evaluate(ReassessGameplay(record));
+    }
+
+    internal static SmokeVerdict ReassessGameplay(JsonElement record)
+    {
         var p = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing construction plan.");
-        var measured = Evaluate(p, record.GetProperty("constructionStartup"), row, record.GetProperty("lastWorld").GetInt32(),
+        return Evaluate(p, record.GetProperty("constructionStartup"), record.GetProperty("construction"), record.GetProperty("lastWorld").GetInt32(),
             record.GetProperty("lastTime").GetDouble(), ReassessmentVersion(record));
-        return RetailTerminalEvidence.Read(record).Evaluate(measured);
     }
 
     internal static SmokeVerdict Compare(JsonElement enabled, JsonElement disabled, SmokeVerdict onVerdict, SmokeVerdict offVerdict)

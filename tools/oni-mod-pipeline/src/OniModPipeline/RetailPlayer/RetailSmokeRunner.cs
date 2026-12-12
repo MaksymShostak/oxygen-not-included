@@ -33,11 +33,13 @@ internal static class RetailSmokeRunner
             (scenario == StorageBinFallback.Scenario) != (selection?.AddFallback == true))
             throw new ArgumentException("The retail scenario and its authorized fixture effects do not agree.");
         var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision, scenario);
-        var selected = selection?.Read(inputs, workspace);
+        (StorageBinPlan Plan, string InventoryAttempt)? selected = selection == null ? null :
+            await selection.ReadAsync(inputs, workspace, cancellation).ConfigureAwait(false);
         var plan = selected?.Plan;
         JsonElement? planJson = plan == null ? null : JsonSerializer.SerializeToElement(plan, RetailPlayerJson.Options);
         control?.MatchInputs(workspace.GameHash, workspace.ProductHash, companionSha, planJson);
-        var build = construction?.Read(inputs, workspace);
+        (ConstructionPlan Plan, string InventoryAttempt)? build = construction == null ? null :
+            await construction.ReadAsync(inputs, workspace, cancellation).ConfigureAwait(false);
         JsonElement? constructionPlan = build == null ? null : JsonSerializer.SerializeToElement(build.Value.Plan, RetailPlayerJson.Options);
         var saved = persistence?.Read(inputs, cancellation);
         JsonElement? savePlan = saved == null ? null : JsonSerializer.SerializeToElement(saved, RetailPlayerJson.Options);

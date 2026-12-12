@@ -431,3 +431,23 @@ Keep the bundle with the operator's release evidence.
 For a new Delivery Temperature Limit candidate, pass the same bundle to `record-acceptance` and then `verify-release`.
 The account holder reviews the Uploader at handoff.
 [Release procedure](preparing-releases.md#record-acceptance-exactly-once)
+
+### Supercooled 2026.12.12 shutdown exception
+
+Only the [original hosted package](https://github.com/MaksymShostak/oxygen-not-included/actions/runs/48990572819) on Windows ONI `766861` qualifies.
+Unity `6000.3.17f1` can crash while destroying its accessibility manager after the verified quit marker.
+The same fault occurred with no mods or save loaded.
+See [Unity's UUM-146676 fix](https://unity.com/releases/editor/whats-new/6000.3.21f1).
+The original result remains `failed` with exit `0xC0000005` and ordinary inspection still returns 4.
+
+The driver calls `review-log --for-release` on the original machine.
+It checks the pinned candidate, game and companion, replays the observations, and requires verified cleanup, protected history and the original diagnostic-free log through quit.
+Windows must supply a single Application Error event 1000 for that process ID and exact creation time.
+The executable and UnityPlayer build, exception and module offset `0xB1B0A1` must match the diagnosed fault within the run interval.
+A missing event, another crash, a failed or inconclusive gameplay control, or a recovery request still blocks the role.
+An observed inventory marked `unavailable` can only supply measurements for the existing fixture preparation step.
+
+Keep the original results, logs and Windows events available through `record-acceptance`.
+The receipt binds each approved exception to its process and result and log hashes.
+Final verification replays the private bundle against that receipt even after Windows rotates its event log.
+The release summary lists the affected roles and failed exits.

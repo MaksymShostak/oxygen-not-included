@@ -80,6 +80,41 @@ public sealed class RetailAcceptanceEvidenceTests
         Hash("candidate"), Hash("product"), Hash("compile reference"), Hash("provenance"), TestFixtureManifestSha256);
 
     [Test]
+    public async Task ShutdownReceiptIsSealedAndCannotMoveToAnotherRunOrPackage()
+    {
+        var source = ValidProof(Candidate());
+        string manifest = TestFixtureManifest.Replace("764961", "766861", StringComparison.Ordinal);
+        var candidate = new RetailAcceptanceCandidate("20261212T152221.4252400Z-3dca4efdb554971d",
+            "00feab1a4dc335b39f74469e8ae075ee47b86f1429d3f04c00f96e83a179d448",
+            "db63ef40e5e19ca52610bde9124304ad7dc148afc840755d06cf2590fc338983",
+            "cba727d58fbf6deb267bae45fa79f00f1138c24b594902308da1ee90794ef9e5",
+            "5746b3b6507aeea5cf616fe41c990a42e949e102a0cbd93c2a86e97e5c4b3d22", Hash(manifest));
+        var runs = source.Runs.Select(r => r with
+        {
+            Player = r.Player with
+            {
+                GameBuild = 766861,
+                GameSha256 = candidate.BuildReferenceSha256,
+                CompanionSha256 = "93417a007501b0138c2952dcb60009746cb7e88d920c2993330c0537a043d9ab"
+            },
+            Save = r.Role == "save-current" ? r.Save! with { SourceBuild = 766861 } : r.Save
+        }).ToArray();
+        var fault = new UnityShutdownFault(55, Guid.NewGuid(), runs[0].ProcessId, runs[0].StartedUtc,
+            runs[0].StartedUtc.AddMinutes(2), "UnityPlayer.dll", "6000.3.17.850", "6a16aa52", "c0000005", "0000000000b1b0a1");
+        runs[0] = runs[0] with { ShutdownFault = fault };
+        var proof = RetailAcceptanceProof.Create(candidate, manifest, runs, source.BundleManifestSha256);
+        var roundTrip = JsonSerializer.SerializeToElement(proof, RetailPlayerJson.Options).Deserialize<RetailAcceptanceProof>(RetailPlayerJson.Options)!;
+        roundTrip.Validate(candidate);
+        await Assert.That(roundTrip.Runs[0].ShutdownFault).IsEqualTo(fault);
+        roundTrip.Runs[0] = roundTrip.Runs[0] with { ShutdownFault = null };
+        await Assert.That(() => roundTrip.Validate(candidate)).Throws<InvalidDataException>();
+        await Assert.That(() => RetailAcceptanceProof.Create(candidate with { ContentDigest = Hash("new") }, manifest,
+            runs, source.BundleManifestSha256)).Throws<InvalidDataException>();
+        runs[1] = runs[1] with { ShutdownFault = fault };
+        await Assert.That(() => RetailAcceptanceProof.Create(candidate, manifest, runs, source.BundleManifestSha256)).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task VersionOneProof_PreservesTheBaselineDigestWithDifferentDisplayFormatting()
     {
         string manifest = $$"""
