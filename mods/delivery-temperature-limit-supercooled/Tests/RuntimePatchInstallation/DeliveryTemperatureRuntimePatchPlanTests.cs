@@ -465,13 +465,14 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
     }
 
     [Test]
-    public async Task CreateSupportReportSnapshot_WhenSelectionIsGeneric_PreservesAuditIdsAndSanitizedOutcomeFacts()
+    public async Task RuntimeReport_WhenSelectionIsGeneric_PreservesAuditIdsAndSanitizedOutcomeFacts()
     {
         DeliveryTemperatureRuntimePatchPlan plan = CreatePlan(
             checkTemperatureForStatusItems: true);
 
         SupportRuntimeSnapshot snapshot =
-            plan.CreateSupportReportSnapshot("Installed");
+            new SupportRuntimeProjection(() => new RuntimePatchFacts(
+                RuntimePatchInstallerState.Installed, plan)).Capture();
 
         await Assert.That(snapshot.State).IsEqualTo("available");
         await Assert.That(snapshot.InstallationState).IsEqualTo("Installed");
@@ -493,15 +494,16 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
     }
 
     [Test]
-    public async Task CreateSupportReportSnapshot_WhenStatusOptionDisablesCompatibleExternalWorldCapability_ReportsReadyDisposition()
+    public async Task RuntimeReport_WhenStatusOptionDisablesCompatibleExternalWorldCapability_ReportsReadyDisposition()
     {
         DeliveryTemperatureRuntimePatchPlan plan = CreatePlan(
             checkTemperatureForStatusItems: false,
             worldInventoryAuthority:
                 RuntimeAuthorityObservation.OwnsCompatible);
 
-        SupportExternalModCapabilitySnapshot worldCapability = plan
-            .CreateSupportReportSnapshot("Installed")
+        SupportExternalModCapabilitySnapshot worldCapability =
+            new SupportRuntimeProjection(() => new RuntimePatchFacts(
+                RuntimePatchInstallerState.Installed, plan)).Capture()
             .ExternalModIntegrations[0]
             .Capabilities.Single(capability => string.Equals(
                 capability.CapabilityId,
@@ -510,6 +512,53 @@ public sealed class DeliveryTemperatureRuntimePatchPlanTests
                 StringComparison.Ordinal));
 
         await Assert.That(worldCapability.Disposition).IsEqualTo("ready");
+    }
+
+    [Test]
+    public async Task RuntimeReport_UsesOneGenerationEvenIfPublicationChangesBeforeFormatting()
+    {
+        var degraded = CreatePlan(true, RuntimeAuthorityObservation.OwnsIncompatible,
+            RuntimeAuthorityObservation.OwnsCompatible, RuntimeAuthorityObservation.OwnsCompatible);
+        var recovered = CreatePlan(true, RuntimeAuthorityObservation.OwnsCompatible);
+        int reads = 0;
+        var publication = new RuntimePatchFacts(RuntimePatchInstallerState.Installed, degraded);
+        var projection = new SupportRuntimeProjection(() =>
+        {
+            reads++;
+            var captured = publication;
+            publication = new RuntimePatchFacts(RuntimePatchInstallerState.Failed, null);
+            return captured;
+        });
+
+        await Assert.That(reads).IsEqualTo(0);
+        var first = projection.Capture();
+        await Assert.That(reads).IsEqualTo(1);
+        await Assert.That(first.InstallationState).IsEqualTo("Installed");
+        await Assert.That(first.StatusCompatibilityDiagnostic).IsEqualTo(degraded.StatusCompatibilityDiagnostic);
+        await Assert.That(first.SelectedPatchGroups.ToArray()).IsEquivalentTo(new[]
+        {
+            "game-session-lifecycle",
+            "world-parent-topology",
+            "klei-authoritative-fetch-temperature-eligibility",
+            "fast-track-pickup-temperature-grouping",
+            "fast-track-direct-delivery-eligibility"
+        }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(first.ExternalModIntegrations.Single().Capabilities[0].Disposition).IsEqualTo("unavailable");
+
+        var failed = projection.Capture();
+        await Assert.That(reads).IsEqualTo(2);
+        await Assert.That(failed.State).IsEqualTo("unavailable");
+        await Assert.That(failed.InstallationState).IsEqualTo("Failed");
+        await Assert.That(failed.SelectedPatchGroups).Count().IsEqualTo(0);
+        await Assert.That(failed.ExternalModIntegrations).Count().IsEqualTo(0);
+        await Assert.That(failed.StatusCompatibilityDiagnostic).IsNull();
+
+        publication = new RuntimePatchFacts(RuntimePatchInstallerState.Installed, recovered);
+        var next = projection.Capture();
+        await Assert.That(reads).IsEqualTo(3);
+        await Assert.That(next.StatusCompatibilityDiagnostic).IsNull();
+        await Assert.That(next.SelectedPatchGroups).Contains("fast-track-world-inventory-temperature-publication");
+        await Assert.That(next.ExternalModIntegrations.Single().Capabilities[0].Disposition).IsEqualTo("selected");
     }
 
     private static DeliveryTemperatureRuntimePatchPlan CreatePlan(

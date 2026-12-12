@@ -212,12 +212,30 @@ public sealed class SupportReportingSourceBoundaryTests
             "DeliveryTemperatureRuntimePatchInstaller.cs");
         string source = File.ReadAllText(installerPath);
 
-        await Assert.That(source).Contains("CaptureSupportReportSnapshot");
-        await Assert.That(source).Contains("lock (InstallationSynchronization)");
-        await Assert.That(source).Contains("installedPatchPlan");
-        await Assert.That(source).Contains("CreateSupportReportSnapshot");
-        await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("FastTrackCompatibilityInspector");
-        await Assert.That((await ExtractMethod(source, "CaptureSupportReportSnapshot"))).DoesNotContain("CollectActiveHarmonyPrefixDescriptors");
+        string capture = await ExtractMethod(source, "CaptureRuntimeFacts()");
+        int locked = await RequireIndex(capture, "lock (InstallationSynchronization)", 0);
+        await RequireIndex(capture, "new RuntimePatchFacts(runtimeInstallerState, installedPatchPlan)", locked);
+        await Assert.That(capture).DoesNotContain("FastTrackCompatibilityInspector");
+        await Assert.That(capture).DoesNotContain("CollectActiveHarmonyPrefixDescriptors");
+        var status = await ExtractMethod(source, "ReadStatusCompatibilityDiagnostic()");
+        int statusLock = await RequireIndex(status, "lock (InstallationSynchronization)", 0);
+        await RequireIndex(status, "return installedPatchPlan?.StatusCompatibilityDiagnostic;", statusLock);
+        foreach (var runtimeSource in new[] { source, await ReadSourceFile("RuntimePatchInstallation",
+                     "DeliveryTemperatureRuntimePatchPlan.cs") })
+        {
+            await Assert.That(runtimeSource).DoesNotContain("SupportRuntimeSnapshot");
+            await Assert.That(runtimeSource).DoesNotContain("SupportRuntimeProjection");
+        }
+
+        string reporter = await ReadIntegrationFile("DeliveryTemperatureSupportReporter.cs");
+        await Assert.That(reporter).DoesNotContain("DeliveryTemperatureRuntimePatchInstaller");
+        string write = await ExtractMethod(reporter, "PublishedSupportReport WriteLocalReport(");
+        await Assert.That(CountOccurrences(write, "CaptureReportInputs()")).IsEqualTo(1);
+        string settings = await ExtractMethod(await ReadSourceFile("Options", "DeliveryTemperatureOptionsDialog.cs"),
+            "void AddSettings(");
+        await Assert.That(settings.ReplaceLineEndings("\n")).Contains(
+            "if (ShouldShowResourceWarningNotice())\n" +
+            "                warnings.AddChild(Label(Text.NOTICE_RESOURCE_WARNINGS_UNAVAILABLE));");
     }
 
     [Test]
@@ -228,12 +246,16 @@ public sealed class SupportReportingSourceBoundaryTests
         int baseOnLoad = await RequireIndex(source, "base.OnLoad(harmony);", 0);
         int initialize = await RequireIndex(
             source,
-            "DeliveryTemperatureSupportReporter.Initialize(mod, assembly);",
+            "DeliveryTemperatureSupportReporter.Initialize(",
             baseOnLoad);
+        int binding = await RequireIndex(
+            source,
+            "DeliveryTemperatureRuntimePatchInstaller.CaptureRuntimeFacts);",
+            initialize);
         int independentInstall = await RequireIndex(
             source,
             "InstallLoadedModTopologyIndependentPatches(harmony)",
-            initialize);
+            binding);
         int independentFailure = await RequireIndex(
             source,
             "DTL-PATCH-TOPOLOGY-INDEPENDENT-FAILED",

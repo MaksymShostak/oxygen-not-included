@@ -201,11 +201,14 @@ namespace DeliveryTemperatureLimit
             warnings.AddChild(Check("Warnings", Text.CHECKBOX_WARN_ON_BLOCKED, () => edit.CheckWarnings,
                 () => { edit.CheckWarnings = !edit.CheckWarnings; Refresh(); }, () => CanEdit,
                 Text.TOOLTIP_WARN_ON_BLOCKED));
-            SupportRuntimeSnapshot runtime = DeliveryTemperatureRuntimePatchInstaller.CaptureSupportReportSnapshot();
-            if (runtime.StatusCompatibilityDiagnostic != null)
+            if (ShouldShowResourceWarningNotice())
                 warnings.AddChild(Label(Text.NOTICE_RESOURCE_WARNINGS_UNAVAILABLE));
             parent.AddChild(warnings);
         }
+
+        // Only a compatibility omission warrants this notice, regardless of the draft checkbox.
+        private static bool ShouldShowResourceWarningNotice() =>
+            DeliveryTemperatureRuntimePatchInstaller.ReadStatusCompatibilityDiagnostic() != null;
 
         private void AddInput(PPanel parent, string name, string label, bool lower,
             System.Action<GameObject> realized)

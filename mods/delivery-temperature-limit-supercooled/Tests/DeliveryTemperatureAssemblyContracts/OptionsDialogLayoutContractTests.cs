@@ -4,6 +4,26 @@ namespace DeliveryTemperatureLimit.Tests.DeliveryTemperatureAssemblyContracts;
 public sealed class OptionsDialogLayoutContractTests
 {
     [Test]
+    public async Task Settings_ReadOnlyTheInstalledStatusWithoutProjectingAReport()
+    {
+        var settings = await Read("DeliveryTemperatureOptionsDialog", "AddSettings");
+        const string installer = "DeliveryTemperatureLimit.DeliveryTemperatureRuntimePatchInstaller.";
+        var notice = await Read("DeliveryTemperatureOptionsDialog", "ShouldShowResourceWarningNotice");
+        await Assert.That(settings.Count(i => i.ResolvedOperand ==
+            "DeliveryTemperatureLimit.DeliveryTemperatureOptionsDialog.ShouldShowResourceWarningNotice"))
+            .IsEqualTo(1);
+        await Assert.That(notice.Count(i => i.ResolvedOperand == installer + "ReadStatusCompatibilityDiagnostic"))
+            .IsEqualTo(1);
+        foreach (var body in new[] { settings, notice, await Read("DeliveryTemperatureRuntimePatchInstaller",
+                     "ReadStatusCompatibilityDiagnostic") })
+        {
+            await Assert.That(body.Any(i => i.ResolvedOperand?.Contains("SupportRuntime", StringComparison.Ordinal) == true ||
+                i.ResolvedOperand?.Contains("SupportReporter", StringComparison.Ordinal) == true ||
+                i.ResolvedOperand == installer + "CaptureRuntimeFacts")).IsFalse();
+        }
+    }
+
+    [Test]
     public async Task RefreshingDisclosures_DoesNotResizeOrRepositionTheDialogShell()
     {
         const string owner = "DeliveryTemperatureLimit.DeliveryTemperatureOptionsDialog.";

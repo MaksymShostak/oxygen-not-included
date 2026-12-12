@@ -16,13 +16,15 @@ namespace DeliveryTemperatureLimit
 
         private static int reportCreationInProgress;
 
-        private static KleiCurrentModSupportSnapshot? currentModSnapshot;
+        private static (KleiCurrentModSupportSnapshot Mod, SupportRuntimeProjection Runtime)? initialized;
         private static KleiLoadedModsSupportSnapshot loadedModsSnapshot =
             KleiLoadedModsSupportSnapshot.Unpublished();
 
+        /// <summary>Binds the live publication reader for the lifetime of this mod identity.</summary>
         internal static void Initialize(
             KMod.Mod currentMod,
-            Assembly assembly)
+            Assembly assembly,
+            Func<RuntimePatchFacts> captureRuntimeFacts)
         {
             try
             {
@@ -30,9 +32,10 @@ namespace DeliveryTemperatureLimit
                     KleiSupportReportSnapshotReader.CaptureCurrentMod(
                         currentMod,
                         assembly);
+                var runtime = new SupportRuntimeProjection(captureRuntimeFacts);
                 lock (SnapshotSynchronization)
                 {
-                    currentModSnapshot = captured;
+                    initialized = (captured, runtime);
                 }
 
                 Record(
@@ -136,18 +139,27 @@ namespace DeliveryTemperatureLimit
             finally { Volatile.Write(ref reportCreationInProgress, 0); }
         }
 
-        private static PublishedSupportReport WriteLocalReport(SupportReportKind reportKind, bool requestHandoff)
+        private static (KleiCurrentModSupportSnapshot, KleiLoadedModsSupportSnapshot, SupportRuntimeSnapshot)
+            CaptureReportInputs()
         {
             KleiCurrentModSupportSnapshot currentMod;
             KleiLoadedModsSupportSnapshot loadedMods;
+            SupportRuntimeProjection projection;
             lock (SnapshotSynchronization)
             {
-                currentMod = currentModSnapshot ??
+                (currentMod, projection) = initialized ??
                     throw new InvalidOperationException(
                         "The support reporter did not capture the current mod identity during startup.");
                 loadedMods = loadedModsSnapshot;
             }
 
+            // Installation can emit diagnostics. Never nest our snapshot lock around its reader.
+            return (currentMod, loadedMods, projection.Capture());
+        }
+
+        private static PublishedSupportReport WriteLocalReport(SupportReportKind reportKind, bool requestHandoff)
+        {
+            var (currentMod, loadedMods, runtime) = CaptureReportInputs();
             Guid reportId = Guid.NewGuid();
             DateTimeOffset generatedAtUtc = DateTimeOffset.UtcNow;
             string reportFileName = SupportReportFileName.Create(
@@ -160,8 +172,7 @@ namespace DeliveryTemperatureLimit
                     generatedAtUtc,
                     currentMod,
                     loadedMods,
-                    DeliveryTemperatureRuntimePatchInstaller
-                        .CaptureSupportReportSnapshot(),
+                    runtime,
                     DiagnosticBuffer.CaptureSnapshot(),
                     DiagnosticBuffer.OmittedDistinctDiagnosticCount);
             // The final file-size check can shorten an already bounded log excerpt.

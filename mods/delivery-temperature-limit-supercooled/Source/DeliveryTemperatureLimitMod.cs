@@ -22,7 +22,8 @@ namespace DeliveryTemperatureLimit
             {
                 RuntimeFailureNotification.EnsureInstalled();
                 base.OnLoad(harmony);
-                DeliveryTemperatureSupportReporter.Initialize(mod, assembly);
+                DeliveryTemperatureSupportReporter.Initialize(
+                    mod, assembly, DeliveryTemperatureRuntimePatchInstaller.CaptureRuntimeFacts);
                 PUtil.InitLibrary(false);
                 Localization.RegisterForTranslation(
                     typeof(STRINGS.DELIVERY_TEMPERATURE_LIMIT));

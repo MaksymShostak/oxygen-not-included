@@ -67,17 +67,21 @@ namespace DeliveryTemperatureLimit
         private static WeakReference<Game>? mostRecentlyEvaluatedGameLoad;
         private static bool mostRecentGameLoadWasAuthorized;
 
-        internal static SupportRuntimeSnapshot CaptureSupportReportSnapshot()
+        /// <summary>Reads the installed status decision independently of unsaved Options edits.</summary>
+        internal static string? ReadStatusCompatibilityDiagnostic()
         {
             lock (InstallationSynchronization)
             {
-                string installationState = runtimeInstallerState.ToString();
-                return installedPatchPlan != null
-                    ? installedPatchPlan.CreateSupportReportSnapshot(
-                        installationState)
-                    : SupportRuntimeSnapshot.Unavailable(
-                        installationState,
-                        "No verified runtime patch plan was published.");
+                return installedPatchPlan?.StatusCompatibilityDiagnostic;
+            }
+        }
+
+        /// <summary>Captures state and the selected facts from the same publication.</summary>
+        internal static RuntimePatchFacts CaptureRuntimeFacts()
+        {
+            lock (InstallationSynchronization)
+            {
+                return new RuntimePatchFacts(runtimeInstallerState, installedPatchPlan);
             }
         }
 
@@ -1404,14 +1408,6 @@ namespace DeliveryTemperatureLimit
             (method.DeclaringType?.FullName ?? "<unknown-type>") +
             "." +
             method.Name;
-
-        private enum RuntimePatchInstallerState
-        {
-            NotStarted,
-            Verifying,
-            Installed,
-            Failed
-        }
 
         private readonly struct HarmonyPublication
         {
