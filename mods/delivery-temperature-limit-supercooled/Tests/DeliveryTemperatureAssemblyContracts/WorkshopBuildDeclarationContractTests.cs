@@ -18,11 +18,12 @@ public sealed class WorkshopBuildDeclarationContractTests
     private const string ParenthesizedStale = "[list][*] Update first. ([b]Requires Oxygen Not Included build 764025 or later.[/b])[/list]\n";
     private const string WrappedStale = "[list][*] [b]Requires Oxygen Not Included build\n764025 or later.[/b][/list]\n";
     private const string SeparateItems = "[list][*] Requires Oxygen\n[*] Not Included build 764025 or later.[/list]\n";
+    private const string UnpunctuatedStale = "[list][*] [b]Requires Oxygen Not Included build 764025 or later[/b][/list]\n";
     private static readonly Regex PresentationTags = new(
         @"\[(?:(?<boundary>\*|/?(?:h[123]|list|quote|hr))|/?(?:b|i|u|strike|spoiler|url)|url=[^\]\r\n]*)\]",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MinimumBuildDeclaration = new(
-        @"\bRequires\s+(?:Oxygen\s+Not\s+Included\s+build|the\s+November\s+Quality\s+of\s+Life\s+update,\s+build)\s+[0-9]+\s+or\s+later\.",
+        @"\bRequires\s+(?:Oxygen\s+Not\s+Included\s+build|the\s+November\s+Quality\s+of\s+Life\s+update,\s+build)\s+[0-9]+\s+or\s+later\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     [Test]
@@ -47,6 +48,7 @@ public sealed class WorkshopBuildDeclarationContractTests
     [Arguments(Current, Current + ParenthesizedStale, 766861, "update.bbcode")]
     [Arguments(Current, Current + WrappedStale, 766861, "update.bbcode")]
     [Arguments(Current, Current + SeparateItems, 766861, "")]
+    [Arguments(Current, Current + UnpunctuatedStale, 766861, "update.bbcode")]
     public async Task WorkshopInputs_RequireOneCurrentDeclarationPerFile(
         string description, string notes, int minimumSupportedBuild, string invalidFiles)
     {
