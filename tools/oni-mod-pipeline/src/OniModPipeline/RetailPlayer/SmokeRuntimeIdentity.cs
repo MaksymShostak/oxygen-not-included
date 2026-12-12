@@ -9,7 +9,9 @@ internal sealed record SmokeRuntimeIdentity(string GameHash, string KleiRoot, st
     string LogPath, bool Isolated, string ProductDirectory, string ProductHash,
     string CompanionDirectory, string CompanionHash, string PlayerMode = "windowed", bool SaveRoundTrip = false)
 {
-    internal bool RequiresPrivateHistory => !Isolated || SaveRoundTrip;
+    internal bool RequiresPrivateHistory => NeedsPrivateHistory(Isolated, SaveRoundTrip);
+
+    internal static bool NeedsPrivateHistory(bool isolated, bool saveRoundTrip) => !isolated || saveRoundTrip;
 
     internal void Verify(JsonElement frame, int pid)
     {

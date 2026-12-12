@@ -86,6 +86,17 @@ public sealed class StorageBinFixtureEvidenceTests
         })!.AsObject();
         if (trial == "current-reconciled")
         {
+            string companion = new('f', 64);
+            var selected = inputs with { Candidate = source with { PreparedProvenanceSha256 = new string('e', 64) } };
+            var observation = JsonSerializer.SerializeToElement(record);
+            await Assert.That(StorageBinFixtureEvidence.MatchesSelection(observation, selected, companion)).IsTrue();
+            await Assert.That(StorageBinFixtureEvidence.MatchesSelection(observation, selected, game)).IsFalse();
+            await Assert.That(StorageBinFixtureEvidence.MatchesSelection(observation, inputs, companion)).IsFalse();
+            var changed = selected with { Candidate = selected.Candidate with { PreparedProvenanceSha256 = game } };
+            await Assert.That(StorageBinFixtureEvidence.MatchesSelection(observation, changed, companion)).IsFalse();
+            var another = CandidateLayout.Create(temp.GetPath("artifacts"), SmokeWorkspace.ProductId, "1.0", "20261212T100000.0000000Z-0123456789abcdef");
+            changed = selected with { Candidate = selected.Candidate with { Layout = another } };
+            await Assert.That(StorageBinFixtureEvidence.MatchesSelection(observation, changed, companion)).IsFalse();
             record["terminalEvidenceVersion"] = RetailTerminalEvidence.CurrentVersion;
             record["scenarioVerdict"] = JsonSerializer.SerializeToNode(verdict, RetailPlayerJson.Options);
             record["fixtureIdentityMatched"] = true;
@@ -102,10 +113,10 @@ public sealed class StorageBinFixtureEvidenceTests
 
         if (reusable)
         {
-            var verified = await StorageBinFixtureEvidence.ReadVerifiedAsync(result, inputs, workspace, CancellationToken.None);
+            var verified = await StorageBinFixtureEvidence.ReadVerifiedAsync(result, inputs, workspace, game, CancellationToken.None);
             await Assert.That(verified.GetProperty("status").GetString()).IsEqualTo("unavailable");
         }
         else
-            await Assert.That(() => StorageBinFixtureEvidence.ReadVerifiedAsync(result, inputs, workspace, CancellationToken.None)).Throws<InvalidDataException>();
+            await Assert.That(() => StorageBinFixtureEvidence.ReadVerifiedAsync(result, inputs, workspace, game, CancellationToken.None)).Throws<InvalidDataException>();
     }
 }

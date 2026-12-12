@@ -106,6 +106,14 @@ public sealed class RetailAcceptanceEvidenceTests
         var roundTrip = JsonSerializer.SerializeToElement(proof, RetailPlayerJson.Options).Deserialize<RetailAcceptanceProof>(RetailPlayerJson.Options)!;
         roundTrip.Validate(candidate);
         await Assert.That(roundTrip.Runs[0].ShutdownFault).IsEqualTo(fault);
+        string? captured = RetailAcceptanceEvidence.ReportDigest(fault);
+        RetailAcceptanceEvidence.VerifyReportDigest(captured, roundTrip.Runs[0].ShutdownFault);
+        var replacement = fault with { ReportId = Guid.NewGuid(), EventRecordId = fault.EventRecordId + 1 };
+        var replaced = RetailAcceptanceProof.Create(candidate, manifest, runs.Select((r, i) =>
+            i == 0 ? r with { ShutdownFault = replacement } : r), source.BundleManifestSha256);
+        await Assert.That(() => RetailAcceptanceEvidence.VerifyReportDigest(captured, replaced.Runs[0].ShutdownFault)).Throws<InvalidDataException>();
+        await Assert.That(() => RetailAcceptanceEvidence.VerifyReportDigest(captured, null)).Throws<InvalidDataException>();
+        await Assert.That(() => RetailAcceptanceEvidence.VerifyReportDigest(null, fault)).Throws<InvalidDataException>();
         roundTrip.Runs[0] = roundTrip.Runs[0] with { ShutdownFault = null };
         await Assert.That(() => roundTrip.Validate(candidate)).Throws<InvalidDataException>();
         await Assert.That(() => RetailAcceptanceProof.Create(candidate with { ContentDigest = Hash("new") }, manifest,

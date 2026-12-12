@@ -32,12 +32,17 @@ public sealed class UnityShutdownFaultTests
     [Arguments("dirty-log", false)]
     [Arguments("wrong-log", false)]
     [Arguments("missing-history", false)]
+    [Arguments("isolated-inventory", true)]
+    [Arguments("isolated-save-no-history", false)]
+    [Arguments("shared-inventory-no-history", false)]
     [Arguments("wrong-engine", false)]
     [Arguments("batch", false)]
     public async Task OnlyTheObservedPostQuitFaultCanQualify(string example, bool eligible)
     {
         const string attempt = "b9ac8ccd404849ddbb4949418e6e3cce";
-        const string scenario = "save-load-temperature-limits";
+        bool inventory = example is "isolated-inventory" or "shared-inventory-no-history";
+        bool isolated = example is "isolated-inventory" or "isolated-save-no-history";
+        string scenario = inventory ? StorageBinFixtureEvidence.Scenario : SaveReloadEvidence.Scenario;
         const string game = "cba727d58fbf6deb267bae45fa79f00f1138c24b594902308da1ee90794ef9e5";
         using var root = new TemporaryDirectory();
         string path = root.GetPath("Player.log");
@@ -52,6 +57,11 @@ public sealed class UnityShutdownFaultTests
             "[ONI Player Tests] observed save round trip " + attempt,
             "[ONI Player Tests] quitting verified fixture " + attempt
         };
+        if (inventory)
+        {
+            lines.RemoveAt(5);
+            lines[5] = "[ONI Player Tests] observed storage inventory " + attempt;
+        }
         if (example == "wrong-engine") lines[0] = "Initialize engine version: 6000.3.21f1";
         if (example == "dirty-log") lines.Add("[ERROR] DeliveryTemperatureLimit.Exception: fault");
         await File.WriteAllLinesAsync(path, lines);
@@ -84,6 +94,7 @@ public sealed class UnityShutdownFaultTests
             armedUtc = Started.AddSeconds(-4),
             elapsedSeconds = 120,
             launchMode = "unattended",
+            profileScope = isolated ? "isolated" : inventory ? "shared-profile-storage-bin" : "shared-profile-save-reload",
             playerMode = example == "batch" ? "batch" : "windowed",
             terminalAcknowledged = example != "missing-quit",
             observersDetached = example != "cleanup-failed",
@@ -93,8 +104,8 @@ public sealed class UnityShutdownFaultTests
             firstFrame = 2,
             lastFrame = 6,
             observedLogMarkers = true,
-            privateHistoryProtocol = 1,
-            privateHistoryThroughQuit = example != "missing-history",
+            privateHistoryProtocol = isolated || inventory ? (int?)null : 1,
+            privateHistoryThroughQuit = isolated || inventory ? (bool?)null : example != "missing-history",
             gameExitCode = example == "other-exit" ? 1 : -1073741819,
             scenarioVerdict = new SmokeVerdict(observation, "Scenario result"),
             status = "failed",

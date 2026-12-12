@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.ModInstallation;
 
@@ -13,7 +14,8 @@ internal sealed class RetailAcceptanceEvidence
     private const int MaximumLog = 32 * 1024 * 1024;
     private const int MaximumManifest = 256 * 1024;
     private static readonly JsonDocumentOptions StrictDocument = new() { AllowDuplicateProperties = false };
-    private sealed record Member(string AttemptId, string ResultSha256, string LogSha256);
+    private sealed record Member(string AttemptId, string ResultSha256, string LogSha256,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ShutdownReportSha256 = null);
     private sealed record Index(int SchemaVersion, RetailAcceptanceCandidate Candidate, string FixtureManifest, Member[] Members);
     private readonly string path;
     private readonly string indexHash;
@@ -80,6 +82,7 @@ internal sealed class RetailAcceptanceEvidence
             var fault = recordedProof == null ? UnityShutdownFault.Observe(record) :
                 recordedProof.Runs.SingleOrDefault(r => r.AttemptId == member.AttemptId &&
                     r.ResultSha256 == member.ResultSha256 && r.Log.Sha256 == member.LogSha256)?.ShutdownFault;
+            VerifyReportDigest(member.ShutdownReportSha256, fault);
             if (fault == null && !terminal.HasCompleteCustody)
                 throw new InvalidDataException("The player exit lacks a verified release shutdown exception.");
             RequirePassed(SessionLogReview.VerifyBinding(record, log, fault), "shutdown-bound process log");
@@ -229,7 +232,8 @@ internal sealed class RetailAcceptanceEvidence
                 ownedDirectories.Add(target);
                 await WriteNewAsync(Path.Combine(target, "result.json"), result, ownedFiles, token).ConfigureAwait(false);
                 await WriteNewAsync(Path.Combine(target, "Player.log"), log, ownedFiles, token).ConfigureAwait(false);
-                members.Add(new(attempt, Hash(result), logHash));
+                var observed = UnityShutdownFault.Observe(record.RootElement);
+                members.Add(new(attempt, Hash(result), logHash, ReportDigest(observed)));
             }
             string manifest = Path.Combine(staging, ManifestName);
             await WriteNewAsync(manifest, JsonSerializer.SerializeToUtf8Bytes(new Index(1, candidate, policy, members.OrderBy(m => m.AttemptId, StringComparer.Ordinal).ToArray()),
@@ -263,6 +267,15 @@ internal sealed class RetailAcceptanceEvidence
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         ownedFiles.Add(path);
         await output.WriteAsync(bytes, token).ConfigureAwait(false);
+    }
+
+    internal static string? ReportDigest(UnityShutdownFault? report) =>
+        report == null ? null : Hash(JsonSerializer.SerializeToUtf8Bytes(report, RetailPlayerJson.Options));
+
+    internal static void VerifyReportDigest(string? captured, UnityShutdownFault? report)
+    {
+        if (captured != ReportDigest(report))
+            throw new InvalidDataException("The Windows shutdown report differs from the original private bundle.");
     }
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

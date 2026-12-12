@@ -7,7 +7,14 @@ internal static class StorageBinFixtureEvidence
 {
     internal const string Scenario = "storage-bin-fixture";
 
-    internal static async Task<JsonElement> ReadVerifiedAsync(string inventoryPath, RetailPlayerInputs inputs, SmokeWorkspace workspace, CancellationToken token)
+    internal static bool MatchesSelection(JsonElement record, RetailPlayerInputs inputs, string companionSha) =>
+        inputs.Candidate.PreparedProvenanceSha256 is { } provenance &&
+        SmokeEvidence.Text(record, "candidateRunId") == inputs.Candidate.Layout.RunId &&
+        SmokeEvidence.Text(record, "buildProvenanceSha256") == provenance &&
+        string.Equals(SmokeEvidence.Text(record, "expectedCompanionSha256"), companionSha, StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task<JsonElement> ReadVerifiedAsync(string inventoryPath, RetailPlayerInputs inputs, SmokeWorkspace workspace,
+        string companionSha, CancellationToken token)
     {
         var path = Path.GetFullPath(inventoryPath);
         SmokeWorkspace.CheckPath(path);
@@ -18,7 +25,7 @@ internal static class StorageBinFixtureEvidence
             workspace.Scope == "isolated" ? "isolated" : "shared-profile-storage-bin", Scenario);
         var terminal = RetailTerminalEvidence.Read(record);
         bool reconciled = terminal.HasCompleteCustody && SmokeEvidence.Text(record, "status") is "passed" or "unavailable";
-        if (!reconciled && UnityShutdownFault.Observe(record) is { } fault)
+        if (!reconciled && MatchesSelection(record, inputs, companionSha) && UnityShutdownFault.Observe(record) is { } fault)
         {
             string attempt = record.GetProperty("attemptId").GetString()!;
             if (!Guid.TryParseExact(attempt, "N", out _)) throw new InvalidDataException("Invalid inventory attempt.");

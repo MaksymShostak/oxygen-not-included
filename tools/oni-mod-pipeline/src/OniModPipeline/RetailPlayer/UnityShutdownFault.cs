@@ -41,14 +41,17 @@ internal sealed record UnityShutdownFault(long EventRecordId, Guid ReportId, int
         var terminal = RetailTerminalEvidence.Read(record);
         if (terminal.EvidenceVersion != RetailTerminalEvidence.CurrentVersion || terminal.OriginalV2Result != null ||
             terminal.ExitCode != AccessViolation || !terminal.HasVerifiedCleanup || !terminal.ObservedLogMarkers ||
-            record.GetProperty("fixtureIdentityMatched").ValueKind != JsonValueKind.True ||
-            !record.TryGetProperty("privateHistoryThroughQuit", out var history) || history.ValueKind != JsonValueKind.True ||
-            !record.TryGetProperty("privateHistoryProtocol", out var protocol) || !protocol.TryGetInt32(out int version) || version != 1)
+            record.GetProperty("fixtureIdentityMatched").ValueKind != JsonValueKind.True)
             return false;
 
         string? scenario = SmokeEvidence.Text(record, "scenario");
         if (scenario is not (SaveReloadEvidence.Scenario or StorageBinDelivery.Scenario or StorageBinFixtureEvidence.Scenario
             or ConstructionDelivery.Scenario or SideScreenEvidence.Scenario))
+            return false;
+        if (SmokeRuntimeIdentity.NeedsPrivateHistory(SmokeEvidence.Text(record, "profileScope") == "isolated", scenario == SaveReloadEvidence.Scenario) &&
+            (!record.TryGetProperty("privateHistoryThroughQuit", out var history) || history.ValueKind != JsonValueKind.True ||
+             !record.TryGetProperty("privateHistoryProtocol", out var protocol) || protocol.ValueKind != JsonValueKind.Number ||
+             !protocol.TryGetInt32(out int version) || version != 1))
             return false;
         // The inventory is a prerequisite. Its measured "unavailable" outcome can still identify
         // the ceramic stacks for the explicit enable-in-copy operation, just as on a clean exit.

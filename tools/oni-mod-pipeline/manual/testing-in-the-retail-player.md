@@ -441,13 +441,17 @@ See [Unity's UUM-146676 fix](https://unity.com/releases/editor/whats-new/6000.3.
 The original result remains `failed` with exit `0xC0000005` and ordinary inspection still returns 4.
 
 The driver calls `review-log --for-release` on the original machine.
-It checks the pinned candidate, game and companion, replays the observations, and requires verified cleanup, protected history and the original diagnostic-free log through quit.
+It checks the pinned candidate, game and companion, replays the observations, and requires verified cleanup and the original diagnostic-free log through quit.
+Shared profiles and all save round trips require protected history through quit.
+Reusing an inventory after this fault also requires the same preparation run, provenance and QA companion.
 Windows must supply a single Application Error event 1000 for that process ID and exact creation time.
 The executable and UnityPlayer build, exception and module offset `0xB1B0A1` must match the diagnosed fault within the run interval.
 A missing event, another crash, a failed or inconclusive gameplay control, or a recovery request still blocks the role.
 An observed inventory marked `unavailable` can only supply measurements for the existing fixture preparation step.
 
 Keep the original results, logs and Windows events available through `record-acceptance`.
-The receipt binds each approved exception to its process and result and log hashes.
+Qualification stores the Windows report digest in the private manifest.
+Recording checks that digest against the local event and binds each exception to its process and result and log hashes.
+Verification checks the recorded report against that same private digest.
 Final verification replays the private bundle against that receipt even after Windows rotates its event log.
 The release summary lists the affected roles and failed exits.

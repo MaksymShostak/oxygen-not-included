@@ -19,9 +19,10 @@ internal sealed record ConstructionPlan(string ComparisonId, bool Enabled, int W
 
 internal sealed record ConstructionSelection(string ComparisonId, bool Enabled, string InventoryPath, int Cell, int PhaseSeconds)
 {
-    internal async Task<(ConstructionPlan Plan, string InventoryAttempt)> ReadAsync(RetailPlayerInputs inputs, SmokeWorkspace workspace, CancellationToken token)
+    internal async Task<(ConstructionPlan Plan, string InventoryAttempt)> ReadAsync(RetailPlayerInputs inputs, SmokeWorkspace workspace,
+        string companionSha, CancellationToken token)
     {
-        var record = await StorageBinFixtureEvidence.ReadVerifiedAsync(InventoryPath, inputs, workspace, token).ConfigureAwait(false);
+        var record = await StorageBinFixtureEvidence.ReadVerifiedAsync(InventoryPath, inputs, workspace, companionSha, token).ConfigureAwait(false);
         var facts = record.GetProperty("storageBinFixture");
         var piles = facts.GetProperty("ceramicExamples").EnumerateArray().OrderBy(p => p.GetProperty("kelvin").GetDouble()).ToArray();
         if (facts.GetProperty("suggestedTileCell").GetInt32() != Cell || facts.GetProperty("liveDuplicants").GetInt32() < 1 ||
