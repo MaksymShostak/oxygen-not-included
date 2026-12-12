@@ -47,6 +47,7 @@ def run(managed: Path, output: Path, root: Path = ROOT) -> None:
         ("session", [*managed_args, "-EvidenceDirectory", str(output / "session")]),
         ("notice", managed_args),
         ("save_history", managed_args),
+        ("delivery_setup", managed_args),
         ("support", [*managed_args, "-ProductAssembly", str(product)]),
     ):
         script = root / "tests" / f"test_retail_player_{probe}.ps1"

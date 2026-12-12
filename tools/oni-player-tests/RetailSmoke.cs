@@ -453,7 +453,7 @@ namespace OniPlayerTests
                         return;
                     }
                 }
-                StorageDeliveryTrial.Start(attempt, plan, assembly, extraBin, tileFixture,
+                StorageDeliveryTrial.Start(attempt, plan, assembly, extraBin, tileFixture, StorageDeliverySetup.Configure,
                     () => enabled && host != null && !host.HasExited && System.DateTime.UtcNow < expiresUtc &&
                         Game.Instance == sampledGame && IsActiveFixture(), out binTrial);
                 phase = Phase.BinBounded;

@@ -291,7 +291,7 @@ class BuildBackedWorkflowTests(unittest.TestCase):
 
 
 class RetailPlayerProbeTests(unittest.TestCase):
-    def test_wrapper_builds_locked_projects_and_passes_the_six_probe_inputs(self):
+    def test_wrapper_builds_locked_projects_and_passes_all_probe_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             managed = Path(temp) / "managed"
             managed.mkdir()
@@ -309,11 +309,15 @@ class RetailPlayerProbeTests(unittest.TestCase):
             self.assertTrue(all("--locked-mode" in command for command in dotnet_commands[::2]))
             self.assertTrue(all("--no-restore" in command and "Release" in command for command in dotnet_commands[1::2]))
             self.assertEqual([Path(command[4]).stem.removeprefix("test_retail_player_") for command in probe_commands],
-                             ["sampling", "pipe", "session", "notice", "save_history", "support"])
+                             ["sampling", "pipe", "session", "notice", "save_history", "delivery_setup", "support"])
             self.assertTrue(all(command[:4] == ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
                                 for command in probe_commands))
             self.assertEqual(probe_commands[1][-2:], ["-EvidenceDirectory", str(resolved_output / "pipe")])
             self.assertEqual(probe_commands[2][-2:], ["-EvidenceDirectory", str(resolved_output / "session")])
+            self.assertEqual(probe_commands[-2][5:], [
+                "-CompanionAssembly", str(resolved_output / "companion" / "OniPlayerTests.dll"),
+                "-ManagedDirectory", str(managed.resolve()),
+            ])
             self.assertEqual(probe_commands[-1][-2:],
                              ["-ProductAssembly", str(resolved_output / "merged" / "DeliveryTemperatureLimit.dll")])
             self.assertTrue(all(call.kwargs["check"] for call in process.call_args_list))
@@ -323,17 +327,22 @@ class RetailPlayerProbeTests(unittest.TestCase):
             self.assertEqual(verify.call_count, 2)
 
     def test_wrapper_stops_after_the_first_failed_probe(self):
-        def fail_pipe(command, **_):
-            if command[0] == "pwsh" and Path(command[4]).stem == "test_retail_player_pipe":
+        for probe, count in (("pipe", 6), ("delivery_setup", 10)):
+            with self.subTest(probe=probe):
+                self.assert_probe_failure(probe, count)
+
+    def assert_probe_failure(self, probe, count):
+        def fail_probe(command, **_):
+            if command[0] == "pwsh" and Path(command[4]).stem == f"test_retail_player_{probe}":
                 raise subprocess.CalledProcessError(1, command)
 
         with tempfile.TemporaryDirectory() as temp:
             managed = Path(temp)
             with patch.object(retail_player_probes, "verify_installed"), patch.object(
-                retail_player_probes.subprocess, "run", side_effect=fail_pipe,
+                retail_player_probes.subprocess, "run", side_effect=fail_probe,
             ) as process, self.assertRaises(subprocess.CalledProcessError):
                 retail_player_probes.run(managed, managed / "output")
-            self.assertEqual(process.call_count, 6)
+            self.assertEqual(process.call_count, count)
 
 
 if __name__ == "__main__":

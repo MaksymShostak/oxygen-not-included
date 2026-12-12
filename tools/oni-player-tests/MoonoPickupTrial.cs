@@ -260,9 +260,6 @@ namespace OniPlayerTests
             result["loadedPath"] = Path.GetFullPath(SaveLoader.GetActiveSaveFilePath());
             result["fixtureSha256"] = Hash(fixture);
             var bin = ((JArray)facts["binExamples"]!).Single(example => (int)example["cell"]! == BinCell);
-            bool reload = stage == "reload";
-            if (reload && ((int?)bin["lowK"] != LowK || (int?)bin["highK"] != HighK || (bool?)bin["acceptsCeramic"] != true))
-                throw new InvalidDataException("The reloaded bin did not retain both saved limits and the ceramic filter.");
             var cold = facts["coldest"]!;
             var hot = facts["hottest"]!;
             var plan = new JObject
@@ -276,14 +273,17 @@ namespace OniPlayerTests
                 ["coldId"] = cold["id"],
                 ["coldCell"] = cold["cell"],
                 ["hotId"] = hot["id"],
-                ["hotCell"] = hot["cell"],
-                ["enableCeramic"] = !reload
+                ["hotCell"] = hot["cell"]
             };
+            route = new PickupRouteObservation(plan);
+            var setup = StorageDeliverySetup.ForMoono(stage, route.Observe);
+            if (setup.InspectRestored && ((int?)bin["lowK"] != LowK || (int?)bin["highK"] != HighK || (bool?)bin["acceptsCeramic"] != true))
+                throw new InvalidDataException("The reloaded bin did not retain both saved limits and the ceramic filter.");
+            plan["enableCeramic"] = !setup.InspectRestored;
             result["plan"] = plan;
-            route = new PickupRouteObservation(plan, reload);
-            StorageDeliveryTrial.Start(permit.Attempt, plan, product, null, null, OwnsFixture, out delivery, route);
+            StorageDeliveryTrial.Start(permit.Attempt, plan, product, null, null, setup, OwnsFixture, out delivery);
             var speed = SpeedControlScreen.Instance;
-            if (!reload)
+            if (!setup.InspectRestored)
             {
                 if (!speed.IsPaused) speed.Pause(false);
                 phase = Phase.Saving;
@@ -375,12 +375,10 @@ namespace OniPlayerTests
     internal sealed class PickupRouteObservation
     {
         private readonly Pickupable hot, cold;
-        internal bool Reload { get; }
         internal JArray Choices { get; } = new JArray();
 
-        internal PickupRouteObservation(JObject plan, bool reload)
+        internal PickupRouteObservation(JObject plan)
         {
-            Reload = reload;
             int world = (int)plan["world"]!;
             hot = FixtureCeramicPile.Find((int)plan["hotId"]!, (int)plan["hotCell"]!, world);
             cold = FixtureCeramicPile.Find((int)plan["coldId"]!, (int)plan["coldCell"]!, world);

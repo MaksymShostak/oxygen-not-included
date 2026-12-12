@@ -38,7 +38,7 @@ namespace OniPlayerTests
         private readonly Dictionary<int, int> parentStack = new Dictionary<int, int>();
         private readonly HashSet<int> mixedStacks = new HashSet<int>();
         private readonly Dictionary<FetchChore, Job> jobs = new Dictionary<FetchChore, Job>();
-        private PickupRouteObservation? pickupRoute;
+        private ObservePickupAssignment? observeAssignment;
         private readonly HashSet<string> seenDecisions = new HashSet<string>();
         private readonly List<MethodBase> hooks = new List<MethodBase>();
         private JArray transfers = new JArray(), decisions = new JArray(), fallbackTransfers = new JArray();
@@ -222,7 +222,7 @@ namespace OniPlayerTests
         }
 
         internal static void Start(string attempt, JObject plan, Assembly product, BinCopyFixture? copy, StorageTileFixture? tile,
-            Func<bool> owns, out StorageDeliveryTrial? installed, PickupRouteObservation? route = null)
+            StorageDeliverySetup setup, Func<bool> owns, out StorageDeliveryTrial? installed)
         {
             installed = null;
             if (active != null || !owns()) throw new InvalidOperationException("The working fixture is no longer exclusively selected.");
@@ -271,9 +271,26 @@ namespace OniPlayerTests
             var receiverLimit = receiver.gameObject.GetComponent(type);
             if (receiverStore == null || receiverFilter == null || receiverLimit == null) throw new InvalidOperationException("Receiver is incomplete.");
             var trial = new StorageDeliveryTrial(attempt, plan, receiverStore, receiverFilter, receiverLimit, type, copy, tile, owns);
-            trial.pickupRoute = route;
-            bool wasAccepted = filter.ContainsTag(trial.ceramic);
-            if (!wasAccepted && (tile != null || (bool?)plan["enableCeramic"] != true)) throw new InvalidOperationException("The destination excludes ceramic.");
+            trial.observeAssignment = setup.ObserveAssignment;
+            void OnConfigured()
+            {
+                if (tile != null) { trial.start = Now; trial.phase = "bounded"; }
+                if (copy != null && !receiverFilter.ContainsTag(trial.ceramic))
+                {
+                    var expectedTags = new HashSet<Tag>(receiverFilter.AcceptedTags) { trial.ceramic };
+                    receiverFilter.AddTagToFilter(trial.ceramic);
+                    if (!expectedTags.SetEquals(receiverFilter.AcceptedTags))
+                        throw new InvalidOperationException("The new bin's material filter changed outside the approved tag.");
+                }
+            }
+            void AddCeramic()
+            {
+                var expected = new HashSet<Tag>(filter.AcceptedTags) { trial.ceramic };
+                filter.AddTagToFilter(trial.ceramic);
+                if (!expected.SetEquals(filter.AcceptedTags)) throw new InvalidOperationException("Ordinary filter changes exceeded the ceramic tag.");
+            }
+            var applySettings = setup.Prepare(plan, copy != null, tile != null, filter.ContainsTag(trial.ceramic), limit,
+                OnConfigured, AddCeramic);
             trial.lineage.Add(coldId, coldId); trial.lineage.Add(hotId, hotId);
             if (intermediate != null) trial.lineage.Add(intermediateId, intermediateId);
             active = trial;
@@ -294,28 +311,7 @@ namespace OniPlayerTests
                     tile.ReduceColdControl(adjustment, cold, world);
                 }
                 if (tile == null) trial.start = Now;
-                // A reload must demonstrate persistence before any setting can be reapplied.
-                if (route?.Reload != true)
-                {
-                    type.GetMethod("SetLowLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { low });
-                    type.GetMethod("SetHighLimit", new[] { typeof(int) })!.Invoke(limit, new object[] { high });
-                }
-                if ((int)type.GetProperty("LowLimit")!.GetValue(limit) != low || (int)type.GetProperty("HighLimit")!.GetValue(limit) != high)
-                    throw new InvalidOperationException("The building did not apply the bounded range.");
-                if (tile != null) { trial.start = Now; trial.phase = "bounded"; }
-                if (copy != null && !receiverFilter.ContainsTag(trial.ceramic))
-                {
-                    var expectedTags = new HashSet<Tag>(receiverFilter.AcceptedTags) { trial.ceramic };
-                    receiverFilter.AddTagToFilter(trial.ceramic);
-                    if (!expectedTags.SetEquals(receiverFilter.AcceptedTags))
-                        throw new InvalidOperationException("The new bin's material filter changed outside the approved tag.");
-                }
-                if (!wasAccepted)
-                {
-                    var expected = new HashSet<Tag>(filter.AcceptedTags) { trial.ceramic };
-                    filter.AddTagToFilter(trial.ceramic);
-                    if (!expected.SetEquals(filter.AcceptedTags)) throw new InvalidOperationException("Ordinary filter changes exceeded the ceramic tag.");
-                }
+                applySettings?.Invoke();
                 if (copy != null)
                 {
                     copy.CopyBounded(type, coldK, hotK, intermediate != null);
@@ -560,7 +556,7 @@ namespace OniPlayerTests
                 if (t.jobs.Count >= 128) { t.lost = true; return; }
                 int id = worker.GetComponent<KPrefabID>().InstanceID;
                 // Multiple callbacks can share one game-clock timestamp. Snapshot the refusal now.
-                t.pickupRoute?.Observe(__instance, context, worker, id, Now, t.hotRefused);
+                t.observeAssignment?.Invoke(__instance, context, worker, id, Now, t.hotRefused);
                 var selected = t.phase == "bounded" && t.sweeps != null ? t.sweeps.BeginJob(__instance, context, id) : (0, -1);
                 t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2, t.persistence == null ? null : worker, Grid.WorldIdx[workerCell]);
             }

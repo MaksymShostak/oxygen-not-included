@@ -47,7 +47,7 @@
           "run": "python tools/ci/oni_references.py acquire --output-directory \"$env:RUNNER_TEMP/oni-probe-references\""
         },
         {
-          "name": "Build both assemblies and run all six probes",
+          "name": "Build both assemblies and run the compiled retail companion probes",
           "env": { "ONI_MANAGED_ASSEMBLY_DIRECTORY": "${{ steps.references.outputs.managed_directory }}" },
           "run": "python tools/ci/retail_player_probes.py --managed-directory \"$env:ONI_MANAGED_ASSEMBLY_DIRECTORY\" --output-directory \"$env:RUNNER_TEMP/oni-retail-probes\""
         }
