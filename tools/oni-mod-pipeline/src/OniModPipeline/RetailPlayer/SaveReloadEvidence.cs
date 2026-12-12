@@ -51,18 +51,13 @@ internal static class ReleaseSaveReloadTargets
 
     internal static void ValidateSource(SaveFixtureInspector.Inventory save)
     {
-        var bin = UniqueTarget("StorageLocker", BinId);
-        var tile = UniqueTarget("StorageTile", TileId);
+        var bin = SaveFixtureInspector.FindUniqueTarget(save, "StorageLocker", BinId);
+        var tile = SaveFixtureInspector.FindUniqueTarget(save, "StorageTile", TileId);
         if (bin == null || tile == null || !SaveFixtureInspector.HasStoredBounds(bin) ||
             !SaveFixtureInspector.HasStoredBounds(tile) || !SaveFixtureInspector.HaveDistinctBounds(bin, tile))
             throw new InvalidDataException($"The current Proto fixture must contain distinct saved bounds on qualification bin {BinId} and tile {TileId}.");
 
         SaveReloadPlan.ValidateStorageRoles(SavedRole.From(bin), [SavedRole.From(tile)], SaveReloadSelection.SelectDisabledBin(save, BinId));
-
-        // A second object with the designated ID remains ambiguous even without a limit component.
-        SaveFixtureInspector.StoredTarget? UniqueTarget(string prefab, int id) =>
-            save.Targets.Where(target => target.Prefab == prefab && target.SavedId == id).Take(2).ToArray() is [var target]
-                ? target : null;
     }
 }
 
@@ -72,7 +67,11 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
     internal static SavedRole? SelectDisabledBin(SaveFixtureInspector.Inventory source, int binId)
     {
         var target = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != binId && r.LowK != null && r.HighK == 0);
-        return target == null ? null : SavedRole.From(target);
+        if (target == null) return null;
+        var role = SavedRole.From(target);
+        if (SaveFixtureInspector.FindUniqueTarget(source, target.Prefab, role.Id) == null)
+            throw new InvalidDataException($"The disabled control bin identity is ambiguous for saved ID {role.Id}.");
+        return role;
     }
 
     internal SaveReloadPlan Read(RetailPlayerInputs inputs, CancellationToken token)

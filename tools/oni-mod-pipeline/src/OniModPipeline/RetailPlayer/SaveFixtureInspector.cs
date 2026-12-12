@@ -118,6 +118,11 @@ internal static class SaveFixtureInspector
     internal static bool HasStoredBounds(StoredTarget target) =>
         target.HasStoredLimit && target.LowK is >= 0 and <= 10000 && target.HighK is >= 0 and <= 10000;
 
+    // The player looks up the selected prefab and ID even if one of the matching buildings has no limit.
+    internal static StoredTarget? FindUniqueTarget(Inventory save, string prefab, int id) =>
+        save.Targets.Where(target => target.Prefab == prefab && target.SavedId == id).Take(2).ToArray() is [var target]
+            ? target : null;
+
     // A stored maximum of zero disables the limit regardless of the stored minimum.
     internal static bool HaveDistinctBounds(StoredTarget first, StoredTarget second) =>
         first.HighK != second.HighK || (first.HighK != 0 && first.LowK != second.LowK);

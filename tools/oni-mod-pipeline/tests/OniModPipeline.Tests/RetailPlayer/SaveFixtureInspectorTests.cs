@@ -67,20 +67,34 @@ public sealed class SaveFixtureInspectorTests
                 if (!stored) return;
                 Text(w, limit); w.Write(fixture == "bad-component-size" ? 480 : 8);
                 w.Write(disabledControl || fixture == "both-disabled" ? 0 : 295 + index);
-                w.Write(disabledControl ? -1 : fixture == "equal-bin" && index == 0 ? 295 : 250 + index);
+                int low = fixture == "equal-bin" && index == 0 ? 295 : 250 + index;
+                if (disabledControl) low = fixture == "invalid-disabled-control" ? -1 : 0;
+                w.Write(low);
             }
             void Marker() { body.Write("KSAV"u8); body.Write(7); body.Write(minor); }
             Marker(); int count = fixture == "missing-tile" ? 1 : 2; body.Write(count);
             for (int i = 0; i < count; i++)
             {
                 using var buffer = new MemoryStream(); using var w = new BinaryWriter(buffer, Encoding.UTF8, true);
-                bool duplicate = i == 1 && fixture == "duplicate-unconfigured-tile";
-                bool invalidControl = i == 0 && fixture == "invalid-disabled-control";
+                int targets = 1;
                 Target(w, i, stored: true);
-                if (duplicate) Target(w, i, stored: false);
-                if (invalidControl) Target(w, i, stored: true, disabledControl: true);
+                if (i == 1 && fixture == "duplicate-unconfigured-tile")
+                {
+                    Target(w, i, stored: false);
+                    targets++;
+                }
+                if (i == 0 && fixture is "invalid-disabled-control" or "duplicate-unconfigured-control")
+                {
+                    Target(w, i, stored: true, disabledControl: true);
+                    targets++;
+                    if (fixture == "duplicate-unconfigured-control")
+                    {
+                        Target(w, i, stored: false, disabledControl: true);
+                        targets++;
+                    }
+                }
                 w.Flush();
-                Text(body, i == 0 ? "StorageLocker" : "StorageTile"); body.Write(duplicate || invalidControl ? 2 : 1); body.Write((int)buffer.Length); body.Write(buffer.ToArray());
+                Text(body, i == 0 ? "StorageLocker" : "StorageTile"); body.Write(targets); body.Write((int)buffer.Length); body.Write(buffer.ToArray());
             }
             if (fixture == "duplicate-directory") Marker();
         }

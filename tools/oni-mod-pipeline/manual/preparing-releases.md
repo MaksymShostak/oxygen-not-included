@@ -63,6 +63,7 @@ For Supercooled's retail plan, they also include the pinned manifest and its fou
 Its package must use the same `mod.yaml` and `mod_info.yaml` sources checked for the mod identity and minimum ONI build.
 Both release validation and preparation check their reviewed bytes before building.
 The current Proto save must have the selected game build and distinct stored limits on the uniquely identified bin and tile used by the qualification suite.
+A disabled bin selected as a control also needs a unique saved identity.
 The legacy Proto save's native header must agree with the manifest and identify a build earlier than 764025.
 Retail acceptance later checks the actual player and the original observations.
 SDK source and resource files can enter the build even inside a Git-ignored directory, so release validation checks those files on disk.

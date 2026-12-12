@@ -27,6 +27,8 @@ public sealed class RetailReleasePreflightCommandTests
     [Arguments("prepare-release", "duplicate-unconfigured-tile", "qualification bin 8641761 and tile 8214294")]
     [Arguments("validate", "invalid-disabled-control", "invalid or ambiguous producer-recorded storage roles")]
     [Arguments("prepare-release", "invalid-disabled-control", "invalid or ambiguous producer-recorded storage roles")]
+    [Arguments("validate", "duplicate-unconfigured-control", "disabled control bin identity is ambiguous")]
+    [Arguments("prepare-release", "duplicate-unconfigured-control", "disabled control bin identity is ambiguous")]
     [Arguments("validate", "short-intervening", "input budget")]
     [Arguments("prepare-release", "short-intervening", "input budget")]
     [Arguments("validate", "false-legacy-producer", "legacy Proto fixture's native producer is 766861")]
@@ -161,12 +163,13 @@ public sealed class RetailReleasePreflightCommandTests
         };
         if (defect == "false-producer") current["producerBuild"] = selected;
         if (defect == "wrong-length") current["bytes"] = current["bytes"]!.GetValue<long>() + 1;
-        if (defect is "no-native-bounds" or "legacy-as-current" or "wrong-native-targets" or "equal-bin" or "duplicate-unconfigured-tile" or "invalid-disabled-control")
+        if (defect is "no-native-bounds" or "legacy-as-current" or "wrong-native-targets" or "equal-bin" or
+            "duplicate-unconfigured-tile" or "invalid-disabled-control" or "duplicate-unconfigured-control")
         {
             string layout = defect switch
             {
                 "no-native-bounds" => "both-disabled",
-                "equal-bin" or "duplicate-unconfigured-tile" or "invalid-disabled-control" => defect,
+                "equal-bin" or "duplicate-unconfigured-tile" or "invalid-disabled-control" or "duplicate-unconfigured-control" => defect,
                 _ => "distinct"
             };
             var save = defect == "wrong-native-targets"
