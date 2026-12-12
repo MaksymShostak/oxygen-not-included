@@ -16,7 +16,7 @@ public sealed class WorkshopBuildDeclarationContractTests
     private const string ListedCurrent = "[list]\n[*] [b]Requires Oxygen Not Included build 766861 or later.[/b]\n[/list]\n";
     private const string ConsecutiveItems = "[list][*] Restart ONI.[*] [b]Requires Oxygen Not Included build 764025 or later.[/b][/list]\n";
     private static readonly Regex PresentationTags = new(
-        @"\[(?:(?<boundary>\*|/?(?:h[123]|list|quote)|hr)|/?(?:b|i|u|strike|spoiler|url)|url=[^\]\r\n]*)\]",
+        @"\[(?:(?<boundary>\*|/?(?:h[123]|list|quote|hr))|/?(?:b|i|u|strike|spoiler|url)|url=[^\]\r\n]*)\]",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MinimumBuildDeclaration = new(
         @"^(?:Before Updating:\s+)?Requires (?:Oxygen Not Included build|the November Quality of Life update, build) [0-9]+ or later\.(?:$|\s)",
@@ -39,6 +39,7 @@ public sealed class WorkshopBuildDeclarationContractTests
     [Arguments(Current, Current + ListedStale, 766861, "update.bbcode")]
     [Arguments(Current, ListedCurrent, 766861, "update.bbcode")]
     [Arguments(Current, Current + ConsecutiveItems, 766861, "update.bbcode")]
+    [Arguments(Current, Current + "[hr][/hr]" + Stale, 766861, "update.bbcode")]
     public async Task WorkshopInputs_RequireOneCurrentDeclarationPerFile(
         string description, string notes, int minimumSupportedBuild, string invalidFiles)
     {
