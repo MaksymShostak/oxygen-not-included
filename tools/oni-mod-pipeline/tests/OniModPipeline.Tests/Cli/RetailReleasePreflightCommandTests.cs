@@ -23,6 +23,8 @@ public sealed class RetailReleasePreflightCommandTests
     [Arguments("prepare-release", "no-native-bounds", "distinct saved")]
     [Arguments("validate", "wrong-native-targets", "qualification bin 8641761 and tile 8214294")]
     [Arguments("prepare-release", "wrong-native-targets", "qualification bin 8641761 and tile 8214294")]
+    [Arguments("validate", "duplicate-unconfigured-tile", "qualification bin 8641761 and tile 8214294")]
+    [Arguments("prepare-release", "duplicate-unconfigured-tile", "qualification bin 8641761 and tile 8214294")]
     [Arguments("validate", "false-legacy-producer", "legacy Proto fixture's native producer is 766861")]
     [Arguments("prepare-release", "false-legacy-producer", "legacy Proto fixture's native producer is 766861")]
     [Arguments("validate", "invalid-catalog", "Reference selection failed")]
@@ -57,10 +59,12 @@ public sealed class RetailReleasePreflightCommandTests
     }
 
     [Test]
-    public async Task ReleaseValidation_VerifiesThePinnedSetWhileOrdinaryValidationCanWorkWithoutIt()
+    [Arguments("matching")]
+    [Arguments("equal-bin")]
+    public async Task ReleaseValidation_VerifiesThePinnedSetWhileOrdinaryValidationCanWorkWithoutIt(string fixtureKind)
     {
         using var fixture = new PipelineCommandFixture(includeTests: false);
-        string manifest = SetUpRetailProfile(fixture, "matching");
+        string manifest = SetUpRetailProfile(fixture, fixtureKind);
         var command = CreateCommand(fixture);
         var release = await DiagnoseCommandTests.InvokeAsync(command, fixture.CreateArguments("validate", "--for-release"));
         await Assert.That(release.ExitCode).IsEqualTo((int)PipelineExitCode.Success).Because(release.StandardError);
@@ -149,11 +153,17 @@ public sealed class RetailReleasePreflightCommandTests
         };
         if (defect == "false-producer") current["producerBuild"] = selected;
         if (defect == "wrong-length") current["bytes"] = current["bytes"]!.GetValue<long>() + 1;
-        if (defect is "no-native-bounds" or "legacy-as-current" or "wrong-native-targets")
+        if (defect is "no-native-bounds" or "legacy-as-current" or "wrong-native-targets" or "equal-bin" or "duplicate-unconfigured-tile")
         {
+            string layout = defect switch
+            {
+                "no-native-bounds" => "both-disabled",
+                "equal-bin" or "duplicate-unconfigured-tile" => defect,
+                _ => "distinct"
+            };
             var save = defect == "wrong-native-targets"
-                ? SaveFixtureInspectorTests.Save("distinct", producerBuild: selected)
-                : SaveFixtureInspectorTests.Save(defect == "no-native-bounds" ? "both-disabled" : "distinct", selected, 8641761, 8214294);
+                ? SaveFixtureInspectorTests.Save(layout, producerBuild: selected)
+                : SaveFixtureInspectorTests.Save(layout, selected, 8641761, 8214294);
             File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(manifest)!, "Proto-current.sav"), save);
             current["bytes"] = save.Length;
             current["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));

@@ -46,15 +46,15 @@ internal static class ReleaseSaveReloadTargets
 
     internal static bool HasDistinctBounds(SaveFixtureInspector.Inventory save)
     {
-        var bin = WithSavedBounds("StorageLocker", BinId);
-        var tile = WithSavedBounds("StorageTile", TileId);
-        // A stored maximum of zero disables the limit regardless of the stored minimum.
-        return bin != null && tile != null && (bin.HighK != tile.HighK || (bin.HighK != 0 && bin.LowK != tile.LowK));
+        var bin = UniqueTarget("StorageLocker", BinId);
+        var tile = UniqueTarget("StorageTile", TileId);
+        return bin != null && tile != null && SaveFixtureInspector.HasStoredBounds(bin) &&
+            SaveFixtureInspector.HasStoredBounds(tile) && SaveFixtureInspector.HaveDistinctBounds(bin, tile);
 
-        SaveFixtureInspector.StoredTarget? WithSavedBounds(string prefab, int id) =>
-            save.Targets.SingleOrDefault(target => target.Prefab == prefab && target.SavedId == id && target.HasStoredLimit &&
-                target.LowK is >= 0 and <= 10000 && target.HighK is >= 0 and <= 10000 &&
-                (target.HighK == 0 || target.HighK > target.LowK));
+        // A second object with the designated ID remains ambiguous even without a limit component.
+        SaveFixtureInspector.StoredTarget? UniqueTarget(string prefab, int id) =>
+            save.Targets.Where(target => target.Prefab == prefab && target.SavedId == id).Take(2).ToArray() is [var target]
+                ? target : null;
     }
 }
 

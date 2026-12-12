@@ -99,15 +99,22 @@ internal static class SaveFixtureInspector
             }
             else payload.Position = end;
         }
-        var known = targets.Where(t => t.SavedId >= 0 && t.LowK is >= 0 and <= 10000 && t.HighK is >= 0 and <= 10000).ToArray();
+        var known = targets.Where(t => t.SavedId >= 0 && HasStoredBounds(t)).ToArray();
         if (known.GroupBy(t => t.SavedId).Any(g => g.Count() > 1)) throw new InvalidDataException("Duplicate saved building identity.");
-        bool usable = known.Any(bin => bin.Prefab == "StorageLocker" && known.Any(tile => tile.Prefab == "StorageTile" &&
-            (tile.HighK != bin.HighK || (tile.HighK != 0 && tile.LowK != bin.LowK))));
+        bool usable = known.Any(bin => bin.Prefab == "StorageLocker" &&
+            known.Any(tile => tile.Prefab == "StorageTile" && HaveDistinctBounds(bin, tile)));
         return new(build, major, minor, stream.Length, sha, Convert.ToHexStringLower(SHA256.HashData(colony.ToByteArray())), dlc,
             groups, targets, usable ? "distinct-producer-bounds-present" :
                 known.Any(t => t.Prefab == "StorageLocker" && t.HighK > 0) && targets.Any(t => t.Prefab == "StorageTile" && t.SavedId >= 0 && !t.HasStoredLimit)
                     ? "saved-bin-and-unconfigured-tile" : "unavailable");
     }
+
+    internal static bool HasStoredBounds(StoredTarget target) =>
+        target.HasStoredLimit && target.LowK is >= 0 and <= 10000 && target.HighK is >= 0 and <= 10000;
+
+    // A stored maximum of zero disables the limit regardless of the stored minimum.
+    internal static bool HaveDistinctBounds(StoredTarget first, StoredTarget second) =>
+        first.HighK != second.HighK || (first.HighK != 0 && first.LowK != second.LowK);
 
     private static Dictionary<string, List<Member>> ReadSchemas(BinaryReader r, CancellationToken token)
     {
