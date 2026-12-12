@@ -47,15 +47,9 @@ internal sealed class RetailReleaseInputs
             return Refuse<RetailReleaseInputs>("Retail-player acceptance requires a compiled Supercooled profile and one primary output mapping to its DLL.");
         try
         {
-            // Start above the worktree so a case-distinct sibling cannot disappear from a relative path.
-            var spelling = new CheckoutPathSpelling(Path.GetPathRoot(Path.GetFullPath(worktreeRoot))!);
-            string physicalWorktree = spelling.ForExistingPath(worktreeRoot, token);
-            string physicalMod = spelling.ForExistingPath(profile.ModRoot, token);
-            if (physicalMod != physicalWorktree && !IsPhysicalDescendant(physicalWorktree, physicalMod))
-                return Refuse<RetailReleaseInputs>("The retail mod directory must be within the selected worktree.");
-            if (!MapsMetadataFile(profile, profile.ModYamlPath, "mod.yaml", spelling, physicalMod, token))
+            if (!MapsMetadataFile(profile, worktreeRoot, profile.ModYamlPath, "mod.yaml", token))
                 return Refuse<RetailReleaseInputs>("The packaged mod.yaml must use the source checked for the Supercooled mod identity.");
-            if (!MapsMetadataFile(profile, profile.ModInfoYamlPath, "mod_info.yaml", spelling, physicalMod, token))
+            if (!MapsMetadataFile(profile, worktreeRoot, profile.ModInfoYamlPath, "mod_info.yaml", token))
                 return Refuse<RetailReleaseInputs>("The packaged mod_info.yaml must use the source checked for the minimum ONI build.");
         }
         catch (Exception exception) when (IsInputFailure(exception))
@@ -107,8 +101,7 @@ internal sealed class RetailReleaseInputs
         return mappings is [var mapping] && mapping.Destination == RetailAcceptanceCandidate.ProductAssemblyFileName;
     }
 
-    private static bool MapsMetadataFile(ModProfile profile, string declaredSource, string packagedPath,
-        CheckoutPathSpelling spelling, string physicalMod, CancellationToken token)
+    private static bool MapsMetadataFile(ModProfile profile, string worktreeRoot, string declaredSource, string packagedPath, CancellationToken token)
     {
         var mappings = profile.PackageFiles.Where(file =>
             WorkshopContentValidator.NormalizeRelativePath(file.Destination) == packagedPath).Take(2).ToArray();
@@ -117,10 +110,27 @@ internal sealed class RetailReleaseInputs
 
         var checkedFile = ContainedPathResolver.ResolveExistingFile(profile.ModRoot, declaredSource);
         var packagedFile = ContainedPathResolver.ResolveExistingFile(profile.ModRoot, mapping.Source);
-        if (!checkedFile.IsSuccess || !packagedFile.IsSuccess) return false;
-        string physicalCheckedFile = spelling.ForExistingPath(checkedFile.Value!, token);
+        return checkedFile.IsSuccess && packagedFile.IsSuccess &&
+            MetadataPathsMatch(worktreeRoot, profile.ModRoot, checkedFile.Value!, packagedFile.Value!, token);
+    }
+
+    internal static bool MetadataPathsMatch(string worktreeRoot, string modRoot, string checkedFile, string packagedFile,
+        CancellationToken token, Func<string, CancellationToken, IEnumerable<string>>? readNames = null)
+    {
+        // Start at the deepest shared spelling so metadata inside a checkout needs no ancestor directory listings.
+        string? anchor = Path.TrimEndingDirectorySeparator(Path.GetFullPath(worktreeRoot));
+        string[] paths = [modRoot, checkedFile, packagedFile];
+        while (anchor is { } directory && paths.Any(path => path != directory && !IsPhysicalDescendant(directory, path)))
+            anchor = Path.GetDirectoryName(directory);
+        if (anchor == null) return false;
+
+        var spelling = new CheckoutPathSpelling(anchor, readNames);
+        string physicalWorktree = spelling.ForExistingPath(worktreeRoot, token);
+        string physicalMod = spelling.ForExistingPath(modRoot, token);
+        if (physicalMod != physicalWorktree && !IsPhysicalDescendant(physicalWorktree, physicalMod)) return false;
+        string physicalCheckedFile = spelling.ForExistingPath(checkedFile, token);
         return IsPhysicalDescendant(physicalMod, physicalCheckedFile) &&
-            string.Equals(physicalCheckedFile, spelling.ForExistingPath(packagedFile.Value!, token), StringComparison.Ordinal);
+            string.Equals(physicalCheckedFile, spelling.ForExistingPath(packagedFile, token), StringComparison.Ordinal);
     }
 
     private static bool IsPhysicalDescendant(string directory, string path)

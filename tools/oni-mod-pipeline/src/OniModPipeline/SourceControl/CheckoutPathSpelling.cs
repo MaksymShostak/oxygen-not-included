@@ -1,7 +1,7 @@
 namespace MaksymShostak.OniModPipeline.SourceControl;
 
 /// <summary>Recovers the on-disk spelling of a path already verified inside this checkout.</summary>
-internal sealed class CheckoutPathSpelling(string root)
+internal sealed class CheckoutPathSpelling(string root, Func<string, CancellationToken, IEnumerable<string>>? readNames = null)
 {
     private readonly Dictionary<string, DirectoryNames> namesByDirectory = new(StringComparer.Ordinal);
 
@@ -17,7 +17,7 @@ internal sealed class CheckoutPathSpelling(string root)
             token.ThrowIfCancellationRequested();
             if (!namesByDirectory.TryGetValue(parent, out var names))
             {
-                names = new DirectoryNames(ReadNames(parent, token));
+                names = new DirectoryNames((readNames ?? ReadNames)(parent, token));
                 namesByDirectory.Add(parent, names);
             }
             parent = Path.Combine(parent, names.Select(component));

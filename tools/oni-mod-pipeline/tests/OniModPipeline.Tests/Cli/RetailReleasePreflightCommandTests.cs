@@ -131,6 +131,33 @@ public sealed class RetailReleasePreflightCommandTests
     }
 
     [Test]
+    [Arguments("example", false, true)]
+    [Arguments("EXAMPLE", false, true)]
+    [Arguments("EXAMPLE", true, false)]
+    public async Task PackageMetadataBinding_UsesActualDirectoryEntriesWithoutListingCheckoutAncestors(
+        string packagedDirectory, bool caseDistinct, bool matches)
+    {
+        using var scratch = new TemporaryDirectory();
+        string checkout = scratch.GetPath("restricted-parent", "checkout");
+        string mods = Path.Combine(checkout, "mods");
+        string mod = Path.Combine(mods, "example");
+        var directoryEntries = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            [checkout] = ["mods"],
+            [mods] = caseDistinct ? ["example", "EXAMPLE"] : ["example"],
+            [mod] = ["mod_info.yaml"]
+        };
+        if (caseDistinct) directoryEntries.Add(Path.Combine(mods, "EXAMPLE"), ["mod_info.yaml"]);
+        IEnumerable<string> ListEntries(string path, CancellationToken token) =>
+            directoryEntries.TryGetValue(path, out var names) ? names : throw new UnauthorizedAccessException($"Cannot list '{path}'.");
+
+        bool result = RetailReleaseInputs.MetadataPathsMatch(checkout, mod, Path.Combine(mod, "mod_info.yaml"),
+            Path.Combine(mods, packagedDirectory, "mod_info.yaml"), CancellationToken.None, ListEntries);
+
+        await Assert.That(result).IsEqualTo(matches);
+    }
+
+    [Test]
     public async Task SelectedReleaseScope_RetainsAStagedSaveDeletionDuringTheFinalInspection()
     {
         using var fixture = new PipelineCommandFixture(includeTests: false);
