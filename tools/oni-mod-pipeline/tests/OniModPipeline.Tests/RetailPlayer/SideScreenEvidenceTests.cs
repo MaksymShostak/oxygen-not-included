@@ -43,7 +43,7 @@ public sealed class SideScreenEvidenceTests
             {
                 var historical = SideScreenEvidence.Evaluate(p, f, 0, 19.0, historicalVersion);
                 await Assert.That(historical.Combined.Status).IsEqualTo("passed");
-                await Assert.That(JsonSerializer.SerializeToElement(historical, StorageBinDelivery.Wire).TryGetProperty("sequence", out _)).IsFalse();
+                await Assert.That(JsonSerializer.SerializeToElement(historical, RetailPlayerJson.Options).TryGetProperty("sequence", out _)).IsFalse();
             }
         }
         else if ((e, k, d) == ("passed", "passed", "passed"))

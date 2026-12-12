@@ -87,7 +87,7 @@ public sealed class StorageBinFixtureEvidenceTests
         if (trial == "current-reconciled")
         {
             record["terminalEvidenceVersion"] = RetailTerminalEvidence.CurrentVersion;
-            record["scenarioVerdict"] = JsonSerializer.SerializeToNode(verdict, StorageBinDelivery.Wire);
+            record["scenarioVerdict"] = JsonSerializer.SerializeToNode(verdict, RetailPlayerJson.Options);
             record["fixtureIdentityMatched"] = true;
             record["firstFrame"] = 101;
             record["lastFrame"] = 102;

@@ -143,7 +143,7 @@ internal static partial class SessionLogReview
         if (!record.TryGetProperty("sessionLog", out var captured) || captured.ValueKind != System.Text.Json.JsonValueKind.Object ||
             SmokeEvidence.Text(captured, "sha256") == null)
             return new("inconclusive", "This historical attempt did not capture a log digest at shutdown. The supplied content has been inspected separately.");
-        if (!System.Text.Json.JsonElement.DeepEquals(captured, System.Text.Json.JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire)))
+        if (!System.Text.Json.JsonElement.DeepEquals(captured, System.Text.Json.JsonSerializer.SerializeToElement(log, RetailPlayerJson.Options)))
             return new("failed", "The log bytes or reconstructed interval differ from the evidence captured when the player exited.");
         if (SmokeEvidence.Text(record, "phase") != "complete" || !record.GetProperty("terminalAcknowledged").GetBoolean() ||
             record.GetProperty("gameExitCode").GetInt32() != 0 || !record.GetProperty("workingCopyVerified").GetBoolean())

@@ -153,7 +153,7 @@ internal static class SupportDialogEvidence
         FileFacts[] files;
         if (privateAttemptDirectory == null)
         {
-            files = record.GetProperty("supportFiles").Deserialize<FileFacts[]>(StorageBinDelivery.Wire)
+            files = record.GetProperty("supportFiles").Deserialize<FileFacts[]>(RetailPlayerJson.Options)
                 ?? throw new InvalidDataException("Missing support file inventory.");
         }
         else

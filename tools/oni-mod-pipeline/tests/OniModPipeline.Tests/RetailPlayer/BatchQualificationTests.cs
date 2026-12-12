@@ -26,8 +26,8 @@ public sealed class BatchQualificationTests
         await Assert.That(BatchQualification.MatchesGraphics("batch-nographics", true, "Null", "Windowed", true, false)).IsFalse();
         await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(new { status = "passed" }), "smoke")).IsFalse();
         var log = new SessionLogReview.Evidence("passed", "test", new string('a',64), 1000, 20, 2, 4, 6, 9, 8, 9, 16, false, 0, []);
-        await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire), "smoke")).IsTrue();
-        await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(log with { QuitLine = 5 }, StorageBinDelivery.Wire), "smoke")).IsFalse();
+        await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(log, RetailPlayerJson.Options), "smoke")).IsTrue();
+        await Assert.That(BatchQualification.CompleteLog(JsonSerializer.SerializeToElement(log with { QuitLine = 5 }, RetailPlayerJson.Options), "smoke")).IsFalse();
     }
 
     [Test]
@@ -56,7 +56,7 @@ public sealed class BatchQualificationTests
     public async Task OrdinaryBinPlan_MatchesTheWireShapeOfAnEarlierWindowedBaseline()
     {
         var plan = new StorageBinPlan(0, 40, 301, 11, 298, 12, 299, 250, 295, 90, true);
-        var wire = JsonSerializer.SerializeToElement(plan, StorageBinDelivery.Wire);
+        var wire = JsonSerializer.SerializeToElement(plan, RetailPlayerJson.Options);
         var earlierPlan = JsonNode.Parse(wire.GetRawText())!.AsObject();
         earlierPlan.Remove("fallbackEvidenceVersion");
         var baseline = new BatchQualification("control", "bytes", "log", 764961, "runtime", "product", "qa", [], [],
@@ -65,7 +65,7 @@ public sealed class BatchQualificationTests
         baseline.MatchInputs("runtime", "product", "qa", wire);
 
         var fallback = plan with { AddFallback = true, FallbackEvidenceVersion = StorageBinFallback.CurrentEvidenceVersion };
-        var versioned = JsonSerializer.SerializeToElement(fallback, StorageBinDelivery.Wire);
+        var versioned = JsonSerializer.SerializeToElement(fallback, RetailPlayerJson.Options);
         await Assert.That(versioned.GetProperty("fallbackEvidenceVersion").GetInt32()).IsEqualTo(StorageBinFallback.CurrentEvidenceVersion);
     }
 

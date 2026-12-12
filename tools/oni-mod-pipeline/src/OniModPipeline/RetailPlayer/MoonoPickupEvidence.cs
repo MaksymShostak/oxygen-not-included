@@ -53,7 +53,7 @@ internal static class MoonoPickupEvidence
 
     internal static SmokeVerdict VerifyDelivery(JsonElement frame, int? savedBin)
     {
-        var plan = frame.GetProperty("plan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire)
+        var plan = frame.GetProperty("plan").Deserialize<StorageBinPlan>(RetailPlayerJson.Options)
             ?? throw new InvalidDataException("Missing pickup plan.");
         plan.Validate();
         if (plan.Cell != 137495 || plan.LowK != 250 || plan.HighK != 295 || plan.PhaseSeconds != 90 ||

@@ -50,9 +50,48 @@ public sealed class RetailAcceptanceEvidenceTests
         Hash("candidate"), Hash("product"), Hash("compile reference"), Hash("provenance"), TestFixtureManifestSha256);
 
     [Test]
+    public async Task VersionOneProof_PreservesTheBaselineDigestWithDifferentDisplayFormatting()
+    {
+        string manifest = $$"""
+            {
+              "label": "Café <test>",
+              "fixtures": [
+                {"id":"blueprints-delivery","sha256":"{{Hash("delivery source")}}","producerBuild":764961,"bytes":15},
+                {"id":"blueprints-intervening","sha256":"{{Hash("intervening source")}}","producerBuild":744825,"bytes":18},
+                {"id":"proto-current","sha256":"{{Hash("current source")}}","producerBuild":764961,"bytes":14},
+                {"id":"proto-legacy","sha256":"{{Hash("legacy source")}}","producerBuild":679336,"bytes":13}
+              ]
+            }
+            """.ReplaceLineEndings("\n");
+        var candidate = Candidate() with { FixtureManifestSha256 = Hash(manifest) };
+        var examples = ValidProof(Candidate());
+        var started = new DateTimeOffset(2026, 12, 1, 10, 15, 30, TimeSpan.FromHours(2));
+        var runs = examples.Runs.Select((run, i) => run with
+        {
+            AttemptId = (i + 1).ToString("x32", System.Globalization.CultureInfo.InvariantCulture),
+            RunId = (i + 20).ToString("x32", System.Globalization.CultureInfo.InvariantCulture),
+            ProcessId = 101 + i,
+            StartedUtc = started
+        }).ToArray();
+
+        var proof = RetailAcceptanceProof.Create(candidate, manifest, runs.Reverse(), examples.BundleManifestSha256);
+        // SHA-256 of the fixed compact UTF-8 envelope for the ff5b2148 contract.
+        const string baseline = "476a9b03e2fca59bbf63b7ee1747fabd4fb7f5e15d2ae1ef318f095cc954b6ba";
+        await Assert.That(proof.EvidenceSha256).IsEqualTo(baseline);
+        var display = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
+        string presented = JsonSerializer.Serialize(proof, display);
+        await Assert.That(presented).Contains("\n");
+        var reread = JsonSerializer.Deserialize<RetailAcceptanceProof>(presented, display)!;
+        reread.Validate(candidate);
+        await Assert.That(reread.EvidenceSha256).IsEqualTo(baseline);
+    }
+
+    [Test]
     [Arguments("round-trip")]
     [Arguments("different-run")]
     [Arguments("different-log")]
+    [Arguments("different-role-order")]
+    [Arguments("unsupported-schema")]
     [Arguments("reused-process")]
     [Arguments("ordinary-tile")]
     [Arguments("different-fixture")]
@@ -62,7 +101,7 @@ public sealed class RetailAcceptanceEvidenceTests
     {
         var candidate = Candidate();
         var original = ValidProof(candidate);
-        var proof = JsonSerializer.Deserialize<RetailAcceptanceProof>(JsonSerializer.Serialize(original, StorageBinDelivery.Wire), StorageBinDelivery.Wire)!;
+        var proof = JsonSerializer.Deserialize<RetailAcceptanceProof>(JsonSerializer.Serialize(original, RetailPlayerJson.Options), RetailPlayerJson.Options)!;
         if (trial == "round-trip")
         {
             proof.Validate(candidate);
@@ -70,6 +109,8 @@ public sealed class RetailAcceptanceEvidenceTests
             return;
         }
         if (trial == "different-run") candidate = candidate with { RunId = "20261201T130000.0000000Z-0123456789abcdef" };
+        if (trial == "different-role-order") Array.Reverse(proof.Runs);
+        if (trial == "unsupported-schema") proof = proof with { SchemaVersion = 2 };
         var run = proof.Runs[0];
         proof.Runs[0] = trial switch
         {
@@ -326,8 +367,8 @@ public sealed class RetailAcceptanceEvidenceTests
             firstTime = 1.0, lastTime = 2.0, firstWorld = 0, lastWorld = 0, phase = "complete", terminalAcknowledged = true, operatorRecoveryRequired = false,
             gameExitCode = 0, workingCopyVerified = true, observersDetached = true, privateHistoryProtocol = 1, privateHistoryThroughQuit = true,
             observedLogMarkers = true, inventoryAttemptId = new string('b',32), sessionLog = log, scenarioVerdict = verdict, verdict.Status, verdict.Reason
-        }, StorageBinDelivery.Wire)!.AsObject();
-        foreach (var (key, value) in fields) record[key] = JsonSerializer.SerializeToNode(value, StorageBinDelivery.Wire);
+        }, RetailPlayerJson.Options)!.AsObject();
+        foreach (var (key, value) in fields) record[key] = JsonSerializer.SerializeToNode(value, RetailPlayerJson.Options);
         await File.WriteAllTextAsync(resultPath, record.ToJsonString());
     }
 }

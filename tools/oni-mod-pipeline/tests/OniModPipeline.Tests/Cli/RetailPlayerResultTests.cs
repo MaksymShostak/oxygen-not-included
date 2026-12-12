@@ -397,7 +397,7 @@ public sealed class RetailPlayerResultTests
         await Assert.That(await File.ReadAllTextAsync(path)).IsEqualTo(bytes);
     }
 
-    private static JsonNode Wire(object value) => JsonSerializer.SerializeToNode(value, StorageBinDelivery.Wire)!;
+    private static JsonNode Wire(object value) => JsonSerializer.SerializeToNode(value, RetailPlayerJson.Options)!;
 
     private static JsonObject CompleteRecord(string scenario, string attempt, string candidate, string fixture, string game) =>
         Wire(new

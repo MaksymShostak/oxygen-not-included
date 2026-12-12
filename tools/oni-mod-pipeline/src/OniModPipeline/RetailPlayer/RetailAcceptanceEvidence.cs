@@ -38,7 +38,7 @@ internal sealed class RetailAcceptanceEvidence
         byte[] manifest = await ReadBytesAsync(path, MaximumManifest, token).ConfigureAwait(false);
         if (Hash(manifest) != indexHash) throw new InvalidDataException("The selected retail evidence manifest changed.");
         using var manifestDocument = JsonDocument.Parse(manifest, StrictDocument);
-        var index = manifestDocument.RootElement.Deserialize<Index>(StorageBinDelivery.Wire);
+        var index = manifestDocument.RootElement.Deserialize<Index>(RetailPlayerJson.Options);
         if (index == null || index.SchemaVersion != 1 || index.Candidate != candidate || !RetailAcceptanceProof.IsHash(candidate.ContentDigest) ||
             index.Members is not { Length: 6 } || index.Members.Any(m => m == null || !Guid.TryParseExact(m.AttemptId, "N", out _) ||
                 !RetailAcceptanceProof.IsHash(m.ResultSha256) || !RetailAcceptanceProof.IsHash(m.LogSha256)) ||
@@ -146,7 +146,7 @@ internal sealed class RetailAcceptanceEvidence
     private static RetailRestoredTarget Target(JsonElement row) => new(row.GetProperty("id").GetInt32(), row.GetProperty("world").GetInt32(),
         row.GetProperty("cell").GetInt32(), row.GetProperty("lowK").GetInt32(), row.GetProperty("highK").GetInt32());
 
-    private static T Plan<T>(JsonElement record, string name) => record.GetProperty(name).Deserialize<T>(StorageBinDelivery.Wire)
+    private static T Plan<T>(JsonElement record, string name) => record.GetProperty(name).Deserialize<T>(RetailPlayerJson.Options)
         ?? throw new InvalidDataException("Missing release scenario plan.");
     private static string Text(JsonElement record, string field) => SmokeEvidence.Text(record, field)
         ?? throw new InvalidDataException("Missing retail evidence field " + field + ".");
@@ -225,7 +225,7 @@ internal sealed class RetailAcceptanceEvidence
             }
             string manifest = Path.Combine(staging, ManifestName);
             await WriteNewAsync(manifest, JsonSerializer.SerializeToUtf8Bytes(new Index(1, candidate, policy, members.OrderBy(m => m.AttemptId, StringComparer.Ordinal).ToArray()),
-                StorageBinDelivery.Wire), ownedFiles, token).ConfigureAwait(false);
+                RetailPlayerJson.Options), ownedFiles, token).ConfigureAwait(false);
             var proof = await Read(manifest).VerifyAsync(candidate, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             Directory.Move(staging, output);

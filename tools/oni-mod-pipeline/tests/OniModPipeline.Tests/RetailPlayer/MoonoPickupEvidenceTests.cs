@@ -65,7 +65,7 @@ public sealed class MoonoPickupEvidenceTests
                 hottest = new { id = plan.HotId, cell = plan.HotCell, kg = 1000, kelvin = 335 },
                 coldest = new { id = plan.ColdId, cell = plan.ColdCell, kg = 1000, kelvin = 270 }
             }
-        }, StorageBinDelivery.Wire);
+        }, RetailPlayerJson.Options);
 
         SmokeVerdict Verify() => MoonoPickupEvidence.VerifyDelivery(frame, reload ? plan.BinId : null);
         if (expected == "invalid") await Assert.That(() => { Verify(); }).ThrowsExactly<InvalidDataException>();

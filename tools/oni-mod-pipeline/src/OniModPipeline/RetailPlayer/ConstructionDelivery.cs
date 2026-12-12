@@ -201,7 +201,7 @@ internal static class ConstructionDelivery
         var recorded = new SmokeVerdict(record.GetProperty("status").GetString()!, record.GetProperty("reason").GetString()!);
         if (recorded.Status == "failed" || SmokeEvidence.Text(record, "phase") != "complete" ||
             !record.TryGetProperty("construction", out var row) || row.ValueKind != JsonValueKind.Object) return recorded;
-        var p = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
+        var p = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing construction plan.");
         var measured = Evaluate(p, record.GetProperty("constructionStartup"), row, record.GetProperty("lastWorld").GetInt32(),
             record.GetProperty("lastTime").GetDouble(), ReassessmentVersion(record));
         return RetailTerminalEvidence.Read(record).Evaluate(measured);
@@ -220,7 +220,7 @@ internal static class ConstructionDelivery
 
     internal static void RequireMatchingInputs(JsonElement enabled, JsonElement disabled)
     {
-        ConstructionPlan Plan(JsonElement record) => record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire)
+        ConstructionPlan Plan(JsonElement record) => record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(RetailPlayerJson.Options)
             ?? throw new InvalidDataException("Missing construction arm.");
         var on = Plan(enabled); var off = Plan(disabled);
         if (!on.Enabled || off.Enabled || (on with { Enabled = false }) != off)

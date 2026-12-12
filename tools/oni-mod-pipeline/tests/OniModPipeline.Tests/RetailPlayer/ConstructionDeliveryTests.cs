@@ -213,7 +213,7 @@ public sealed class ConstructionDeliveryTests
                 observedGameSha256 = "game", expectedGameSha256 = "game", expectedCompanionSha256 = "qa", expectedProductSha256 = "product", launchMode = "unattended",
                 playerMode = "windowed", profileScope = "isolated", activeMods = enabled && trial == "different-loadout" ? new[] { "other" } : ["same"],
                 activeDlc = new[] { "base" }, status = "passed",
-                construction = new { setup = new { site = new { priority = trial == "different-priority" && !enabled ? 9 : 5 }, workers = new[] { 25 } } } }, StorageBinDelivery.Wire);
+                construction = new { setup = new { site = new { priority = trial == "different-priority" && !enabled ? 9 : 5 }, workers = new[] { 25 } } } }, RetailPlayerJson.Options);
         }
         bool paired;
         var pass = new SmokeVerdict("passed", "Synthetic arm passed.");

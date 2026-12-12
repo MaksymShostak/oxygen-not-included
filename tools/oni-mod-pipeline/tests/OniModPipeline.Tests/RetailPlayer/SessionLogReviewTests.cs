@@ -21,7 +21,7 @@ public sealed class SessionLogReviewTests
         if (mixed) lines.Add("Initialize engine version: 6000");
         await File.WriteAllLinesAsync(file, lines);
         var log = await SessionLogReview.ReadAsync(file, id, "smoke", CancellationToken.None);
-        var closure = new RetailTerminalEvidence(0, true, true, true, false, log.HasTickPair, JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire));
+        var closure = new RetailTerminalEvidence(0, true, true, true, false, log.HasTickPair, JsonSerializer.SerializeToElement(log, RetailPlayerJson.Options));
         await Assert.That(closure.Evaluate(new("passed", "Observed both ticks")).Status).IsEqualTo(expected);
     }
 
@@ -82,7 +82,7 @@ public sealed class SessionLogReviewTests
         if (example == "different-bytes") await File.AppendAllTextAsync(path, "extra bytes");
         var actual = await SessionLogReview.ReadAsync(path, id, SideScreenEvidence.Scenario, CancellationToken.None);
         var record = JsonSerializer.SerializeToElement(new { phase = "complete", terminalAcknowledged = true, workingCopyVerified = true, gameExitCode = 0,
-            sessionLog = example == "historical" ? null : original }, StorageBinDelivery.Wire);
+            sessionLog = example == "historical" ? null : original }, RetailPlayerJson.Options);
         await Assert.That(SessionLogReview.VerifyBinding(record, actual).Status).IsEqualTo(expected);
         await Assert.That(JsonSerializer.Serialize(actual)).DoesNotContain("sensitive diagnostic text");
     }

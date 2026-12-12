@@ -35,12 +35,12 @@ internal static class RetailSmokeRunner
         var workspace = new SmokeWorkspace(inputs, game, runtimeSha, companion, results, attempt, shared, provision, scenario);
         var selected = selection?.Read(inputs, workspace);
         var plan = selected?.Plan;
-        JsonElement? planJson = plan == null ? null : JsonSerializer.SerializeToElement(plan, StorageBinDelivery.Wire);
+        JsonElement? planJson = plan == null ? null : JsonSerializer.SerializeToElement(plan, RetailPlayerJson.Options);
         control?.MatchInputs(workspace.GameHash, workspace.ProductHash, companionSha, planJson);
         var build = construction?.Read(inputs, workspace);
-        JsonElement? constructionPlan = build == null ? null : JsonSerializer.SerializeToElement(build.Value.Plan, StorageBinDelivery.Wire);
+        JsonElement? constructionPlan = build == null ? null : JsonSerializer.SerializeToElement(build.Value.Plan, RetailPlayerJson.Options);
         var saved = persistence?.Read(inputs, cancellation);
-        JsonElement? savePlan = saved == null ? null : JsonSerializer.SerializeToElement(saved, StorageBinDelivery.Wire);
+        JsonElement? savePlan = saved == null ? null : JsonSerializer.SerializeToElement(saved, RetailPlayerJson.Options);
         RetailStartup.Verify(game, workspace.KleiRoot);
         using var self = Process.GetCurrentProcess();
         string logPath = launch == "operator-started"
@@ -148,7 +148,7 @@ internal static class RetailSmokeRunner
                 uiRow = result.GetProperty("observations").Clone();
                 await WritePrivateRecordAsync(workspace.PrivateDirectory, "side-screen.json", uiRow.Value, token);
                 var assessment = SideScreenEvidence.Evaluate(plan, uiRow.Value, ticks.Value.GetProperty("lastWorld").GetInt32(), ticks.Value.GetProperty("lastTime").GetDouble());
-                uiResults = JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire);
+                uiResults = JsonSerializer.SerializeToElement(assessment, RetailPlayerJson.Options);
                 verdict = assessment.Combined;
             }
             if (verdict.Status == "passed" && !ui && plan != null)
@@ -203,7 +203,7 @@ internal static class RetailSmokeRunner
                 if (saveRow.Value.TryGetProperty("checkpointSha256", out _))
                     disk = SaveReloadEvidence.Checkpoint(saved, Path.Combine(workspace.PrivateDirectory, "checkpoint.sav"), saveRow.Value, token);
                 var examined = SaveReloadEvidence.Evaluate(saved, saveRow.Value, disk, identity.Value.GetProperty("gameBuild").GetInt32(), SaveReloadEvidence.EvaluationVersion(saved));
-                saveResults = JsonSerializer.SerializeToElement(examined, StorageBinDelivery.Wire);
+                saveResults = JsonSerializer.SerializeToElement(examined, RetailPlayerJson.Options);
                 verdict = examined.Combined;
             }
             phase = "shutdown";
@@ -242,11 +242,11 @@ internal static class RetailSmokeRunner
                 supportFiles = SupportDialogEvidence.Inspect(workspace.PrivateDirectory, attempt, supportRow.Value);
                 var assessment = SupportDialogEvidence.Evaluate(supportRow.Value, supportFiles,
                     identity!.Value.GetProperty("gameBuild").GetInt32(), SupportDialogEvidence.CurrentEvaluationVersion);
-                supportResults = JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire);
+                supportResults = JsonSerializer.SerializeToElement(assessment, RetailPlayerJson.Options);
                 verdict = assessment.Combined;
             }
             var log = await SessionLogReview.ReadAsync(logPath, attempt, scenario, token);
-            logReview = JsonSerializer.SerializeToElement(log, StorageBinDelivery.Wire);
+            logReview = JsonSerializer.SerializeToElement(log, RetailPlayerJson.Options);
             observedLogMarkers = log.HasTickPair && (control == null || (BatchQualification.CompleteLog(logReview.Value, scenario) &&
                 !string.Equals(control.LogSha256, log.Sha256, StringComparison.OrdinalIgnoreCase)));
             scenarioVerdict = verdict;

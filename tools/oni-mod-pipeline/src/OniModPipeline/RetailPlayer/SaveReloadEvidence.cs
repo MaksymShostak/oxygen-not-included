@@ -96,7 +96,7 @@ internal static class SaveReloadEvidence
         if (raw.TryGetProperty("stageRefusalProtocol", out var protocol) && (protocol.ValueKind != JsonValueKind.Number ||
             !protocol.TryGetInt32(out int value) || value is not (GuardedStageProtocol or CurrentStageProtocol)))
             throw new InvalidDataException("Unknown or invalid post-reload staging protocol.");
-        return raw.Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing producer save roles.");
+        return raw.Deserialize<SaveReloadPlan>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing producer save roles.");
     }
 
     internal static JsonElement Checkpoint(SaveReloadPlan p, string file, JsonElement facts, CancellationToken token)
@@ -104,7 +104,7 @@ internal static class SaveReloadEvidence
         var inv = SaveFixtureInspector.Read(file, facts.GetProperty("checkpointSha256").GetString()!, token);
         int tile = facts.GetProperty("before").GetProperty("tile").GetProperty("id").GetInt32();
         var retained = inv.Targets.Where(r => r.SavedId == p.Bin.Id || r.SavedId == tile || (p.DisabledBin != null && r.SavedId == p.DisabledBin.Id)).ToArray();
-        return JsonSerializer.SerializeToElement(new { inv.Build, inv.Sha256, inv.Bytes, inv.ColonyIdentitySha256, targets = retained }, StorageBinDelivery.Wire);
+        return JsonSerializer.SerializeToElement(new { inv.Build, inv.Sha256, inv.Bytes, inv.ColonyIdentitySha256, targets = retained }, RetailPlayerJson.Options);
     }
 
     private static bool Target(JsonElement row, SavedRole role, string prefab, int? low, int? high)

@@ -78,7 +78,7 @@ public sealed class GameplayLogSetTests
                 processId = results.Count + 10, processStartedUtc = DateTimeOffset.UnixEpoch, gameBuild = 764961,
                 expectedProductSha256 = new string('c', 64), expectedCompanionSha256 = new string('d', 64),
                 expectedGameSha256 = new string('e', 64), sessionLog = capture,
-            }, StorageBinDelivery.Wire));
+            }, RetailPlayerJson.Options));
             results.Add(resultPath);
             logs.Add(logPath);
         }
@@ -103,7 +103,7 @@ public sealed class GameplayLogSetTests
         await Assert.That(clean.Status).IsEqualTo("passed");
         await Assert.That(clean.Diagnostics).IsEqualTo(0);
 
-        var json = JsonSerializer.SerializeToElement(report, StorageBinDelivery.Wire);
+        var json = JsonSerializer.SerializeToElement(report, RetailPlayerJson.Options);
         var processes = json.GetProperty("processes");
         var location = processes[1].GetProperty("diagnosticLocations")[0];
         await Assert.That(location.EnumerateObject().Select(field => field.Name).Order().SequenceEqual(new[] { "kind", "line" })).IsTrue();

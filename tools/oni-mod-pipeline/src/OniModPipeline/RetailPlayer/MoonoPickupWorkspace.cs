@@ -177,7 +177,7 @@ internal sealed class MoonoPickupWorkspace
     {
         SmokeWorkspace.CheckPath(path);
         using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        JsonSerializer.Serialize(file, record, StorageBinDelivery.Wire);
+        JsonSerializer.Serialize(file, record, RetailPlayerJson.Options);
     }
 
     [SupportedOSPlatform("windows")]

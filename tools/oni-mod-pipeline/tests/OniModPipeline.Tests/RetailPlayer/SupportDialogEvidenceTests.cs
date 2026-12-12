@@ -87,7 +87,7 @@ public sealed class SupportDialogEvidenceTests
         await Assert.That(actual.Id).IsEqualTo(id);
         await Assert.That(actual.SummaryMatches && actual.UrlMatches).IsTrue();
         await Assert.That(actual.LogState).IsEqualTo("not-included");
-        var stored = JsonSerializer.SerializeToElement(actual, StorageBinDelivery.Wire);
+        var stored = JsonSerializer.SerializeToElement(actual, RetailPlayerJson.Options);
         await Assert.That(stored.GetProperty("reportBuild").GetInt32()).IsEqualTo(764025);
         await Assert.That(stored.GetProperty("summaryBuild").GetInt32()).IsEqualTo(764961);
         var record = JsonSerializer.SerializeToElement(new { attemptId = attempt, gameBuild = 764961, supportReport = facts });
@@ -130,10 +130,10 @@ public sealed class SupportDialogEvidenceTests
         var (observations, files) = CompletedCases(null, null, false, includeCapped: false);
         var original = SupportDialogEvidence.Evaluate(observations, files, 764961, 1);
         await Assert.That(original.Combined.Status).IsEqualTo("passed");
-        await Assert.That(JsonSerializer.SerializeToElement(original, StorageBinDelivery.Wire).TryGetProperty("runtimeBuild", out _)).IsFalse();
+        await Assert.That(JsonSerializer.SerializeToElement(original, RetailPlayerJson.Options).TryGetProperty("runtimeBuild", out _)).IsFalse();
         var record = JsonSerializer.SerializeToElement(new { attemptId = Guid.NewGuid().ToString("N"), gameBuild = 764961,
             supportReport = observations, supportFiles = files.Select(f => f with { ReportBuild = null, SummaryBuild = null, IssueSummaryWasShortened = null }) },
-            StorageBinDelivery.Wire);
+            RetailPlayerJson.Options);
         var current = SupportDialogEvidence.Reassess(record, null);
         await Assert.That(current.Local.Status).IsEqualTo("passed");
         await Assert.That(current.Extended.Status).IsEqualTo("passed");
@@ -180,7 +180,7 @@ public sealed class SupportDialogEvidenceTests
     {
         var observations = JsonSerializer.SerializeToElement(new { cases = Array.Empty<object>(), complete = false });
         var original = SupportDialogEvidence.Evaluate(observations, [], 764961, 1);
-        var recorded = JsonSerializer.SerializeToElement(original, StorageBinDelivery.Wire);
+        var recorded = JsonSerializer.SerializeToElement(original, RetailPlayerJson.Options);
         await Assert.That(recorded.TryGetProperty("runtimeBuild", out _)).IsFalse();
         await Assert.That(SupportDialogEvidence.AssessRuntimeBuild([], 764961).Status).IsEqualTo("inconclusive");
     }

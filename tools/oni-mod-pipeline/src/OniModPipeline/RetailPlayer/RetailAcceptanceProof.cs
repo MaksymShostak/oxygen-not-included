@@ -24,6 +24,10 @@ internal sealed record RetailAcceptanceRun(string Role, string AttemptId, string
 internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptanceCandidate Candidate,
     string FixtureManifest, RetailAcceptanceRun[] Runs, string BundleManifestSha256, string EvidenceSha256)
 {
+    // Version one seals the original compact UTF-8 envelope, including the original manifest string.
+    // Keep this encoding separate from the protocol readers and any formatting of reports.
+    private static readonly JsonSerializerOptions VersionOneEncoding = new(JsonSerializerDefaults.Web);
+
     internal static IReadOnlyList<string> Roles { get; } = Array.AsReadOnly(new[]
         { "bin", "construction-enabled", "construction-disabled", "side-screen", "save-current", "save-legacy" });
     internal IReadOnlyList<string> CheckIds => AcceptanceEvidencePolicy.RetailCheckIds;
@@ -100,7 +104,7 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
 
     private static string Digest(RetailAcceptanceCandidate candidate, string fixtureManifest, RetailAcceptanceRun[] runs, string bundleManifestSha256) =>
         Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new { schemaVersion = 1, candidate, fixtureManifest, runs, bundleManifestSha256 }, StorageBinDelivery.Wire)));
+            new { schemaVersion = 1, candidate, fixtureManifest, runs, bundleManifestSha256 }, VersionOneEncoding)));
 
     internal sealed record Fixture(string Id, string Sha256, int ProducerBuild, long Bytes);
 
@@ -110,7 +114,7 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))) != expectedHash)
             throw new InvalidDataException("The fixture manifest differs from the immutable candidate policy.");
         using var document = JsonDocument.Parse(text, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        var items = document.RootElement.GetProperty("fixtures").Deserialize<Fixture[]>(StorageBinDelivery.Wire);
+        var items = document.RootElement.GetProperty("fixtures").Deserialize<Fixture[]>(RetailPlayerJson.Options);
         string[] required = ["blueprints-delivery", "blueprints-intervening", "proto-current", "proto-legacy"];
         if (items is not { Length: 4 } || items.Any(f => f == null || !IsHash(f.Sha256) || f.ProducerBuild <= 0 || f.Bytes <= 0) ||
             !items.Select(f => f.Id).Order(StringComparer.Ordinal).SequenceEqual(required) || items.Select(f => f.Sha256).Distinct().Count() != 4)

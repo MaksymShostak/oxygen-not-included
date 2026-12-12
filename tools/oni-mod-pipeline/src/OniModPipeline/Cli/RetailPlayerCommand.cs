@@ -125,7 +125,7 @@ internal static class RetailPlayerCommand
                 var proof = await RetailAcceptanceEvidence.CaptureAsync(args.GetValue(candidate)!, args.GetValue(digest)!,
                     args.GetValue(fixtures)!, args.GetValue(results)!, args.GetValue(logs)!, args.GetValue(output)!, token).ConfigureAwait(false);
                 args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { proof.Candidate, proof.EvidenceSha256,
-                    proof.CheckIds, manifest = Path.Combine(Path.GetFullPath(args.GetValue(output)!), RetailAcceptanceEvidence.ManifestName) }, StorageBinDelivery.Wire));
+                    proof.CheckIds, manifest = Path.Combine(Path.GetFullPath(args.GetValue(output)!), RetailAcceptanceEvidence.ManifestName) }, RetailPlayerJson.Options));
                 return (int)PipelineExitCode.Success;
             }
             catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
@@ -149,7 +149,7 @@ internal static class RetailPlayerCommand
             try
             {
                 var report = await GameplayLogSet.ReadAsync(args.GetValue(digest)!, args.GetValue(results)!, args.GetValue(logs)!, token).ConfigureAwait(false);
-                args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(report, StorageBinDelivery.Wire));
+                args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(report, RetailPlayerJson.Options));
                 return report.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
             }
             catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)
@@ -184,7 +184,7 @@ internal static class RetailPlayerCommand
                 var content = await SessionLogReview.ReadAsync(args.GetValue(log)!, attempt, args.GetValue(scenario)!, token).ConfigureAwait(false);
                 var result = SessionLogReview.VerifyBinding(record, content);
                 args.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new { schemaVersion = 1, attemptId = attempt,
-                    candidateDigest = args.GetValue(digest), status = result.Status, reason = result.Reason, content }, StorageBinDelivery.Wire));
+                    candidateDigest = args.GetValue(digest), status = result.Status, reason = result.Reason, content }, RetailPlayerJson.Options));
                 return result.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
             }
             catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)
@@ -227,7 +227,7 @@ internal static class RetailPlayerCommand
                     int version;
                     if (result.GetValue(scenario) == SideScreenEvidence.Scenario)
                     {
-                        var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing UI fixture.");
+                        var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing UI fixture.");
                         bool firstObservation = !record.TryGetProperty("sideScreenEvaluationVersion", out var originalVersion) || originalVersion.GetInt32() == 1;
                         var uiControls = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(),
                             record.GetProperty("lastTime").GetDouble(), replayFirstObservation: firstObservation);
@@ -240,7 +240,7 @@ internal static class RetailPlayerCommand
                     {
                         saveControls = SaveReloadEvidence.Reassess(record); controls = saveControls;
                         outcome = RetailTerminalEvidence.Read(record).Evaluate(saveControls.Gameplay.Combined);
-                        var savedPlan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing save roles.");
+                        var savedPlan = record.GetProperty("savePlan").Deserialize<SaveReloadPlan>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing save roles.");
                         version = SaveReloadEvidence.EvaluationVersion(savedPlan);
                     }
                     else if (result.GetValue(scenario) == SupportDialogEvidence.Scenario)
@@ -257,7 +257,7 @@ internal static class RetailPlayerCommand
                         attemptId = record.GetProperty("attemptId"), candidateDigest = result.GetValue(candidate), fixtureSha256 = result.GetValue(fixture),
                         recordedStatus = SmokeEvidence.Text(record, "recordedStatus") ?? SmokeEvidence.Text(record, "status"),
                         recordedReason = SmokeEvidence.Text(record, "recordedReason") ?? SmokeEvidence.Text(record, "reason"),
-                        status = outcome.Status, reason = outcome.Reason, controls }, StorageBinDelivery.Wire));
+                        status = outcome.Status, reason = outcome.Reason, controls }, RetailPlayerJson.Options));
                     return outcome.Status == "passed" ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
                 }
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(record));
@@ -285,7 +285,7 @@ internal static class RetailPlayerCommand
             try
             {
                 var proof = await WorkshopQualification.ReadAsync(result.GetValue(candidate)!, result.GetValue(digest)!, result.GetValue(trx)!, result.GetValue(hash)!, token).ConfigureAwait(false);
-                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(proof, StorageBinDelivery.Wire));
+                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(proof, RetailPlayerJson.Options));
                 return 0;
             }
             catch (Exception ex) when (IsInputError(ex) || ex is System.Xml.XmlException or KeyNotFoundException or InvalidOperationException or FormatException)
@@ -308,7 +308,7 @@ internal static class RetailPlayerCommand
             try
             {
                 var facts = SaveFixtureInspector.Read(result.GetValue(file)!, result.GetValue(hash)!, token);
-                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(facts, StorageBinDelivery.Wire));
+                result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(facts, RetailPlayerJson.Options));
                 return Task.FromResult(0);
             }
             catch (Exception ex) when (IsInputError(ex) || ex is KeyNotFoundException or InvalidOperationException or FormatException)

@@ -195,7 +195,7 @@ internal static class MoonoPickupRunner
             status = failure != null ? "failed" : inconclusive != null ? "inconclusive" : stop == "reload" ? "passed" : "partial"
         };
         Write(Path.Combine(work.Evidence, "result.json"), result);
-        await output.WriteLineAsync(JsonSerializer.Serialize(result, StorageBinDelivery.Wire));
+        await output.WriteLineAsync(JsonSerializer.Serialize(result, RetailPlayerJson.Options));
         return failure == null && inconclusive == null ? 0 : (int)PipelineExitCode.BuildOrTestFailed;
     }
 

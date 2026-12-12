@@ -82,7 +82,6 @@ internal sealed record StorageBinSelection(string InventoryPath, int Cell, int L
 internal static class StorageBinDelivery
 {
     internal const string Scenario = "storage-bin-temperature-filter";
-    internal static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
     internal static bool Allows(StorageBinPlan plan, double kelvin) =>
         double.IsFinite(kelvin) && kelvin >= 0 && plan.LowK <= Math.Truncate(kelvin) && Math.Truncate(kelvin) < plan.HighK;
 

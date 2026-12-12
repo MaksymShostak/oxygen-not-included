@@ -73,7 +73,7 @@ internal static class SmokeResultReader
             bool tickOnly = false;
             if (terminalVersion == RetailTerminalEvidence.CurrentVersion)
             {
-                newControl = record.GetProperty("scenarioVerdict").Deserialize<SmokeVerdict>(StorageBinDelivery.Wire);
+                newControl = record.GetProperty("scenarioVerdict").Deserialize<SmokeVerdict>(RetailPlayerJson.Options);
                 if (newControl == null || newControl.Status is not ("passed" or "failed" or "inconclusive" or "unavailable") || string.IsNullOrWhiteSpace(newControl.Reason))
                     throw new InvalidDataException("A completed record requires its scenario observation before terminal reconciliation.");
                 if (closure.ObservedLogMarkers && (closure.SessionLog is not { } capturedLog ||
@@ -140,10 +140,10 @@ internal static class SmokeResultReader
             {
                 if (!completeSupport) throw new InvalidDataException("A passing support result needs its private dialog observations.");
                 int version = EvaluationVersion("supportEvaluationVersion", SupportDialogEvidence.CurrentEvaluationVersion);
-                var files = record.GetProperty("supportFiles").Deserialize<SupportDialogEvidence.FileFacts[]>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing support file inventory.");
+                var files = record.GetProperty("supportFiles").Deserialize<SupportDialogEvidence.FileFacts[]>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing support file inventory.");
                 var observed = SupportDialogEvidence.Evaluate(record.GetProperty("supportReport"), files, record.GetProperty("gameBuild").GetInt32(), version);
                 var terminal = Replay(observed.Combined);
-                if (!JsonElement.DeepEquals(record.GetProperty("supportResults"), JsonSerializer.SerializeToElement(observed, StorageBinDelivery.Wire)) ||
+                if (!JsonElement.DeepEquals(record.GetProperty("supportResults"), JsonSerializer.SerializeToElement(observed, RetailPlayerJson.Options)) ||
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The private dialog observations disagree with their recorded result.");
             }
@@ -160,7 +160,7 @@ internal static class SmokeResultReader
                 var observed = SaveReloadEvidence.Evaluate(plan, record.GetProperty("saveReload"), record.GetProperty("checkpoint"), record.GetProperty("gameBuild").GetInt32(),
                     version);
                 var terminal = Replay(observed.Combined);
-                if (!JsonElement.DeepEquals(record.GetProperty("saveResults"), JsonSerializer.SerializeToElement(observed, StorageBinDelivery.Wire)) ||
+                if (!JsonElement.DeepEquals(record.GetProperty("saveResults"), JsonSerializer.SerializeToElement(observed, RetailPlayerJson.Options)) ||
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The save/reload verdict disagrees with producer, checkpoint or live native evidence.");
             }
@@ -169,11 +169,11 @@ internal static class SmokeResultReader
                 if (!completeUi || !Guid.TryParseExact(SmokeEvidence.Text(record, "inventoryAttemptId"), "N", out _))
                     throw new InvalidDataException("The UI result lacks the selected inventory or observations.");
                 int version = EvaluationVersion("sideScreenEvaluationVersion", SideScreenEvidence.CurrentEvaluationVersion);
-                var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing UI fixture roles.");
+                var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing UI fixture roles.");
                 var assessment = SideScreenEvidence.Evaluate(plan, record.GetProperty("sideScreen"), record.GetProperty("lastWorld").GetInt32(),
                     record.GetProperty("lastTime").GetDouble(), version);
                 var terminal = Replay(assessment.Combined);
-                if (!JsonElement.DeepEquals(record.GetProperty("sideScreenResults"), JsonSerializer.SerializeToElement(assessment, StorageBinDelivery.Wire)) ||
+                if (!JsonElement.DeepEquals(record.GetProperty("sideScreenResults"), JsonSerializer.SerializeToElement(assessment, RetailPlayerJson.Options)) ||
                     terminal.Status != status || terminal.Reason != SmokeEvidence.Text(record, "reason"))
                     throw new InvalidDataException("The UI verdict disagrees with its editing, keyboard, delivery or shutdown evidence.");
             }
@@ -187,7 +187,7 @@ internal static class SmokeResultReader
                 if (version < ConstructionDelivery.MixedSourceEvaluationVersion && observations.TryGetProperty("transfers", out var transfers) &&
                     transfers.EnumerateArray().Any(transfer => transfer.TryGetProperty("possibleSources", out _)))
                     throw new InvalidDataException("Mixed construction lineage requires its current evidence version.");
-                var plan = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(StorageBinDelivery.Wire) ?? throw new InvalidDataException("Missing construction plan.");
+                var plan = record.GetProperty("constructionPlan").Deserialize<ConstructionPlan>(RetailPlayerJson.Options) ?? throw new InvalidDataException("Missing construction plan.");
                 var arm = ConstructionDelivery.Evaluate(plan, record.GetProperty("constructionStartup"), observations,
                     record.GetProperty("lastWorld").GetInt32(), record.GetProperty("lastTime").GetDouble(), version);
                 var terminal = Replay(arm);
@@ -204,7 +204,7 @@ internal static class SmokeResultReader
             }
             if (trial && !tickOnly)
             {
-                var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(StorageBinDelivery.Wire)
+                var plan = record.GetProperty("binPlan").Deserialize<StorageBinPlan>(RetailPlayerJson.Options)
                     ?? throw new InvalidDataException("Missing independent bin plan.");
                 if (plan.AddFallback != (scenario == StorageBinFallback.Scenario) || plan.IsStorageTile != (scenario == StorageTileDelivery.Scenario))
                     throw new InvalidDataException("The trial's fixture effects differ from the selected scenario.");

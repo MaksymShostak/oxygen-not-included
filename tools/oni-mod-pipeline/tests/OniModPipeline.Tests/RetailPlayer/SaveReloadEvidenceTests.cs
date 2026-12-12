@@ -202,7 +202,7 @@ public sealed class SaveReloadEvidenceTests
         {
             await Assert.That(result.ReloadedFilter.Reason).Contains("bin from the included parcel");
             await Assert.That(result.ReloadedFilter.Reason).Contains(trial == "complete" ? "tile from the included parcel" : "tile from the donor after native refusal");
-            var record = JsonSerializer.SerializeToElement(new { savePlan = plan, saveReload = facts, checkpoint = disk, gameBuild = 764961 }, StorageBinDelivery.Wire);
+            var record = JsonSerializer.SerializeToElement(new { savePlan = plan, saveReload = facts, checkpoint = disk, gameBuild = 764961 }, RetailPlayerJson.Options);
             await Assert.That(SaveReloadEvidence.Reassess(record).VerifiedTileWorkers!).Contains(14);
         }
     }
@@ -306,7 +306,7 @@ public sealed class SaveReloadEvidenceTests
     public async Task GuardedControls_RejectUnknownOrNonNumericProtocolInRetainedPlan(string token)
     {
         var (plan, _, _) = CreateGuardedPersistenceCase("current");
-        var raw = JsonSerializer.SerializeToNode(new { savePlan = plan }, StorageBinDelivery.Wire)!.AsObject();
+        var raw = JsonSerializer.SerializeToNode(new { savePlan = plan }, RetailPlayerJson.Options)!.AsObject();
         raw["savePlan"]!["stageRefusalProtocol"] = JsonNode.Parse(token);
         await Assert.That(() => SaveReloadEvidence.ReadPlan(JsonSerializer.SerializeToElement(raw))).Throws<InvalidDataException>();
     }
