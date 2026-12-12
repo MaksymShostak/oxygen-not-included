@@ -106,15 +106,22 @@ public sealed class RetailReleasePreflightCommandTests
     }
 
     [Test]
-    public async Task SelectReleaseInputs_DistinguishesActualMetadataSiblingFromCaseAlias()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SelectReleaseInputs_DistinguishesActualMetadataSiblingFromCaseAlias(bool aliasDirectory)
     {
         using var fixture = new PipelineCommandFixture(includeTests: false);
         SetUpRetailProfile(fixture, "matching");
-        string alias = Path.Combine(fixture.ModRoot, "MOD_INFO.yaml");
+        string mapping = aliasDirectory ? "../EXAMPLE/mod_info.yaml" : "MOD_INFO.yaml";
+        string alias = Path.GetFullPath(mapping, fixture.ModRoot);
         bool distinct = !File.Exists(alias);
-        if (distinct) File.WriteAllText(alias, "supportedContent: ALL\nminimumSupportedBuild: 764025\nversion: 1.2.3\nAPIVersion: 2\n");
+        if (distinct)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(alias)!);
+            File.WriteAllText(alias, "supportedContent: ALL\nminimumSupportedBuild: 764025\nversion: 1.2.3\nAPIVersion: 2\n");
+        }
         string profile = Path.Combine(fixture.ModRoot, "oni-mod-pipeline.toml");
-        File.WriteAllText(profile, File.ReadAllText(profile).Replace("source = \"mod_info.yaml\"", "source = \"MOD_INFO.yaml\"", StringComparison.Ordinal));
+        File.WriteAllText(profile, File.ReadAllText(profile).Replace("source = \"mod_info.yaml\"", $"source = \"{mapping}\"", StringComparison.Ordinal));
         var parsed = fixture.Services.ProfileLoader.Load(profile).Value!;
         var metadata = fixture.Services.MetadataReader.Read(parsed).Value!;
         var result = await RetailReleaseInputs.SelectAsync(parsed, metadata, fixture.WorktreeRoot, CancellationToken.None);
