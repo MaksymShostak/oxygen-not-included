@@ -280,7 +280,7 @@ Candidate preparation normalizes JPEG output to `.jpg`; the extension must agree
 
 For every Supercooled update, including version-only changes, put `[b]Requires Oxygen Not Included build 766861 or later.[/b]` on its own line exactly once in both `description` and `change-notes`.
 Replace the example number with the validated `minimumSupportedBuild` from `sync-build-floor --format json`.
-The required Supercooled tests check both files independently.
+Declare a separate source file for each role. The required Supercooled tests check both files independently.
 A matching README alone cannot establish the minimum build.
 
 Delivery Temperature Limit declares `published-file-id = "3759075866"` under `[workshop-listing]`.

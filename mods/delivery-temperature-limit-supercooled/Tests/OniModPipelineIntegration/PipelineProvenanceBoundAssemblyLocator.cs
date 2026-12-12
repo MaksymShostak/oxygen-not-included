@@ -1524,7 +1524,7 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
             fileSystemInfo.Refresh();
             if ((fileSystemInfo.Attributes & FileAttributes.ReparsePoint) != 0 || rejectLinks && fileSystemInfo.LinkTarget is not null)
             {
-                if (rejectLinks) throw new IOException($"Linked entry in candidate path: {candidatePath}");
+                if (rejectLinks) throw new IOException($"Linked entry in inspected path: {candidatePath}");
                 FileSystemInfo resolvedTarget =
                     fileSystemInfo.ResolveLinkTarget(returnFinalTarget: true) ??
                     throw new IOException(
@@ -1548,6 +1548,19 @@ internal sealed class PipelineProvenanceBoundAssemblyLocator
         }
 
         return currentPath;
+    }
+
+    internal static string ResolveCheckoutFile(string directory, string declaration)
+    {
+        string relative = declaration.Replace('\\', '/');
+        if (Path.IsPathRooted(relative) || relative.Length >= 2 && relative[1] == ':')
+            throw new InvalidDataException($"The declared input '{declaration}' must be relative to its source directory.");
+
+        string root = CanonicalizeExistingPath(directory, ExpectedPathKind.Directory);
+        string path = Path.GetFullPath(relative, root);
+        RequireDescendant(root, path,
+            () => new PipelineProvenanceBindingException($"The declared input '{declaration}' escapes its source directory."));
+        return CanonicalizeExistingPath(path, ExpectedPathKind.File, rejectLinks: true);
     }
 
     private static string[] SplitRelativePath(string root, string descendant) =>
