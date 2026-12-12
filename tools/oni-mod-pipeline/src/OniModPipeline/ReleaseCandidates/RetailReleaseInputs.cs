@@ -39,11 +39,10 @@ internal sealed class RetailReleaseInputs
         ModProfile profile, OniMetadata metadata, string worktreeRoot, CancellationToken token)
     {
         if (!IsRequired(profile)) return new(null, [], PipelineExitCode.Success);
-        if (metadata.StaticId != SmokeWorkspace.ProductId || profile.Build is null ||
+        if (metadata.StaticId != SmokeWorkspace.ProductId ||
             profile.LocalInstall.DirectoryName != RetailAcceptanceCandidate.ProductDirectoryName ||
-            !profile.PackageFiles.Any(file => file.Source == profile.Build.PrimaryOutput &&
-                file.Destination == RetailAcceptanceCandidate.ProductAssemblyFileName))
-            return Refuse<RetailReleaseInputs>("Retail-player acceptance requires a compiled Supercooled profile and its primary DLL mapping.");
+            !MapsOnePrimaryOutput(profile))
+            return Refuse<RetailReleaseInputs>("Retail-player acceptance requires a compiled Supercooled profile and one primary output mapping to its DLL.");
 
         if (profile.RetailFixtureManifestSha256 is not { } expectedHash)
             return Refuse<RetailReleaseInputs>("A retail release requires a pinned fixture manifest.");
@@ -71,6 +70,22 @@ internal sealed class RetailReleaseInputs
         {
             return Refuse<RetailReleaseInputs>($"Fixture manifest '{Manifest}': {exception.Message}");
         }
+    }
+
+    // The profile validator has already ruled out empty or traversal segments.
+    // Match the assembler's separator normalization and host path comparison.
+    private static bool MapsOnePrimaryOutput(ModProfile profile)
+    {
+        if (profile.Build is not { } build) return false;
+        var hostComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string primary = build.PrimaryOutput.Replace('\\', '/');
+        var mappings = profile.PackageFiles.Where(file =>
+        {
+            string source = file.Source.Replace('\\', '/');
+            return source.StartsWith("{build-output}/", StringComparison.Ordinal) &&
+                string.Equals(source, primary, hostComparison);
+        }).Take(2).ToArray();
+        return mappings is [var mapping] && mapping.Destination == RetailAcceptanceCandidate.ProductAssemblyFileName;
     }
 
     internal static bool IsInputFailure(Exception exception) =>
@@ -114,15 +129,27 @@ internal sealed class RetailReleasePreflight(IExternalProcessRunner processRunne
                 Path.GetRelativePath(provenance.WorktreeRoot, path).Replace(Path.DirectorySeparatorChar, '/'), StringComparer.Ordinal)))
             return RetailReleaseInputs.Refuse<bool>("The pinned retail inputs are absent from this release's source inspection.");
 
-        var currentManifest = await inputs.VerifyManifestFileAsync(token).ConfigureAwait(false);
-        if (!currentManifest.IsSuccess) return currentManifest;
-
         var selectedBuild = await GameReferenceCatalog.ReadSelectedBuildAsync(processRunner, provenance.WorktreeRoot, pythonPath, token)
             .ConfigureAwait(false);
         if (!selectedBuild.IsSuccess) return new(false, selectedBuild.Diagnostics, selectedBuild.ExitCode);
-        if (metadata.MinimumSupportedBuild != selectedBuild.Value)
-            return RetailReleaseInputs.Refuse<bool>($"The mod's minimum ONI build differs from the selected reference build {selectedBuild.Value}. Run sync-build-floor.");
+        if (selectedBuild.Value < RetailAcceptanceProof.FirstReleaseQualificationBuild)
+            return RetailReleaseInputs.Refuse<bool>($"The current Proto fixture requires a selected build of at least {RetailAcceptanceProof.FirstReleaseQualificationBuild}.");
+        var synchronized = new OniMetadataReader().SynchronizeMinimumBuild(profile, selectedBuild.Value, write: false);
+        if (!synchronized.IsSuccess) return new(false, synchronized.Diagnostics, synchronized.ExitCode);
+        if (synchronized.Value != metadata)
+            return RetailReleaseInputs.Refuse<bool>("The release metadata changed during input selection.");
+        return await VerifyFilesAsync(inputs, selectedBuild.Value, token).ConfigureAwait(false);
+    }
 
+    /// <summary>Rehash the selected inputs at promotion without expanding the native save a second time.</summary>
+    internal static Task<OperationResult<bool>> RecheckAsync(RetailReleaseInputs inputs, CancellationToken token) =>
+        VerifyFilesAsync(inputs, inspectCurrentBuild: null, token);
+
+    private static async Task<OperationResult<bool>> VerifyFilesAsync(RetailReleaseInputs inputs, int? inspectCurrentBuild,
+        CancellationToken token)
+    {
+        var currentManifest = await inputs.VerifyManifestFileAsync(token).ConfigureAwait(false);
+        if (!currentManifest.IsSuccess) return currentManifest;
         var hasher = new ContentHasher();
         foreach (var input in inputs.Saves)
         {
@@ -130,20 +157,21 @@ internal sealed class RetailReleasePreflight(IExternalProcessRunner processRunne
             var fixture = input.Fixture;
             try
             {
+                SmokeWorkspace.CheckPath(input.Path);
                 if (fixture.Id == "proto-legacy" && fixture.ProducerBuild >= RetailAcceptanceProof.FirstReleaseQualificationBuild)
                     return RetailReleaseInputs.Refuse<bool>($"The legacy Proto fixture must predate build {RetailAcceptanceProof.FirstReleaseQualificationBuild}.");
-                if (fixture.Id == RetailReleaseInputs.CurrentRole && fixture.ProducerBuild != selectedBuild.Value)
-                    return RetailReleaseInputs.Refuse<bool>(
-                        $"The current Proto fixture declares build {fixture.ProducerBuild}. Refresh it and its manifest for ONI {selectedBuild.Value}.");
                 if (new FileInfo(input.Path).Length != fixture.Bytes)
                     return RetailReleaseInputs.Refuse<bool>($"Retail fixture '{fixture.Id}' does not match the reviewed byte length.");
 
-                if (fixture.Id == RetailReleaseInputs.CurrentRole)
+                if (fixture.Id == RetailReleaseInputs.CurrentRole && inspectCurrentBuild is int selectedBuild)
                 {
-                    var native = SaveFixtureInspector.Read(input.Path, fixture.Sha256, token);
-                    if (native.Build != selectedBuild.Value || native.Bytes != fixture.Bytes)
+                    if (fixture.ProducerBuild != selectedBuild)
                         return RetailReleaseInputs.Refuse<bool>(
-                            $"The current Proto fixture's native producer is {native.Build} or its length has changed. It must match the reviewed ONI {selectedBuild.Value} save.");
+                            $"The current Proto fixture declares build {fixture.ProducerBuild}. Refresh it and its manifest for ONI {selectedBuild}.");
+                    var native = SaveFixtureInspector.Read(input.Path, fixture.Sha256, token);
+                    if (native.Build != selectedBuild || native.Bytes != fixture.Bytes)
+                        return RetailReleaseInputs.Refuse<bool>(
+                            $"The current Proto fixture's native producer is {native.Build} or its length has changed. It must match the reviewed ONI {selectedBuild} save.");
                     if (native.PersistenceFixture != "distinct-producer-bounds-present")
                         return RetailReleaseInputs.Refuse<bool>("The current Proto fixture must contain distinct saved bin and tile bounds.");
                 }

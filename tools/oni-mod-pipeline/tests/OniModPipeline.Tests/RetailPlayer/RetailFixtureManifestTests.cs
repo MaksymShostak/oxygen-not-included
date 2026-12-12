@@ -82,6 +82,57 @@ public sealed class RetailFixtureManifestTests
     }
 
     [Test]
+    [Arguments("id", "Id")]
+    [Arguments("file", "File")]
+    [Arguments("producerBuild", "ProducerBuild")]
+    [Arguments("bytes", "Bytes")]
+    [Arguments("sha256", "Sha256")]
+    public async Task OnlyPhysicalSelectionRequiresCanonicalFieldNames(string property, string alias)
+    {
+        var root = WithFiles();
+        var entry = root["fixtures"]![0]!.AsObject();
+        entry[alias] = entry[property]!.DeepClone();
+        entry.Remove(property);
+        string text = root.ToJsonString();
+        var historical = RetailFixtureManifest.ReadEmbedded(text, Hash(Encoding.UTF8.GetBytes(text)));
+        await Assert.That(historical.Text).IsEqualTo(text);
+        await Assert.That(() => historical.ReadFileNames()).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task PhysicalSelectionRejectsAStaleCanonicalDigestShadowedByACorrectAlias()
+    {
+        var root = WithFiles();
+        var entry = root["fixtures"]![0]!.AsObject();
+        string id = entry["id"]!.GetValue<string>();
+        string correct = entry["sha256"]!.GetValue<string>();
+        entry["sha256"] = new string('0', 64);
+        entry["Sha256"] = correct;
+        string text = root.ToJsonString();
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        var historical = RetailFixtureManifest.ReadEmbedded(text, Hash(bytes));
+        await Assert.That(historical.Text).IsEqualTo(text);
+        await Assert.That(historical.Fixtures[id].Sha256).IsEqualTo(correct);
+
+        using var directory = new TemporaryDirectory();
+        string path = directory.GetPath("manifest.json");
+        await File.WriteAllBytesAsync(path, bytes);
+        var physical = await RetailFixtureManifest.ReadAsync(path, Hash(bytes), CancellationToken.None);
+        await Assert.That(() => physical.ReadFileNames()).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task PhysicalSelectionRejectsACaseCollisionAtTheManifestRoot()
+    {
+        var root = WithFiles();
+        root["Fixtures"] = new JsonArray();
+        string text = root.ToJsonString();
+        var historical = RetailFixtureManifest.ReadEmbedded(text, Hash(Encoding.UTF8.GetBytes(text)));
+        await Assert.That(historical.Fixtures.Count).IsEqualTo(4);
+        await Assert.That(() => historical.ReadFileNames()).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task HistoricalPolicyDoesNotRequireOrInterpretTheFileField()
     {
         var root = WithFiles();

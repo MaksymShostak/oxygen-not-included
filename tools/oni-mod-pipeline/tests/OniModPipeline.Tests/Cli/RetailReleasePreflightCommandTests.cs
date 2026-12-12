@@ -22,6 +22,9 @@ public sealed class RetailReleasePreflightCommandTests
     [Arguments("validate", "wrong-length", "length")]
     [Arguments("prepare-release", "no-native-bounds", "distinct saved")]
     [Arguments("validate", "invalid-catalog", "Reference selection failed")]
+    [Arguments("prepare-release", "legacy-as-current", "764025")]
+    [Arguments("validate", "noncanonical-floor", "sync-build-floor")]
+    [Arguments("prepare-release", "duplicate-primary", "primary")]
     [Arguments("prepare-release", "unsupported-product", "Supercooled")]
     [Arguments("validate", "missing-manifest", "manifest.json")]
     [Arguments("prepare-release", "deleted-save", "proto-legacy.sav")]
@@ -107,7 +110,7 @@ public sealed class RetailReleasePreflightCommandTests
         }
     }
 
-    private static RootCommand CreateCommand(PipelineCommandFixture fixture)
+    internal static RootCommand CreateCommand(PipelineCommandFixture fixture)
     {
         var runner = new SelectedBuildProcessRunner(fixture.ProcessRunner);
         return CliApplication.CreateRootCommand(fixture.Services with
@@ -134,15 +137,21 @@ public sealed class RetailReleasePreflightCommandTests
         string manifest = RetailAcceptanceEvidenceTests.WriteReleaseInputs(fixture.WorktreeRoot);
         var policy = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
         var current = policy["fixtures"]!.AsArray().Single(row => (string?)row!["id"] == "proto-current")!;
-        int selected = defect is "older-save" or "false-producer" ? 766861 : 764961;
+        int selected = defect switch
+        {
+            "older-save" or "false-producer" => 766861,
+            "legacy-as-current" => 744825,
+            _ => 764961
+        };
         if (defect == "false-producer") current["producerBuild"] = selected;
         if (defect == "wrong-length") current["bytes"] = current["bytes"]!.GetValue<long>() + 1;
-        if (defect == "no-native-bounds")
+        if (defect is "no-native-bounds" or "legacy-as-current")
         {
-            var save = SaveFixtureInspectorTests.Save("both-disabled", producerBuild: selected);
+            var save = SaveFixtureInspectorTests.Save(defect == "no-native-bounds" ? "both-disabled" : "distinct", producerBuild: selected);
             File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(manifest)!, "Proto-current.sav"), save);
             current["bytes"] = save.Length;
             current["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));
+            current["producerBuild"] = selected;
         }
         File.WriteAllText(manifest, policy.ToJsonString());
 
@@ -151,10 +160,19 @@ public sealed class RetailReleasePreflightCommandTests
         reference["package"]!["version"] = $"{selected}.{(defect == "invalid-catalog" ? 1 : 0)}.0";
         File.WriteAllText(catalog, reference.ToJsonString());
         string pin = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(manifest)));
+        WriteRetailProfile(fixture, selected, pin, defect);
+        if (defect == "missing-manifest") File.Delete(manifest);
+        TestGitRepository.CommitAll(fixture.WorktreeRoot);
+        return manifest;
+    }
+
+    internal static void WriteRetailProfile(PipelineCommandFixture fixture, int selected, string pin, string defect = "matching")
+    {
         File.WriteAllText(Path.Combine(fixture.ModRoot, "mod.yaml"),
             $"title: Example Mod\ndescription: Example\nstaticID: {(defect == "unsupported-product" ? "Example.Mod" : "MaksymShostak.DeliveryTemperatureLimit")}\n");
+        string declaredFloor = defect == "noncanonical-floor" ? $"'0{selected}'" : selected.ToString(System.Globalization.CultureInfo.InvariantCulture);
         File.WriteAllText(Path.Combine(fixture.ModRoot, "mod_info.yaml"),
-            $"supportedContent: ALL\nminimumSupportedBuild: {selected}\nversion: 1.2.3\nAPIVersion: 2\n");
+            $"supportedContent: ALL\nminimumSupportedBuild: {declaredFloor}\nversion: 1.2.3\nAPIVersion: 2\n");
         File.WriteAllText(Path.Combine(fixture.ModRoot, "Example.csproj"), "<Project />\n");
         File.WriteAllBytes(Path.Combine(fixture.ModRoot, "preview.png"), [137, 80, 78, 71, 13, 10, 26, 10]);
         string profile = Path.Combine(fixture.ModRoot, "oni-mod-pipeline.toml");
@@ -165,6 +183,14 @@ public sealed class RetailReleasePreflightCommandTests
                 [[package-files]]
                 source = "{build-output}/DeliveryTemperatureLimit.dll"
                 destination = "DeliveryTemperatureLimit.dll"
+
+                [workshop-listing]
+                """, StringComparison.Ordinal);
+        if (defect == "duplicate-primary")
+            definition = definition.Replace("[workshop-listing]", """
+                [[package-files]]
+                source = "{build-output}/DeliveryTemperatureLimit.dll"
+                destination = "another.dll"
 
                 [workshop-listing]
                 """, StringComparison.Ordinal);
@@ -182,8 +208,5 @@ public sealed class RetailReleasePreflightCommandTests
             game-managed-directory-property = "OniManagedAssemblyDirectory"
             primary-output = "{build-output}/DeliveryTemperatureLimit.dll"
             """ + "\n" + checks);
-        if (defect == "missing-manifest") File.Delete(manifest);
-        TestGitRepository.CommitAll(fixture.WorktreeRoot);
-        return manifest;
     }
 }

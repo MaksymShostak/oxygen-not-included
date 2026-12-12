@@ -10,15 +10,15 @@ internal sealed class RetailFixtureManifest
     internal sealed record Fixture(string Id, string Sha256, int ProducerBuild, long Bytes);
 
     private const int MaximumBytes = 65536;
-    private readonly JsonElement entries;
+    private readonly JsonElement root;
     internal string Text { get; }
     internal IReadOnlyDictionary<string, Fixture> Fixtures { get; }
 
     private RetailFixtureManifest(string text)
     {
         Text = text;
-        var root = JsonElement.Parse(text, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("fixtures", out entries) || entries.ValueKind != JsonValueKind.Array)
+        root = JsonElement.Parse(text, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("fixtures", out var entries) || entries.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("The fixture manifest must contain a fixtures array.");
         var items = entries.Deserialize<Fixture[]>(RetailPlayerJson.Options);
         string[] required = ["blueprints-delivery", "blueprints-intervening", "proto-current", "proto-legacy"];
@@ -58,10 +58,15 @@ internal sealed class RetailFixtureManifest
     /// <summary>Only release preparation resolves files. Embedded version-one proofs may omit filenames entirely.</summary>
     internal IReadOnlyDictionary<string, string> ReadFileNames()
     {
+        // The qualification driver looks up exact keys, while historical Web deserialization ignores case.
+        RejectCaseCollisions(root);
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in entries.EnumerateArray())
+        foreach (var entry in root.GetProperty("fixtures").EnumerateArray())
         {
+            if (!entry.TryGetProperty("sha256", out _) || !entry.TryGetProperty("producerBuild", out _) ||
+                !entry.TryGetProperty("bytes", out _))
+                throw new InvalidDataException("Retail fixture fields must use the exact names sha256, producerBuild and bytes.");
             if (!entry.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
                 id.GetString() is not string role || !Fixtures.ContainsKey(role) || !entry.TryGetProperty("file", out var file) ||
                 file.ValueKind != JsonValueKind.String || file.GetString() is not string name ||
@@ -69,6 +74,25 @@ internal sealed class RetailFixtureManifest
                 throw new InvalidDataException("Each retail fixture must identify a distinct, portable save filename.");
         }
         return names;
+    }
+
+    private static void RejectCaseCollisions(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in value.EnumerateObject())
+            {
+                if (!keys.Add(property.Name))
+                    throw new InvalidDataException("Retail fixture manifest property names must be distinct ignoring case.");
+                RejectCaseCollisions(property.Value);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+                RejectCaseCollisions(item);
+        }
     }
 
     private static bool IsSaveName(string name)

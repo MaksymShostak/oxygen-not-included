@@ -348,6 +348,31 @@ public sealed class ReleaseCandidatePreparerTests
         await AssertTransientSiblingsAreAbsent(fixture.Layout);
     }
 
+    [Test]
+    public async Task PrepareAsync_WhenSaveChangesAfterPreflight_RejectsEvenIfSourceInspectionStillReportsClean()
+    {
+        using var fixture = new PreparationFixture(initializeWorktree: root =>
+            MaksymShostak.OniModPipeline.Tests.RetailPlayer.RetailAcceptanceEvidenceTests.WriteReleaseInputs(root));
+        var request = await CandidateFixture.RetailRequestAsync(fixture, includeUploader: false);
+        var path = request.RetailInputs!.Saves.Single(save => save.Fixture.Id == "proto-legacy").Path;
+        fixture.SourceInspector.BeforeResult = () =>
+        {
+            byte[] updated = File.ReadAllBytes(path);
+            updated[0] ^= 0x01;
+            File.WriteAllBytes(path, updated);
+        };
+
+        var result = await fixture.Preparer.PrepareAsync(request, CancellationToken.None);
+
+        await Assert.That(fixture.Builder.CallCount).IsEqualTo(1);
+        await Assert.That(fixture.SourceInspector.CallCount).IsEqualTo(1);
+        await Assert.That(result.IsSuccess).IsFalse();
+        await Assert.That(result.Diagnostics.Single().Evidence).Contains("proto-legacy", StringComparison.Ordinal);
+        var layout = CandidateLayout.Create(fixture.ArtifactsDirectory, request.Metadata.StaticId, request.Metadata.Version, fixture.Layout.RunId);
+        await Assert.That(Directory.Exists(layout.CandidateDirectory)).IsFalse();
+        await AssertTransientSiblingsAreAbsent(layout);
+    }
+
     private static string[] EnumerateRelativeFiles(string root) =>
         Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(root, path).Replace((char)92, '/'))
@@ -919,6 +944,7 @@ internal sealed class FixtureSourceInspector(PreparationFixture fixture) :
     IReleaseSourceInspector
 {
     internal int CallCount { get; private set; }
+    internal Action? BeforeResult { get; set; }
 
     public Task<OperationResult<GitProvenance>> InspectAsync(
         ModProfile profile,
@@ -929,6 +955,7 @@ internal sealed class FixtureSourceInspector(PreparationFixture fixture) :
         cancellationToken.ThrowIfCancellationRequested();
         CallCount++;
         fixture.Trace.Add("source-recheck");
+        BeforeResult?.Invoke();
         var value = fixture.FailsAt(PreparationFailure.SourceRecheck)
             ? fixture.InitialProvenance with
             {

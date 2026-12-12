@@ -717,9 +717,9 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
 
             if (request.RetailInputs is { } retailInputs)
             {
-                var manifestCheck = await retailInputs.VerifyManifestFileAsync(cancellationToken).ConfigureAwait(false);
-                if (!manifestCheck.IsSuccess)
-                    return FailAndCleanup(manifestCheck.Diagnostics, manifestCheck.ExitCode, layout, stagingDirectory, workDirectory);
+                var inputCheck = await RetailReleasePreflight.RecheckAsync(retailInputs, cancellationToken).ConfigureAwait(false);
+                if (!inputCheck.IsSuccess)
+                    return FailAndCleanup(inputCheck.Diagnostics, inputCheck.ExitCode, layout, stagingDirectory, workDirectory);
             }
 
             fileSystem.DeleteTransientDirectory(layout, workDirectory);
