@@ -330,17 +330,16 @@ jobs:
           dotnet test --project "$env:SUPERCOOLED_MOD/Tests/DeliveryTemperatureLimit.Tests.csproj" --configuration Release --no-restore --results-directory $checks -- --treenode-filter '/*/*/DeliveryTemperaturePackageBoundaryContractTests/*' --report-trx --report-trx-filename exact-candidate.trx
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report = Join-Path $checks 'exact-candidate.trx'
-          $trx = [xml](Get-Content -Raw -LiteralPath $report)
-          $proof = "Verified candidate run=$runId commit=$env:GITHUB_SHA contentDigest=$digest"
-          $exact = @($trx.TestRun.Results.UnitTestResult | Where-Object {
-            $_.testName.EndsWith('(ExactReleaseCandidate)') -and $_.outcome -eq 'Passed' -and
-              ($_.Output.StdOut -split '\r?\n' -ccontains $proof)
-          })
-          if ($exact.Count -ne 1) { throw 'Missing passing package check for this exact candidate, commit and digest.' }
+          $reportSha = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash
+          $inspection = dotnet run --project $env:ONI_CLI_PROJECT -c Release --no-build -- test-in-game inspect-listing --candidate $candidate --candidate-digest $digest --exact-candidate-trx $report --trx-sha256 $reportSha
+          if ($LASTEXITCODE -ne 0) { $inspection | Write-Output; exit $LASTEXITCODE }
+          if ([string]::IsNullOrWhiteSpace(($inspection -join [Environment]::NewLine))) {
+            throw 'The exact-package inspector returned no evidence.'
+          }
           "candidate=$candidate" >> $env:GITHUB_OUTPUT
           "report=$report" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
-          "Supercooled $version passed $($counts.passed) candidate tests and is awaiting retail acceptance. $proof" >> $env:GITHUB_STEP_SUMMARY
+          "Supercooled $version passed $($counts.passed) candidate tests and is awaiting retail acceptance. Candidate run $runId, commit $env:GITHUB_SHA, content digest $digest, external TRX SHA-256 $reportSha." >> $env:GITHUB_STEP_SUMMARY
       - name: Retain the candidate and its separate package check for seven days
         if: inputs.supercooled_release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

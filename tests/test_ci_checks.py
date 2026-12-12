@@ -373,6 +373,30 @@ class CiChecksTests(unittest.TestCase):
         self.assertNotIn("GITHUB_OUTPUT", supplied)
         self.assertNotIn("GITHUB_STEP_SUMMARY", supplied)
 
+    def test_release_artifact_requires_the_native_listing_inspector_after_package_tests(self):
+        source = (SOURCE.parents[2] / ".github/workflows/oni-checks.yml").read_text(encoding="utf-8")
+        prepare, upload = source.split("      - name: Prepare and check the exact Supercooled release candidate\n", 1)[1].split(
+            "      - name: Retain the candidate and its separate package check for seven days\n", 1)
+        test_filter = "--treenode-filter '/*/*/DeliveryTemperaturePackageBoundaryContractTests/*'"
+        digest_command = "$reportSha = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash"
+        inspect_command = (
+            'test-in-game inspect-listing --candidate $candidate --candidate-digest $digest '
+            '--exact-candidate-trx $report --trx-sha256 $reportSha'
+        )
+        for expected in (test_filter, digest_command, inspect_command):
+            self.assertIn(expected, prepare)
+        contract = prepare.index(test_filter)
+        digest = prepare.index(digest_command)
+        call = prepare.index(inspect_command)
+        failure = prepare.index("if ($LASTEXITCODE -ne 0)", call)
+        publish_paths = prepare.index('"candidate=$candidate" >> $env:GITHUB_OUTPUT')
+        self.assertEqual(sorted([contract, digest, call, failure, publish_paths]),
+                         [contract, digest, call, failure, publish_paths])
+        self.assertIn("exit $LASTEXITCODE", prepare[failure:publish_paths])
+        self.assertNotIn(".UnitTestResult", prepare)
+        self.assertIn("if: inputs.supercooled_release", upload.split("\n  required:", 1)[0])
+        self.assertIn("steps.release.outputs.report", upload.split("\n  required:", 1)[0])
+
     def test_native_codeql_caller_guards_privileged_dispatch(self):
         # The caller must enforce the same event boundary before entering a privileged job.
         workflow = (SOURCE.parents[2] / ".github/workflows/oni-checks.yml").read_text(encoding="utf-8")
