@@ -35,6 +35,9 @@ public sealed class RetailReleasePreflightCommandTests
     [Arguments("prepare-release", "legacy-as-current", "764025")]
     [Arguments("validate", "noncanonical-floor", "sync-build-floor")]
     [Arguments("prepare-release", "duplicate-primary", "primary")]
+    [Arguments("validate", "stale-packaged-metadata", "packaged mod_info.yaml")]
+    [Arguments("prepare-release", "stale-packaged-metadata", "packaged mod_info.yaml")]
+    [Arguments("prepare-release", "different-packaged-identity", "packaged mod.yaml")]
     [Arguments("prepare-release", "unsupported-product", "Supercooled")]
     [Arguments("validate", "missing-manifest", "manifest.json")]
     [Arguments("prepare-release", "deleted-save", "proto-legacy.sav")]
@@ -65,6 +68,7 @@ public sealed class RetailReleasePreflightCommandTests
     [Test]
     [Arguments("matching")]
     [Arguments("equal-bin")]
+    [Arguments("renamed-legacy")]
     public async Task ReleaseValidation_VerifiesThePinnedSetWhileOrdinaryValidationCanWorkWithoutIt(string fixtureKind)
     {
         using var fixture = new PipelineCommandFixture(includeTests: false);
@@ -190,6 +194,13 @@ public sealed class RetailReleasePreflightCommandTests
             intervening["bytes"] = save.Length;
             intervening["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));
         }
+        if (defect == "renamed-legacy")
+        {
+            var legacy = policy["fixtures"]!.AsArray().Single(row => (string?)row!["id"] == "proto-legacy")!;
+            string directory = Path.GetDirectoryName(manifest)!;
+            File.Move(Path.Combine(directory, "proto-legacy.sav"), Path.Combine(directory, "legacy-copied.sav"));
+            legacy["file"] = "legacy-copied.sav";
+        }
         File.WriteAllText(manifest, policy.ToJsonString());
 
         string catalog = Path.Combine(fixture.WorktreeRoot, "tools", "ci", "oni-references.json");
@@ -231,6 +242,17 @@ public sealed class RetailReleasePreflightCommandTests
 
                 [workshop-listing]
                 """, StringComparison.Ordinal);
+        if (defect == "stale-packaged-metadata")
+        {
+            File.WriteAllText(Path.Combine(fixture.ModRoot, "older_info.yaml"),
+                $"supportedContent: ALL\nminimumSupportedBuild: {selected - 1}\nversion: 1.2.3\nAPIVersion: 2\n");
+            definition = definition.Replace("source = \"mod_info.yaml\"", "source = \"older_info.yaml\"", StringComparison.Ordinal);
+        }
+        if (defect == "different-packaged-identity")
+        {
+            File.WriteAllText(Path.Combine(fixture.ModRoot, "other_mod.yaml"), "title: Other Mod\nstaticID: Example.Other\n");
+            definition = definition.Replace("source = \"mod.yaml\"", "source = \"other_mod.yaml\"", StringComparison.Ordinal);
+        }
         string checks = string.Join("\n", AcceptanceEvidencePolicy.RetailCheckIds.Select(id => $"""
             [[acceptance-checks]]
             id = "{id}"

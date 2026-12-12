@@ -60,6 +60,7 @@ Release validation requires every contributing path to be:
 
 Contributing paths include the profile, metadata, declared package sources, build entry point, relevant project and lock files, declared tests, Workshop sources, preview, and in-worktree ONI Mod Pipeline source used to prepare the candidate.
 For Supercooled's retail plan, they also include the pinned manifest and its four selected fixtures.
+Its package must use the same `mod.yaml` and `mod_info.yaml` sources checked for the mod identity and minimum ONI build.
 Both release validation and preparation check their reviewed bytes before building.
 The current Proto save must have the selected game build and distinct stored limits on the uniquely identified bin and tile used by the qualification suite.
 The legacy Proto save's native header must agree with the manifest and identify a build earlier than 764025.

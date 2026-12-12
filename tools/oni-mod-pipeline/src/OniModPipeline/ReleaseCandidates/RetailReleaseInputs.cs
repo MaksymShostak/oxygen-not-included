@@ -6,6 +6,7 @@ using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.Processes;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.SourceControl;
+using MaksymShostak.OniModPipeline.WorkshopContent;
 
 namespace MaksymShostak.OniModPipeline.ReleaseCandidates;
 
@@ -14,6 +15,7 @@ internal sealed class RetailReleaseInputs
 {
     private const string FixtureDirectory = "tests/fixtures/retail-player";
     private const string Manifest = FixtureDirectory + "/manifest.json";
+    private const string BuildOutputPrefix = "{build-output}/";
     internal const string CurrentRole = "proto-current";
     internal sealed record SaveInput(string Path, RetailFixtureManifest.Fixture Fixture);
 
@@ -43,6 +45,10 @@ internal sealed class RetailReleaseInputs
             profile.LocalInstall.DirectoryName != RetailAcceptanceCandidate.ProductDirectoryName ||
             !MapsOnePrimaryOutput(profile))
             return Refuse<RetailReleaseInputs>("Retail-player acceptance requires a compiled Supercooled profile and one primary output mapping to its DLL.");
+        if (!MapsMetadataFile(profile, profile.ModYamlPath, "mod.yaml"))
+            return Refuse<RetailReleaseInputs>("The packaged mod.yaml must use the source checked for the Supercooled mod identity.");
+        if (!MapsMetadataFile(profile, profile.ModInfoYamlPath, "mod_info.yaml"))
+            return Refuse<RetailReleaseInputs>("The packaged mod_info.yaml must use the source checked for the minimum ONI build.");
 
         if (profile.RetailFixtureManifestSha256 is not { } expectedHash)
             return Refuse<RetailReleaseInputs>("A retail release requires a pinned fixture manifest.");
@@ -82,10 +88,22 @@ internal sealed class RetailReleaseInputs
         var mappings = profile.PackageFiles.Where(file =>
         {
             string source = file.Source.Replace('\\', '/');
-            return source.StartsWith("{build-output}/", StringComparison.Ordinal) &&
+            return source.StartsWith(BuildOutputPrefix, StringComparison.Ordinal) &&
                 string.Equals(source, primary, hostComparison);
         }).Take(2).ToArray();
         return mappings is [var mapping] && mapping.Destination == RetailAcceptanceCandidate.ProductAssemblyFileName;
+    }
+
+    private static bool MapsMetadataFile(ModProfile profile, string declaredSource, string packagedPath)
+    {
+        var mappings = profile.PackageFiles.Where(file =>
+            WorkshopContentValidator.NormalizeRelativePath(file.Destination) == packagedPath).Take(2).ToArray();
+        if (mappings is not [var mapping] || mapping.Source.Replace('\\', '/').StartsWith(BuildOutputPrefix, StringComparison.Ordinal))
+            return false;
+
+        var checkedFile = ContainedPathResolver.ResolveExistingFile(profile.ModRoot, declaredSource);
+        var packagedFile = ContainedPathResolver.ResolveExistingFile(profile.ModRoot, mapping.Source);
+        return checkedFile.IsSuccess && packagedFile.IsSuccess && Path.GetRelativePath(checkedFile.Value!, packagedFile.Value!) == ".";
     }
 
     internal static bool IsInputFailure(Exception exception) =>
