@@ -26,6 +26,7 @@ internal sealed record ReleasePreparationRequest(
     string? GameBuildMetadata)
 {
     internal string? PythonExecutablePath { get; init; }
+    internal RetailReleaseInputs? RetailInputs { get; init; }
 }
 
 internal interface IReleaseCandidatePreparer
@@ -105,7 +106,8 @@ internal interface IReleaseSourceInspector
     Task<OperationResult<GitProvenance>> InspectAsync(
         ModProfile profile,
         string pipelineExecutablePath,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? releaseInputPaths);
 }
 
 internal interface IReleaseCandidateFileSystem
@@ -234,6 +236,7 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
     private readonly ReadmeReleaseValidator readmeValidator;
     private readonly CatalogRunner catalogRunner;
     private readonly PublishedPreviewComparer publishedPreviewComparer;
+    private readonly RetailReleasePreflight retailPreflight;
 
     internal ReleaseCandidatePreparer(
         IReleaseModBuilder modBuilder,
@@ -249,7 +252,8 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
         Func<Guid> transientSuffixFactory,
         ReadmeReleaseValidator readmeValidator,
         CatalogRunner? catalogRunner = null,
-        PublishedPreviewComparer? publishedPreviewComparer = null)
+        PublishedPreviewComparer? publishedPreviewComparer = null,
+        RetailReleasePreflight? retailPreflight = null)
     {
         ArgumentNullException.ThrowIfNull(modBuilder);
         ArgumentNullException.ThrowIfNull(automatedTestRunner);
@@ -277,6 +281,7 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
         this.readmeValidator = readmeValidator ?? throw new ArgumentNullException(nameof(readmeValidator));
         this.catalogRunner = catalogRunner ?? new CatalogRunner(new ExternalProcessRunner());
         this.publishedPreviewComparer = publishedPreviewComparer ?? PublishedPreviewComparer.Default;
+        this.retailPreflight = retailPreflight ?? new RetailReleasePreflight(new ExternalProcessRunner());
     }
 
     internal static ReleaseCandidatePreparer CreateDefault(
@@ -302,7 +307,8 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
             () => RandomNumberGenerator.GetBytes(8),
             Guid.NewGuid,
             new ReadmeReleaseValidator(new ReadmeSynchronizer(new InstalledBbcodeConverter(processRunner), new InstalledMarkdownCanonicalizer(processRunner))),
-            new CatalogRunner(processRunner));
+            new CatalogRunner(processRunner),
+            retailPreflight: new RetailReleasePreflight(processRunner));
     }
 
     public async Task<OperationResult<PreparedReleaseCandidate>> PrepareAsync(
@@ -324,6 +330,11 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                     "The release preparation request was not produced from a clean contributing source set."),
                 PipelineExitCode.ReleaseNotReady);
         }
+
+        var preflight = await retailPreflight.VerifyAsync(request.Profile, request.Metadata, request.InitialProvenance,
+            request.RetailInputs, request.PythonExecutablePath, cancellationToken).ConfigureAwait(false);
+        if (!preflight.IsSuccess)
+            return new(null, preflight.Diagnostics, preflight.ExitCode);
 
         var catalogs = await catalogRunner.RunAsync(request.Profile, "check", request.PythonExecutablePath, cancellationToken).ConfigureAwait(false);
         if (!catalogs.IsSuccess)
@@ -679,7 +690,8 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
             var sourceResult = await sourceInspector.InspectAsync(
                 request.Profile,
                 request.PipelineExecutablePath,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                request.RetailInputs?.Paths).ConfigureAwait(false);
             if (!sourceResult.IsSuccess)
             {
                 return FailAndCleanup(
@@ -701,6 +713,13 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                     layout,
                     stagingDirectory,
                     workDirectory);
+            }
+
+            if (request.RetailInputs is { } retailInputs)
+            {
+                var manifestCheck = await retailInputs.VerifyManifestFileAsync(cancellationToken).ConfigureAwait(false);
+                if (!manifestCheck.IsSuccess)
+                    return FailAndCleanup(manifestCheck.Diagnostics, manifestCheck.ExitCode, layout, stagingDirectory, workDirectory);
             }
 
             fileSystem.DeleteTransientDirectory(layout, workDirectory);
@@ -832,6 +851,10 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
                 projectPath,
                 "A compiled mod build did not identify its primary output.");
         }
+
+        if (request.RetailInputs is not null &&
+            build.GameReferences.Count(file => Path.GetFileName(file.Path) == "Assembly-CSharp.dll") != 1)
+            return DiagnosticCatalog.BuildFailed(projectPath, "A retail release requires one recorded Assembly-CSharp.dll reference.");
 
         if (string.IsNullOrWhiteSpace(
                 build.PrimaryAssemblyTargetFrameworkMoniker) ||
@@ -1521,7 +1544,8 @@ internal sealed class ReleaseCandidatePreparer : IReleaseCandidatePreparer
         public Task<OperationResult<GitProvenance>> InspectAsync(
             ModProfile profile,
             string pipelineExecutablePath,
-            CancellationToken cancellationToken) =>
-            inspector.InspectAsync(profile, pipelineExecutablePath, cancellationToken);
+            CancellationToken cancellationToken,
+            IReadOnlyList<string>? releaseInputPaths) =>
+            inspector.InspectAsync(profile, pipelineExecutablePath, cancellationToken, releaseInputPaths);
     }
 }

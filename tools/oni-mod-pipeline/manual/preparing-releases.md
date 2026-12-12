@@ -59,6 +59,10 @@ Release validation requires every contributing path to be:
 - clean in both the index and working tree.
 
 Contributing paths include the profile, metadata, declared package sources, build entry point, relevant project and lock files, declared tests, Workshop sources, preview, and in-worktree ONI Mod Pipeline source used to prepare the candidate.
+For Supercooled's retail plan, they also include the pinned manifest and its four selected fixtures.
+Both release validation and preparation check their reviewed bytes before building.
+The current Proto save must have the selected game build and distinct stored bin and tile limits.
+Retail acceptance later checks the actual player and the original observations.
 SDK source and resource files can enter the build even inside a Git-ignored directory, so release validation checks those files on disk.
 For a solution entry point, the pipeline reads the project members named in the solution.
 It inspects ordinary SDK defaults and statically declared source paths as data, including the F# project’s explicit file list.

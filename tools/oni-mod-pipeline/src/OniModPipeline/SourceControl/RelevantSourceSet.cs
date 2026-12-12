@@ -17,7 +17,8 @@ internal sealed record RelevantSourceSet(
         string worktreeRoot,
         IReadOnlyList<string> observedWorktreePaths,
         string? pipelineExecutablePath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? releaseInputPaths = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(worktreeRoot);
@@ -41,6 +42,11 @@ internal sealed record RelevantSourceSet(
             }
 
             builder.AddAbsolutePath(profile.ManifestPath);
+            // These paths came from the pinned release policy. Retain them even
+            // after a deletion so the final inspection cannot silently drop a save.
+            if (releaseInputPaths is not null)
+                foreach (string input in releaseInputPaths)
+                    builder.AddAbsolutePath(input);
             builder.AddDeclaredFile(profile.ModRoot, profile.ModYamlPath);
             builder.AddDeclaredFile(profile.ModRoot, profile.ModInfoYamlPath);
             if (profile.Catalogs is { } catalogs)

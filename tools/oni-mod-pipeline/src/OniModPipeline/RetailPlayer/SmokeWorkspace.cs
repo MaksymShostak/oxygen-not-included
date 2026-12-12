@@ -18,7 +18,7 @@ internal sealed class SmokeWorkspace
     internal string PrivateDirectory { get; }
     internal string ResultDirectory { get; }
     internal string FixtureCopy => Path.Combine(PrivateDirectory, "colony.sav");
-    internal string ProductDirectory => Path.Combine(KleiRoot, "mods", "Local", "DeliveryTemperatureLimit");
+    internal string ProductDirectory => Path.Combine(KleiRoot, "mods", "Local", RetailAcceptanceCandidate.ProductDirectoryName);
     internal string CompanionDirectory => Path.Combine(KleiRoot, "mods", "Local", "OniPlayerTests");
     internal string PlayerExecutable { get; }
     internal string Scope { get; }
@@ -41,9 +41,9 @@ internal sealed class SmokeWorkspace
         if (shared == (isolatedProfile != null))
             throw new InvalidDataException("Select either the explicit shared opt-in for this case or --isolated-profile.");
         var source = inputs.Candidate;
-        if (source.Layout.StaticId != ProductId || source.Provenance.ManagedDirectoryName != "DeliveryTemperatureLimit")
+        if (source.Layout.StaticId != ProductId || source.Provenance.ManagedDirectoryName != RetailAcceptanceCandidate.ProductDirectoryName)
             throw new InvalidDataException("The smoke scenario requires the Delivery Temperature Limit candidate.");
-        ProductHash = source.RuntimeFiles.Single(f => f.RelativePath == "DeliveryTemperatureLimit.dll").Sha256;
+        ProductHash = source.RuntimeFiles.Single(f => f.RelativePath == RetailAcceptanceCandidate.ProductAssemblyFileName).Sha256;
         BuildReferenceHash = source.Provenance.GameReferences.Single(f => f.Path.EndsWith("/Assembly-CSharp.dll", StringComparison.Ordinal)).Sha256;
         GameHash = expectedRuntimeSha?.ToLowerInvariant() ?? BuildReferenceHash;
         Scope = !shared ? "isolated" : scenario switch

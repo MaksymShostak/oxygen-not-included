@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using MaksymShostak.OniModPipeline.ModProfiles;
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
@@ -28,6 +27,9 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
     // Keep this encoding separate from the protocol readers and any formatting of reports.
     private static readonly JsonSerializerOptions VersionOneEncoding = new(JsonSerializerDefaults.Web);
 
+    // The historical proof format uses this fixed boundary for the legacy save.
+    internal const int FirstReleaseQualificationBuild = 764025;
+
     internal static IReadOnlyList<string> Roles { get; } = Array.AsReadOnly(new[]
         { "bin", "construction-enabled", "construction-disabled", "side-screen", "save-current", "save-legacy" });
     internal IReadOnlyList<string> CheckIds => AcceptanceEvidencePolicy.RetailCheckIds;
@@ -49,7 +51,7 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
             !new[] { candidate.ContentDigest, candidate.ProductSha256, candidate.BuildReferenceSha256, candidate.ProvenanceSha256,
                 candidate.FixtureManifestSha256 }.All(IsHash))
             throw new InvalidDataException("The retail proof does not identify this prepared candidate and its fixture policy.");
-        var fixtures = ReadFixturePolicy(FixtureManifest, candidate.FixtureManifestSha256);
+        var fixtures = RetailFixtureManifest.ReadEmbedded(FixtureManifest, candidate.FixtureManifestSha256).Fixtures;
         if (Runs is not { Length: 6 } || Runs.Any(r => r == null) ||
             !Runs.Select(r => r.Role).SequenceEqual(Roles.Order(StringComparer.Ordinal), StringComparer.Ordinal) ||
             Runs.Select(r => r.AttemptId).Distinct(StringComparer.Ordinal).Count() != Runs.Length ||
@@ -63,7 +65,7 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
         {
             if (!Guid.TryParseExact(run.AttemptId, "N", out _) || !Guid.TryParseExact(run.RunId, "N", out _) ||
                 run.ProcessId <= 0 || run.StartedUtc == default || !IsHash(run.ResultSha256) || run.Player == null ||
-                run.Player.GameBuild < 764025 || !new[] { run.Player.GameSha256, run.Player.CompanionSha256,
+                run.Player.GameBuild < FirstReleaseQualificationBuild || !new[] { run.Player.GameSha256, run.Player.CompanionSha256,
                     run.Player.ActiveDlcSha256, run.Player.OrderedModsSha256, run.Log.Sha256 }.All(IsHash))
                 throw new InvalidDataException("A release process has incomplete identity or measurement hashes.");
             var m = run.Log.Markers;
@@ -85,7 +87,7 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
             }
             var save = run.Save;
             if (save == null || save.SourceBuild != fixtures[fixture].ProducerBuild || save.SentinelSha256 != fixtures["blueprints-intervening"].Sha256 ||
-                (fixture == "proto-current" ? save.SourceBuild != run.Player.GameBuild : save.SourceBuild >= 764025) ||
+                (fixture == "proto-current" ? save.SourceBuild != run.Player.GameBuild : save.SourceBuild >= FirstReleaseQualificationBuild) ||
                 !IsHash(save.SourceColony) || !IsHash(save.SentinelColony) || save.SourceColony == save.SentinelColony ||
                 !IsHash(save.CheckpointSha256) || save.CheckpointSha256 == run.FixtureSha256 || save.CraftId < 0 ||
                 !ValidTarget(save.Bin) || !ValidTarget(save.RocketTile) || save.Bin.SavedId == save.RocketTile.SavedId ||
@@ -105,20 +107,4 @@ internal sealed record RetailAcceptanceProof(int SchemaVersion, RetailAcceptance
     private static string Digest(RetailAcceptanceCandidate candidate, string fixtureManifest, RetailAcceptanceRun[] runs, string bundleManifestSha256) =>
         Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { schemaVersion = 1, candidate, fixtureManifest, runs, bundleManifestSha256 }, VersionOneEncoding)));
-
-    internal sealed record Fixture(string Id, string Sha256, int ProducerBuild, long Bytes);
-
-    internal static Dictionary<string, Fixture> ReadFixturePolicy(string text, string expectedHash)
-    {
-        if (string.IsNullOrEmpty(text) || Encoding.UTF8.GetByteCount(text) > 65536 ||
-            Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))) != expectedHash)
-            throw new InvalidDataException("The fixture manifest differs from the immutable candidate policy.");
-        using var document = JsonDocument.Parse(text, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        var items = document.RootElement.GetProperty("fixtures").Deserialize<Fixture[]>(RetailPlayerJson.Options);
-        string[] required = ["blueprints-delivery", "blueprints-intervening", "proto-current", "proto-legacy"];
-        if (items is not { Length: 4 } || items.Any(f => f == null || !IsHash(f.Sha256) || f.ProducerBuild <= 0 || f.Bytes <= 0) ||
-            !items.Select(f => f.Id).Order(StringComparer.Ordinal).SequenceEqual(required) || items.Select(f => f.Sha256).Distinct().Count() != 4)
-            throw new InvalidDataException("The candidate fixture policy must identify four distinct named saves, sizes, producers and hashes.");
-        return items.ToDictionary(f => f.Id, StringComparer.Ordinal);
-    }
 }

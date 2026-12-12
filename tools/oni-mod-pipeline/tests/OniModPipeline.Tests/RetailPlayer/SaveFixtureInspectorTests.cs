@@ -42,13 +42,13 @@ public sealed class SaveFixtureInspectorTests
         await Assert.That(() => SaveFixtureInspector.Read(path, hash, CancellationToken.None)).Throws<InvalidDataException>();
     }
 
-    private static byte[] Save(string fixture)
+    internal static byte[] Save(string fixture, int producerBuild = 744825)
     {
         using var stream = new MemoryStream(); using var file = new BinaryWriter(stream, Encoding.UTF8, true);
         int minor = fixture == "legacy-36" ? 36 : 38;
         var header = JsonSerializer.SerializeToUtf8Bytes(new { saveMajorVersion = 7, saveMinorVersion = minor,
             colonyGuid = fixture == "empty-colony" ? Guid.Empty.ToString() : "67cf8ece-a104-4521-a276-69ad75009c7f", dlcIds = new[] { "EXPANSION1_ID" } });
-        file.Write(744825); file.Write(header.Length); file.Write(1); file.Write(1); file.Write(header);
+        file.Write(producerBuild); file.Write(header.Length); file.Write(1); file.Write(1); file.Write(header);
         void Text(BinaryWriter w, string value) { var s = Encoding.UTF8.GetBytes(value); w.Write(s.Length); w.Write(s); }
         const string limit = "DeliveryTemperatureLimit.TemperatureLimit";
         file.Write(2);

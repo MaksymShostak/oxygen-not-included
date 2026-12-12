@@ -57,7 +57,7 @@ internal sealed class CandidateFixture : IAsyncDisposable
 
     private static async Task<CandidateFixture> CreateRetailAsync(bool includeUploader)
     {
-        var fixture = new PreparationFixture();
+        var fixture = new PreparationFixture(initializeWorktree: root => RetailAcceptanceEvidenceTests.WriteReleaseInputs(root));
         try
         {
             var checks = AcceptanceEvidencePolicy.RetailCheckIds.Select(id =>
@@ -66,15 +66,21 @@ internal sealed class CandidateFixture : IAsyncDisposable
                 checks.Add(new(AcceptanceEvidencePolicy.UploaderCheckId, "Uploader", true, "setup", "action", "expected"));
             var profile = fixture.Profile with
             {
-                PackageFiles = fixture.Profile.PackageFiles.Select(mapping => mapping.Destination == "Example.dll"
+                PackageFiles = fixture.Profile.PackageFiles.Select(mapping => mapping.Source == fixture.Profile.Build!.PrimaryOutput
                     ? mapping with { Destination = "DeliveryTemperatureLimit.dll" } : mapping).ToArray(),
                 LocalInstall = new("DeliveryTemperatureLimit"),
                 AcceptanceChecks = checks,
                 RetailFixtureManifestSha256 = RetailAcceptanceEvidenceTests.TestFixtureManifestSha256
             };
-            var metadata = fixture.Metadata with { StaticId = SmokeWorkspace.ProductId };
+            var metadata = fixture.Metadata with { StaticId = SmokeWorkspace.ProductId, MinimumSupportedBuild = 764961 };
             await File.WriteAllTextAsync(Path.Combine(fixture.ModRoot, "mod.yaml"), $"title: Example Mod\nstaticID: {metadata.StaticId}\n");
-            var prepared = await fixture.Preparer.PrepareAsync(fixture.Request with { Profile = profile, Metadata = metadata }, CancellationToken.None);
+            await File.WriteAllTextAsync(Path.Combine(fixture.ModRoot, "mod_info.yaml"),
+                $"version: {metadata.Version}\nminimumSupportedBuild: {metadata.MinimumSupportedBuild}\n");
+            var selected = await RetailReleaseInputs.SelectAsync(profile, metadata, fixture.WorktreeRoot, CancellationToken.None);
+            await Assert.That(selected.IsSuccess).IsTrue().Because(Render(selected.Diagnostics));
+            await Assert.That(selected.Value).IsNotNull();
+            var request = fixture.Request with { Profile = profile, Metadata = metadata, RetailInputs = selected.Value };
+            var prepared = await fixture.Preparer.PrepareAsync(request, CancellationToken.None);
             await Assert.That(prepared.IsSuccess).IsTrue().Because(Render(prepared.Diagnostics));
             return new CandidateFixture(fixture, prepared.Value!.Layout);
         }

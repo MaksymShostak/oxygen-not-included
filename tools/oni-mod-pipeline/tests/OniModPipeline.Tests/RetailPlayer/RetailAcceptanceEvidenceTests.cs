@@ -15,17 +15,47 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed class RetailAcceptanceEvidenceTests
 {
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private sealed record FixtureFile(string Id, string FileName, int ProducerBuild, byte[] Content)
+    {
+        internal string Sha256 => Convert.ToHexStringLower(SHA256.HashData(Content));
+    }
+
+    private static readonly FixtureFile[] FixtureFiles =
+    [
+        new("blueprints-delivery", "blueprints-delivery.sav", 764961, "delivery source"u8.ToArray()),
+        new("blueprints-intervening", "blueprints-intervening.sav", 744825, "intervening source"u8.ToArray()),
+        new("proto-current", "Proto-current.sav", 764961, SaveFixtureInspectorTests.Save("distinct", producerBuild: 764961)),
+        new("proto-legacy", "proto-legacy.sav", 679336, "legacy source"u8.ToArray())
+    ];
+
+    private static string SaveHash(string kind) => FixtureFiles.Single(item => item.Id == "proto-" + kind).Sha256;
+
     internal static readonly string TestFixtureManifest = JsonSerializer.Serialize(new
     {
-        fixtures = new[]
+        fixtures = FixtureFiles.Select(item => new
         {
-            new { id = "blueprints-delivery", sha256 = Hash("delivery source"), producerBuild = 764961, bytes = 15 },
-            new { id = "blueprints-intervening", sha256 = Hash("intervening source"), producerBuild = 744825, bytes = 18 },
-            new { id = "proto-current", sha256 = Hash("current source"), producerBuild = 764961, bytes = 14 },
-            new { id = "proto-legacy", sha256 = Hash("legacy source"), producerBuild = 679336, bytes = 13 }
-        }
+            id = item.Id, file = item.FileName, sha256 = item.Sha256, producerBuild = item.ProducerBuild, bytes = item.Content.Length
+        })
     });
     internal static string TestFixtureManifestSha256 => Hash(TestFixtureManifest);
+
+    internal static string WriteReleaseInputs(string worktreeRoot)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(worktreeRoot, "tests", "fixtures", "retail-player"));
+        foreach (var item in FixtureFiles)
+            File.WriteAllBytes(Path.Combine(directory.FullName, item.FileName), item.Content);
+        string manifest = Path.Combine(directory.FullName, "manifest.json");
+        File.WriteAllText(manifest, TestFixtureManifest);
+        var catalog = Directory.CreateDirectory(Path.Combine(worktreeRoot, "tools", "ci"));
+        string digest = new('a', 64);
+        File.WriteAllText(Path.Combine(catalog.FullName, "oni-references.json"), JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            manifestSha256 = digest,
+            package = new { owner = "example", id = "MaksymShostak.ONI.GameReferences", version = "764961.0.0", byteLength = 1, sha256 = digest }
+        }));
+        return manifest;
+    }
 
     // Test-only compact observations for recorder serialization and verifier tests; no retail process is claimed.
     internal static RetailAcceptanceProof ValidProof(RetailAcceptanceCandidate candidate)
@@ -40,7 +70,7 @@ public sealed class RetailAcceptanceEvidenceTests
                 new(32, 0, 40, 245, 315), new(44, 9, 88, 283, 323)) : null;
             var log = new RetailLogProof(Hash("log " + role), 1024, 25, new(2, 4, 6, 8, role == "side-screen" ? 8 : 10, 14, 17));
             return new RetailAcceptanceRun(role, Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"), 101 + i,
-                DateTimeOffset.UnixEpoch.AddDays(1), Hash(save ? kind + " source" : "delivery source"), Hash("result " + role), player, log,
+                DateTimeOffset.UnixEpoch.AddDays(1), save ? SaveHash(kind) : Hash("delivery source"), Hash("result " + role), player, log,
                 role.StartsWith("construction-", StringComparison.Ordinal) ? new string('a',32) : null, restored);
         });
         return RetailAcceptanceProof.Create(candidate, TestFixtureManifest, runs, Hash("synthetic private bundle"));
@@ -71,6 +101,7 @@ public sealed class RetailAcceptanceEvidenceTests
             AttemptId = (i + 1).ToString("x32", System.Globalization.CultureInfo.InvariantCulture),
             RunId = (i + 20).ToString("x32", System.Globalization.CultureInfo.InvariantCulture),
             ProcessId = 101 + i,
+            FixtureSha256 = run.Role == "save-current" ? Hash("current source") : run.FixtureSha256,
             StartedUtc = started
         }).ToArray();
 
@@ -294,7 +325,7 @@ public sealed class RetailAcceptanceEvidenceTests
         {
             scenario = SaveReloadEvidence.Scenario; progress = "wrote native checkpoint "; completion = "observed save round trip ";
             string kind = role == "save-current" ? "current" : "legacy";
-            fixtureSha = Hash(kind + " source");
+            fixtureSha = SaveHash(kind);
             string sentinel = Hash("intervening source");
             var sample = trial switch
             {

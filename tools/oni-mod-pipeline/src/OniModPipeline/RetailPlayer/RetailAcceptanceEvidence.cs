@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.ModInstallation;
@@ -26,7 +25,7 @@ internal sealed class RetailAcceptanceEvidence
         string full = Path.GetFullPath(path);
         if (Directory.Exists(full)) full = Path.Combine(full, ManifestName);
         if (Path.GetFileName(full) != ManifestName) throw new InvalidDataException("Select the external retail evidence manifest or its directory.");
-        using var file = OpenInput(full, MaximumManifest, out int length);
+        using var file = RetailEvidenceInput.OpenInput(full, MaximumManifest, out int length);
         byte[] manifest = new byte[length];
         file.ReadExactly(manifest);
         if (file.ReadByte() != -1) throw new InvalidDataException("The selected evidence manifest changed length.");
@@ -35,7 +34,7 @@ internal sealed class RetailAcceptanceEvidence
 
     internal async Task<RetailAcceptanceProof> VerifyAsync(RetailAcceptanceCandidate candidate, CancellationToken token)
     {
-        byte[] manifest = await ReadBytesAsync(path, MaximumManifest, token).ConfigureAwait(false);
+        byte[] manifest = await RetailEvidenceInput.ReadBytesAsync(path, MaximumManifest, token).ConfigureAwait(false);
         if (Hash(manifest) != indexHash) throw new InvalidDataException("The selected retail evidence manifest changed.");
         using var manifestDocument = JsonDocument.Parse(manifest, StrictDocument);
         var index = manifestDocument.RootElement.Deserialize<Index>(RetailPlayerJson.Options);
@@ -44,7 +43,7 @@ internal sealed class RetailAcceptanceEvidence
                 !RetailAcceptanceProof.IsHash(m.ResultSha256) || !RetailAcceptanceProof.IsHash(m.LogSha256)) ||
             index.Members.Select(m => m.AttemptId).Distinct(StringComparer.Ordinal).Count() != 6)
             throw new InvalidDataException("The bundle requires this exact candidate and six distinct hash-bound attempts.");
-        RetailAcceptanceProof.ReadFixturePolicy(index.FixtureManifest, candidate.FixtureManifestSha256);
+        RetailFixtureManifest.ReadEmbedded(index.FixtureManifest, candidate.FixtureManifestSha256);
         var runs = new List<RetailAcceptanceRun>();
         var construction = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var member in index.Members)
@@ -52,7 +51,7 @@ internal sealed class RetailAcceptanceEvidence
             token.ThrowIfCancellationRequested();
             string directory = Path.Combine(Path.GetDirectoryName(path)!, candidate.ContentDigest, member.AttemptId);
             string resultPath = Path.Combine(directory, "result.json");
-            byte[] resultBytes = await ReadBytesAsync(resultPath, MaximumResult, token).ConfigureAwait(false);
+            byte[] resultBytes = await RetailEvidenceInput.ReadBytesAsync(resultPath, MaximumResult, token).ConfigureAwait(false);
             if (Hash(resultBytes) != member.ResultSha256) throw new InvalidDataException("A selected result changed after qualification.");
             using var raw = JsonDocument.Parse(resultBytes, StrictDocument);
             var header = raw.RootElement;
@@ -164,11 +163,10 @@ internal sealed class RetailAcceptanceEvidence
     internal static async Task<string> ReadApprovedFixtureManifestAsync(string path, RetailAcceptanceCandidate candidate,
         CancellationToken token, FileDigest? selectedFixture = null)
     {
-        string policy = new UTF8Encoding(false, true).GetString(await ReadBytesAsync(path, 65536, token).ConfigureAwait(false));
-        var approved = RetailAcceptanceProof.ReadFixturePolicy(policy, candidate.FixtureManifestSha256);
-        if (selectedFixture != null && !approved.Values.Any(f => f.Sha256 == selectedFixture.Sha256 && f.Bytes == selectedFixture.ByteLength))
+        var policy = await RetailFixtureManifest.ReadAsync(path, candidate.FixtureManifestSha256, token).ConfigureAwait(false);
+        if (selectedFixture != null && !policy.Fixtures.Values.Any(f => f.Sha256 == selectedFixture.Sha256 && f.Bytes == selectedFixture.ByteLength))
             throw new InvalidDataException("This save is outside the fixture set approved for the release candidate.");
-        return policy;
+        return policy.Text;
     }
 
     internal static async Task<RetailAcceptanceProof> CaptureAsync(string candidateDirectory, string digest, string fixtureManifest,
@@ -208,11 +206,11 @@ internal sealed class RetailAcceptanceEvidence
                 if (Path.GetFileName(path) != "result.json" || !Guid.TryParseExact(attempt, "N", out _) ||
                     Directory.GetParent(path)?.Parent?.Name != candidate.ContentDigest || members.Any(m => m.AttemptId == attempt))
                     throw new InvalidDataException("Select distinct original result.json files in their candidate/attempt directories.");
-                byte[] result = await ReadBytesAsync(path, MaximumResult, token).ConfigureAwait(false);
+                byte[] result = await RetailEvidenceInput.ReadBytesAsync(path, MaximumResult, token).ConfigureAwait(false);
                 using var record = JsonDocument.Parse(result, StrictDocument);
                 if (Text(record.RootElement, "attemptId") != attempt || Text(record.RootElement, "candidateRunId") != candidate.RunId)
                     throw new InvalidDataException("An original result belongs to another player or candidate.");
-                byte[] log = await ReadBytesAsync(logs[i], MaximumLog, token).ConfigureAwait(false);
+                byte[] log = await RetailEvidenceInput.ReadBytesAsync(logs[i], MaximumLog, token).ConfigureAwait(false);
                 string logHash = Hash(log);
                 if (!record.RootElement.TryGetProperty("sessionLog", out var captured) || captured.ValueKind != JsonValueKind.Object ||
                     SmokeEvidence.Text(captured, "sha256") != logHash)
@@ -247,30 +245,6 @@ internal sealed class RetailAcceptanceEvidence
             }
             throw;
         }
-    }
-
-    private static FileStream OpenInput(string path, int maximum, out int length)
-    {
-        SmokeWorkspace.CheckPath(path);
-        if (new FileInfo(path).Length <= 0) throw new InvalidDataException("An external evidence file is empty.");
-        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        try
-        {
-            long measured = file.Length;
-            if (measured <= 0 || measured > maximum) throw new InvalidDataException("An external evidence file is empty or exceeds its size limit.");
-            length = checked((int)measured);
-            return file;
-        }
-        catch { file.Dispose(); throw; }
-    }
-
-    private static async Task<byte[]> ReadBytesAsync(string path, int maximum, CancellationToken token)
-    {
-        await using var file = OpenInput(path, maximum, out int length);
-        byte[] bytes = new byte[length];
-        await file.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-        if (file.ReadByte() != -1) throw new InvalidDataException("An evidence file changed length while being read.");
-        return bytes;
     }
 
     private static async Task WriteNewAsync(string path, byte[] bytes, ICollection<string> ownedFiles, CancellationToken token)

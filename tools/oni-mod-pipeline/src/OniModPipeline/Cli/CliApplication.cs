@@ -634,10 +634,15 @@ internal static class CliApplication
             return ConvertFailure<WorkshopListingValidation, ValidationReport>(listingResult);
         }
 
+        var retail = forRelease ? await SelectRetailReleaseInputsAsync(context, cancellationToken).ConfigureAwait(false) : null;
+        if (retail is { IsSuccess: false })
+        {
+            return ConvertFailure<RetailReleaseInputs, ValidationReport>(retail);
+        }
         var provenanceResult = await services.GitRepositoryInspector.InspectAsync(
             context.Profile,
             typeof(CliApplication).Assembly.Location,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, retail?.Value?.Paths).ConfigureAwait(false);
         if (forRelease && !provenanceResult.IsSuccess)
         {
             return ConvertFailure<GitProvenance, ValidationReport>(provenanceResult);
@@ -654,6 +659,14 @@ internal static class CliApplication
                 [DiagnosticCatalog.DirtyReleaseInput(
                     $"Dirty contributing paths: {dirtyPaths}.")],
                 PipelineExitCode.ReleaseNotReady);
+        }
+
+        if (forRelease)
+        {
+            var preflight = await new RetailReleasePreflight(services.ProcessRunner)
+                .VerifyAsync(context.Profile, context.Metadata, provenance!, retail?.Value, pythonPath, cancellationToken)
+                .ConfigureAwait(false);
+            if (!preflight.IsSuccess) return ConvertFailure<bool, ValidationReport>(preflight);
         }
 
         if (forRelease && context.Profile.Readme is not null)
@@ -799,11 +812,13 @@ internal static class CliApplication
         }
 
         var context = contextResult.Value!;
+        var retail = await SelectRetailReleaseInputsAsync(context, cancellationToken).ConfigureAwait(false);
+        if (!retail.IsSuccess) return ConvertFailure<RetailReleaseInputs, PreparedReleaseCandidate>(retail);
         var pipelineExecutablePath = typeof(CliApplication).Assembly.Location;
         var provenanceResult = await services.GitRepositoryInspector.InspectAsync(
             context.Profile,
             pipelineExecutablePath,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, retail.Value?.Paths).ConfigureAwait(false);
         if (!provenanceResult.IsSuccess)
         {
             return ConvertFailure<GitProvenance, PreparedReleaseCandidate>(
@@ -830,8 +845,21 @@ internal static class CliApplication
                 context.Environment,
                 provenance,
                 pipelineExecutablePath,
-                TryReadGameBuildMetadata(context.Environment.GameDirectory)) { PythonExecutablePath = pythonPath },
+                TryReadGameBuildMetadata(context.Environment.GameDirectory))
+            {
+                PythonExecutablePath = pythonPath,
+                RetailInputs = retail.Value
+            },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<OperationResult<RetailReleaseInputs>> SelectRetailReleaseInputsAsync(
+        ReadOnlyContext context, CancellationToken token)
+    {
+        if (!RetailReleaseInputs.IsRequired(context.Profile)) return new(null, [], PipelineExitCode.Success);
+        var root = GitWorktreeLocator.RequireRoot(context.Profile.ModRoot);
+        if (!root.IsSuccess) return ConvertFailure<string, RetailReleaseInputs>(root);
+        return await RetailReleaseInputs.SelectAsync(context.Profile, context.Metadata, root.Value!, token).ConfigureAwait(false);
     }
 
     private static async Task<OperationResult<ModInstallationResult>> InstallAsync(

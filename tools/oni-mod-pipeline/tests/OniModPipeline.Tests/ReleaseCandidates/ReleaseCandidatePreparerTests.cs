@@ -414,7 +414,8 @@ internal sealed class PreparationFixture : IDisposable
         PreparationFailure failure = PreparationFailure.None,
         bool cleanupThrowsAfterDelete = false,
         MaksymShostak.OniModPipeline.Catalogs.CatalogRunner? catalogRunner = null,
-        PublishedPreviewComparer? publishedPreviewComparer = null)
+        PublishedPreviewComparer? publishedPreviewComparer = null,
+        Action<string>? initializeWorktree = null)
     {
         this.failure = failure;
         WorktreeRoot = temporaryDirectory.GetPath("repository");
@@ -454,6 +455,7 @@ internal sealed class PreparationFixture : IDisposable
         PipelineExecutablePath = Path.Combine(WorktreeRoot, "pipeline", "oni-mod-pipeline.dll");
         Directory.CreateDirectory(Path.GetDirectoryName(PipelineExecutablePath)!);
         File.WriteAllText(PipelineExecutablePath, "pipeline executable");
+        initializeWorktree?.Invoke(WorktreeRoot);
         var contributingPaths = Directory
             .EnumerateFiles(WorktreeRoot, "*", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(WorktreeRoot, path).Replace((char)92, '/'))
@@ -921,7 +923,8 @@ internal sealed class FixtureSourceInspector(PreparationFixture fixture) :
     public Task<OperationResult<GitProvenance>> InspectAsync(
         ModProfile profile,
         string pipelineExecutablePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? releaseInputPaths)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CallCount++;

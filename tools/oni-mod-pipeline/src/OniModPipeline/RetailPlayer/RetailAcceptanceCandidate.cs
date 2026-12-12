@@ -8,6 +8,9 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal sealed record RetailAcceptanceCandidate(
     string RunId, string ContentDigest, string ProductSha256, string BuildReferenceSha256, string ProvenanceSha256, string FixtureManifestSha256)
 {
+    internal const string ProductAssemblyFileName = "DeliveryTemperatureLimit.dll";
+    internal const string ProductDirectoryName = "DeliveryTemperatureLimit";
+
     internal static string SelectExternalEvidence(CandidateLayout layout, string path)
     {
         var selection = Path.GetFullPath(path);
@@ -21,13 +24,13 @@ internal sealed record RetailAcceptanceCandidate(
         BuildProvenance provenance, string provenanceSha256)
     {
         var product = manifest.Entries.SingleOrDefault(entry => entry.ContentArea == ContentArea.WorkshopContent &&
-            entry.Role == ContentRole.Runtime && entry.RelativePath == "DeliveryTemperatureLimit.dll");
+            entry.Role == ContentRole.Runtime && entry.RelativePath == ProductAssemblyFileName);
         return Create(layout, provenance, manifest.ContentDigest, product?.Sha256, product?.ByteLength, provenanceSha256);
     }
 
     internal static RetailAcceptanceCandidate From(ModInstaller.CandidateInstallSource source)
     {
-        var product = source.RuntimeFiles.SingleOrDefault(entry => entry.RelativePath == "DeliveryTemperatureLimit.dll");
+        var product = source.RuntimeFiles.SingleOrDefault(entry => entry.RelativePath == ProductAssemblyFileName);
         return Create(source.Layout, source.Provenance, source.ContentDigest, product?.Sha256, product?.ByteLength, source.PreparedProvenanceSha256);
     }
 

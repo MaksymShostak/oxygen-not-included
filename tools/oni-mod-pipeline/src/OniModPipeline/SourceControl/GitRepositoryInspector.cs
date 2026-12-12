@@ -34,7 +34,8 @@ internal sealed class GitRepositoryInspector
     internal Task<OperationResult<GitProvenance>> InspectAsync(
         ModProfile profile,
         string? pipelineExecutablePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? releaseInputPaths = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -46,7 +47,7 @@ internal sealed class GitRepositoryInspector
                     profile,
                     worktreeRoot,
                     observedPaths,
-                    pipelineExecutablePath, cancellationToken).ConfigureAwait(false);
+                    pipelineExecutablePath, cancellationToken, releaseInputPaths).ConfigureAwait(false);
                 return sourceSetResult.IsSuccess
                     ? new OperationResult<IReadOnlyList<string>>(
                         sourceSetResult.Value!.WorktreeRelativePaths,

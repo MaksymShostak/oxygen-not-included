@@ -303,23 +303,7 @@ jobs:
           ONI_MANAGED_ASSEMBLY_DIRECTORY: ${{ steps.references.outputs.managed_directory }}
           ONI_MOD_PIPELINE_REPOSITORY_ROOT: ${{ github.workspace }}
         run: |
-          # The immutable acceptance plan requires a current save produced by this game build.
-          $manifest = 'tests/fixtures/retail-player/manifest.json'
-          $pin = python -c "import tomllib,sys; print(tomllib.load(open(sys.argv[1], 'rb'))['retail-fixture-manifest-sha256'])" "$env:SUPERCOOLED_MOD/oni-mod-pipeline.toml"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $current = @((Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).fixtures | Where-Object id -CEQ 'proto-current')
-          if ((Get-FileHash -LiteralPath $manifest).Hash -ne $pin -or $current.Count -ne 1 -or $current[0].file -cne 'Proto-current.sav') {
-            throw 'The profile must pin the manifest with the current Proto fixture.'
-          }
-          $gameBuild = ([version](Get-Content -Raw -LiteralPath 'tools/ci/oni-references.json' | ConvertFrom-Json).package.version).Major
-          $inventory = dotnet run --project $env:ONI_CLI_PROJECT -c Release --no-build -- test-in-game inspect-save-fixture --fixture 'tests/fixtures/retail-player/Proto-current.sav' --fixture-sha256 $current[0].sha256
-          if ($LASTEXITCODE -ne 0) { $inventory | Write-Output; exit $LASTEXITCODE }
-          $save = $inventory | ConvertFrom-Json
-          if ($save.build -ne $gameBuild -or $save.build -ne $current[0].producerBuild -or $save.bytes -ne $current[0].bytes -or
-              $save.persistenceFixture -ne 'distinct-producer-bounds-present') {
-            throw "Refresh the current Proto fixture and its manifest for ONI $gameBuild before preparing a candidate."
-          }
-          # Preparation binds its own fresh build to the full suite.
+          # Preparation checks the pinned retail fixtures and binds its own fresh build to the full suite.
           $env:DELIVERY_TEMPERATURE_LIMIT_BUILD_RESULT_PATH = $null
           $json = dotnet run --project $env:ONI_CLI_PROJECT -c Release --no-build -- prepare-release --mod $env:SUPERCOOLED_MOD --format json
           if ($LASTEXITCODE -ne 0) { $json | Write-Output; exit $LASTEXITCODE }

@@ -1,0 +1,189 @@
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using System.CommandLine;
+using LibGit2Sharp;
+using MaksymShostak.OniModPipeline.Cli;
+using MaksymShostak.OniModPipeline.Diagnostics;
+using MaksymShostak.OniModPipeline.ModProfiles;
+using MaksymShostak.OniModPipeline.Processes;
+using MaksymShostak.OniModPipeline.ReleaseCandidates;
+using MaksymShostak.OniModPipeline.SourceControl;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
+using MaksymShostak.OniModPipeline.Tests.RetailPlayer;
+
+namespace MaksymShostak.OniModPipeline.Tests.Cli;
+
+public sealed class RetailReleasePreflightCommandTests
+{
+    [Test]
+    [Arguments("validate", "older-save", "764961")]
+    [Arguments("prepare-release", "older-save", "764961")]
+    [Arguments("prepare-release", "false-producer", "producer")]
+    [Arguments("validate", "wrong-length", "length")]
+    [Arguments("prepare-release", "no-native-bounds", "distinct saved")]
+    [Arguments("validate", "invalid-catalog", "Reference selection failed")]
+    [Arguments("prepare-release", "unsupported-product", "Supercooled")]
+    [Arguments("validate", "missing-manifest", "manifest.json")]
+    [Arguments("prepare-release", "deleted-save", "proto-legacy.sav")]
+    [Arguments("validate", "dirty-manifest", "manifest.json")]
+    public async Task ReleaseCommands_RefuseUnusableFixtureInputsBeforeCandidateWork(string verb, string defect, string detail)
+    {
+        using var fixture = new PipelineCommandFixture(includeTests: false);
+        string manifest = SetUpRetailProfile(fixture, defect);
+        if (defect == "deleted-save")
+        {
+            File.Delete(Path.Combine(Path.GetDirectoryName(manifest)!, "proto-legacy.sav"));
+        }
+        else if (defect == "dirty-manifest")
+        {
+            File.AppendAllText(manifest, "\n");
+        }
+
+        var command = CreateCommand(fixture);
+        var args = verb == "validate" ? fixture.CreateArguments(verb, "--for-release") : fixture.CreateArguments(verb);
+        var invocation = await DiagnoseCommandTests.InvokeAsync(command, args);
+
+        await Assert.That(invocation.ExitCode).IsNotEqualTo(0);
+        await Assert.That(invocation.StandardError).Contains(detail, StringComparison.OrdinalIgnoreCase);
+        await Assert.That(fixture.ProcessRunner.BuildOrTestRequests.Count).IsEqualTo(0);
+        await Assert.That(Directory.Exists(Path.Combine(fixture.ArtifactsDirectory, "release-candidates"))).IsFalse();
+    }
+
+    [Test]
+    public async Task ReleaseValidation_VerifiesThePinnedSetWhileOrdinaryValidationCanWorkWithoutIt()
+    {
+        using var fixture = new PipelineCommandFixture(includeTests: false);
+        string manifest = SetUpRetailProfile(fixture, "matching");
+        var command = CreateCommand(fixture);
+        var release = await DiagnoseCommandTests.InvokeAsync(command, fixture.CreateArguments("validate", "--for-release"));
+        await Assert.That(release.ExitCode).IsEqualTo((int)PipelineExitCode.Success).Because(release.StandardError);
+
+        File.Delete(manifest);
+        var ordinary = await DiagnoseCommandTests.InvokeAsync(command, fixture.CreateArguments("validate"));
+        await Assert.That(ordinary.ExitCode).IsEqualTo((int)PipelineExitCode.Success).Because(ordinary.StandardError);
+        await Assert.That(fixture.ProcessRunner.BuildOrTestRequests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SelectedReleaseScope_RetainsAStagedSaveDeletionDuringTheFinalInspection()
+    {
+        using var fixture = new PipelineCommandFixture(includeTests: false);
+        string manifest = SetUpRetailProfile(fixture, "matching");
+        var profile = fixture.Services.ProfileLoader.Load(Path.Combine(fixture.ModRoot, "oni-mod-pipeline.toml")).Value!;
+        var metadata = fixture.Services.MetadataReader.Read(profile).Value!;
+        var inputs = await RetailReleaseInputs.SelectAsync(profile, metadata, fixture.WorktreeRoot, CancellationToken.None);
+        await Assert.That(inputs.IsSuccess).IsTrue();
+        var inspector = fixture.Services.GitRepositoryInspector;
+        var initial = await inspector.InspectAsync(profile, null, CancellationToken.None, inputs.Value!.Paths);
+        await Assert.That(initial.Value!.IsClean).IsTrue();
+
+        const string deleted = "tests/fixtures/retail-player/proto-legacy.sav";
+        File.Delete(Path.Combine(Path.GetDirectoryName(manifest)!, "proto-legacy.sav"));
+        using (var repository = new Repository(fixture.WorktreeRoot)) Commands.Stage(repository, deleted);
+        var final = await inspector.InspectAsync(profile, null, CancellationToken.None, inputs.Value.Paths);
+
+        await Assert.That(final.Value!.ContributingPaths).IsEquivalentTo(initial.Value.ContributingPaths);
+        await Assert.That(final.Value.DirtyPaths.ToArray()).IsEquivalentTo(new[] { deleted });
+    }
+
+    [Test]
+    public async Task ReleaseValidation_RejectsALinkToTheReviewedBytes()
+    {
+        using var fixture = new PipelineCommandFixture(includeTests: false);
+        string manifest = SetUpRetailProfile(fixture, "matching");
+        string directory = Path.GetDirectoryName(manifest)!;
+        string parent = Path.GetDirectoryName(directory)!;
+        Directory.Move(directory, Path.Combine(parent, "moved"));
+        string link = await TestDirectoryLink.CreateAsync(parent, "retail-player", "moved");
+        try
+        {
+            var result = await DiagnoseCommandTests.InvokeAsync(CreateCommand(fixture), fixture.CreateArguments("validate", "--for-release"));
+            await Assert.That(result.ExitCode).IsNotEqualTo(0);
+            await Assert.That(result.StandardError).Contains("link", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
+    private static RootCommand CreateCommand(PipelineCommandFixture fixture)
+    {
+        var runner = new SelectedBuildProcessRunner(fixture.ProcessRunner);
+        return CliApplication.CreateRootCommand(fixture.Services with
+        {
+            ProcessRunner = runner,
+            ReleaseCandidatePreparer = ReleaseCandidatePreparer.CreateDefault(runner, fixture.Services.GitRepositoryInspector)
+        });
+    }
+
+    private sealed class SelectedBuildProcessRunner(PipelineCommandProcessRunner dotnet) : IExternalProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken token)
+        {
+            // Exercise the real embedded catalog validator while recording any attempted build as a test effect.
+            if (request.Arguments.Count == 7 &&
+                request.Arguments.Take(6).SequenceEqual(["-I", "-B", "-S", "-", "selected-build", "--catalog"]))
+                return new ExternalProcessRunner().RunAsync(request, token);
+            return dotnet.RunAsync(request, token);
+        }
+    }
+
+    private static string SetUpRetailProfile(PipelineCommandFixture fixture, string defect)
+    {
+        string manifest = RetailAcceptanceEvidenceTests.WriteReleaseInputs(fixture.WorktreeRoot);
+        var policy = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        var current = policy["fixtures"]!.AsArray().Single(row => (string?)row!["id"] == "proto-current")!;
+        int selected = defect is "older-save" or "false-producer" ? 766861 : 764961;
+        if (defect == "false-producer") current["producerBuild"] = selected;
+        if (defect == "wrong-length") current["bytes"] = current["bytes"]!.GetValue<long>() + 1;
+        if (defect == "no-native-bounds")
+        {
+            var save = SaveFixtureInspectorTests.Save("both-disabled", producerBuild: selected);
+            File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(manifest)!, "Proto-current.sav"), save);
+            current["bytes"] = save.Length;
+            current["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));
+        }
+        File.WriteAllText(manifest, policy.ToJsonString());
+
+        string catalog = Path.Combine(fixture.WorktreeRoot, "tools", "ci", "oni-references.json");
+        var reference = JsonNode.Parse(File.ReadAllText(catalog))!;
+        reference["package"]!["version"] = $"{selected}.{(defect == "invalid-catalog" ? 1 : 0)}.0";
+        File.WriteAllText(catalog, reference.ToJsonString());
+        string pin = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(manifest)));
+        File.WriteAllText(Path.Combine(fixture.ModRoot, "mod.yaml"),
+            $"title: Example Mod\ndescription: Example\nstaticID: {(defect == "unsupported-product" ? "Example.Mod" : "MaksymShostak.DeliveryTemperatureLimit")}\n");
+        File.WriteAllText(Path.Combine(fixture.ModRoot, "mod_info.yaml"),
+            $"supportedContent: ALL\nminimumSupportedBuild: {selected}\nversion: 1.2.3\nAPIVersion: 2\n");
+        File.WriteAllText(Path.Combine(fixture.ModRoot, "Example.csproj"), "<Project />\n");
+        File.WriteAllBytes(Path.Combine(fixture.ModRoot, "preview.png"), [137, 80, 78, 71, 13, 10, 26, 10]);
+        string profile = Path.Combine(fixture.ModRoot, "oni-mod-pipeline.toml");
+        string definition = File.ReadAllText(profile)
+            .Replace("schema-version = 1", $"schema-version = 1\nretail-fixture-manifest-sha256 = \"{pin}\"", StringComparison.Ordinal)
+            .Replace("ExampleMod", "DeliveryTemperatureLimit", StringComparison.Ordinal)
+            .Replace("[workshop-listing]", """
+                [[package-files]]
+                source = "{build-output}/DeliveryTemperatureLimit.dll"
+                destination = "DeliveryTemperatureLimit.dll"
+
+                [workshop-listing]
+                """, StringComparison.Ordinal);
+        string checks = string.Join("\n", AcceptanceEvidencePolicy.RetailCheckIds.Select(id => $"""
+            [[acceptance-checks]]
+            id = "{id}"
+            title = "{id}"
+            required = true
+            evidence-source = "retail-player"
+            """));
+        File.WriteAllText(profile, definition + "\n" + """
+            [build]
+            entry-point = "Example.csproj"
+            configuration = "Release"
+            game-managed-directory-property = "OniManagedAssemblyDirectory"
+            primary-output = "{build-output}/DeliveryTemperatureLimit.dll"
+            """ + "\n" + checks);
+        if (defect == "missing-manifest") File.Delete(manifest);
+        TestGitRepository.CommitAll(fixture.WorktreeRoot);
+        return manifest;
+    }
+}
