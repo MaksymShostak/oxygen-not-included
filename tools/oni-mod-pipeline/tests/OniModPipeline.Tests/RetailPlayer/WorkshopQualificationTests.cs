@@ -14,6 +14,7 @@ public sealed class WorkshopQualificationTests
     [Test]
     [Arguments("exact", true)]
     [Arguments("renamed-row", false)]
+    [Arguments("missing-marker", false)]
     [Arguments("duplicate-marker", false)]
     [Arguments("competing-proof", false)]
     [Arguments("stale-report-hash", false)]
@@ -28,7 +29,7 @@ public sealed class WorkshopQualificationTests
         byte[] readiness = await File.ReadAllBytesAsync(layout.ReleaseReadinessReportPath);
         string digest = provenance.ReleaseContentDigest;
         string identity = $"Verified candidate run={layout.RunId} commit={provenance.RepositoryCommit} contentDigest={digest}";
-        string stdout = "Package contract row: ExactReleaseCandidate\n" + identity;
+        string stdout = example == "missing-marker" ? identity : "Package contract row: ExactReleaseCandidate\n" + identity;
         if (example == "duplicate-marker") stdout += "\nPackage contract row: ExactReleaseCandidate";
         if (example == "competing-proof") stdout += "\n" + identity + "extra";
         string testName = example == "renamed-row"
@@ -60,7 +61,7 @@ public sealed class WorkshopQualificationTests
             await Assert.That(output.RootElement.GetProperty("candidateRunId").GetString()).IsEqualTo(layout.RunId);
             await Assert.That(output.RootElement.GetProperty("exactTrxSha256").GetString()).IsEqualTo(hash);
         }
-        await Assert.That(await File.ReadAllBytesAsync(layout.ReleaseReadinessReportPath)).IsEquivalentTo(readiness);
+        await Assert.That((await File.ReadAllBytesAsync(layout.ReleaseReadinessReportPath)).SequenceEqual(readiness)).IsTrue();
         await Assert.That(File.Exists(layout.InstallationReceiptPath)).IsFalse();
     }
 
