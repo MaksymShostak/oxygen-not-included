@@ -24,7 +24,7 @@ Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Itali
 
 **Requires Oxygen Not Included build 766861 or later.**
 
-**Moono Tweaks** — Turn off **Fetch checks by pile** and restart ONI with Supercooled enabled.
+In **Moono Tweaks**, turn off **Fetch checks by pile** and restart ONI with Supercooled enabled.
 
 If ONI warns that **delivery temperature limits are off**, make a copy of your save.
 Overwriting the original can erase building limits.
@@ -65,7 +65,7 @@ The basic idea is unchanged; quite a lot underneath it is not.
 - **Rebuilt Temperature UI:** The side-screen now uses independent **At least** and **Below** values, external unit labels, range help, a warning for equal limits, validation for reversed limits, dedicated clearing, and reliable keyboard handling.
 - **Safer Startup & Storage Discovery:** Defensive checks protect the mod's game hooks during startup and colony refreshes, while compatible storage targets introduced by other mods can be discovered dynamically.
 - **Fast Track Compatibility:** Leave Peter Han's [*Fast Track*](https://github.com/peterhaneve/ONIMods/tree/main/FastTrack) disabled for this release.
-  Beta 0.18.6.0 uses outdated game APIs for its default pickup and reachability options.
+  Fast Track Beta 0.18.6.0 uses outdated game APIs for its default pickup and reachability options.
   No settings combination has completed in-game checks for this release.
 - **Built-In Localisation:** English plus 18 translated locales are bundled with the mod and follow ONI's selected language automatically.
   Meep's interpretive-dance translation programme has been retired.
