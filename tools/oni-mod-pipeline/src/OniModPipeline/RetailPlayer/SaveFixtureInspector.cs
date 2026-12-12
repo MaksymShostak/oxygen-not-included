@@ -18,6 +18,12 @@ internal static class SaveFixtureInspector
     private const string Limit = "DeliveryTemperatureLimit.TemperatureLimit";
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
+    internal static void ValidateByteLength(long length)
+    {
+        if (length is < 16 or > MaxBytes)
+            throw new InvalidDataException("Fixture is outside the 256 MiB input budget.");
+    }
+
     /// <summary>Verify file identity and read native producer metadata without expanding the save body.</summary>
     internal static (int Build, long Bytes) ReadProducer(string path, string expectedHash)
     {
@@ -34,7 +40,7 @@ internal static class SaveFixtureInspector
         var stream = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            if (stream.Length is < 16 or > MaxBytes) throw new InvalidDataException("Fixture is outside the 256 MiB input budget.");
+            ValidateByteLength(stream.Length);
             sha = Convert.ToHexStringLower(SHA256.HashData(stream));
             if (!string.Equals(sha, expectedHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Fixture SHA-256 mismatch. Expected {expectedHash}, observed {sha}.");

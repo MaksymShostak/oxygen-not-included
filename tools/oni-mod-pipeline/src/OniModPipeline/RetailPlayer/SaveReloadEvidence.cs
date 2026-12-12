@@ -30,10 +30,15 @@ internal sealed record SaveReloadPlan(string Kind, int SourceBuild, string Sourc
             !Hash(SourceHash) || !Hash(Colony) || !Hash(SentinelColony) || !Hash(SentinelHash) || SourceHash == SentinelHash || Colony == SentinelColony || ObservationSeconds <= 0 ||
             Tiles == null || Tiles.Length is < 1 or > 16 || Bin == null || !Bin.Stored || Bin.LowK == null || Bin.HighK == null)
             throw new InvalidDataException("A verified named bin, tile and different intervening colony are required for save qualification.");
-        var roles = Tiles.Append(Bin).Concat(DisabledBin == null ? [] : new[] { DisabledBin }).ToArray();
+        ValidateStorageRoles(Bin, Tiles, DisabledBin);
+    }
+
+    internal static void ValidateStorageRoles(SavedRole bin, SavedRole[] tiles, SavedRole? disabledBin)
+    {
+        var roles = tiles.Append(bin).Concat(disabledBin == null ? [] : new[] { disabledBin }).ToArray();
         if (roles.Any(t => t == null || t.Id < 0 || !float.IsFinite(t.X) || !float.IsFinite(t.Y) ||
                 (t.Stored ? t.LowK is not (>= 0 and <= 10000) || t.HighK is not (>= 0 and <= 10000) : t.LowK != null || t.HighK != null)) ||
-            roles.Select(t => t.Id).Distinct().Count() != roles.Length || (DisabledBin != null && DisabledBin.HighK != 0))
+            roles.Select(t => t.Id).Distinct().Count() != roles.Length || (disabledBin != null && disabledBin.HighK != 0))
             throw new InvalidDataException("Invalid or ambiguous producer-recorded storage roles.");
     }
 }
@@ -44,12 +49,15 @@ internal static class ReleaseSaveReloadTargets
     internal const int BinId = 8641761;
     internal const int TileId = 8214294;
 
-    internal static bool HasDistinctBounds(SaveFixtureInspector.Inventory save)
+    internal static void ValidateSource(SaveFixtureInspector.Inventory save)
     {
         var bin = UniqueTarget("StorageLocker", BinId);
         var tile = UniqueTarget("StorageTile", TileId);
-        return bin != null && tile != null && SaveFixtureInspector.HasStoredBounds(bin) &&
-            SaveFixtureInspector.HasStoredBounds(tile) && SaveFixtureInspector.HaveDistinctBounds(bin, tile);
+        if (bin == null || tile == null || !SaveFixtureInspector.HasStoredBounds(bin) ||
+            !SaveFixtureInspector.HasStoredBounds(tile) || !SaveFixtureInspector.HaveDistinctBounds(bin, tile))
+            throw new InvalidDataException($"The current Proto fixture must contain distinct saved bounds on qualification bin {BinId} and tile {TileId}.");
+
+        SaveReloadPlan.ValidateStorageRoles(SavedRole.From(bin), [SavedRole.From(tile)], SaveReloadSelection.SelectDisabledBin(save, BinId));
 
         // A second object with the designated ID remains ambiguous even without a limit component.
         SaveFixtureInspector.StoredTarget? UniqueTarget(string prefab, int id) =>
@@ -61,6 +69,12 @@ internal static class ReleaseSaveReloadTargets
 internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, string SentinelPath, string SentinelHash, int Seconds, bool AllowSavedModNotice = false, bool BoardForSupply = false,
     bool VerifyReloadedFilter = false, bool PrepareRefusalPiles = false, bool StageRefusalPiles = false, bool HoldRefusalTemperature = false)
 {
+    internal static SavedRole? SelectDisabledBin(SaveFixtureInspector.Inventory source, int binId)
+    {
+        var target = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != binId && r.LowK != null && r.HighK == 0);
+        return target == null ? null : SavedRole.From(target);
+    }
+
     internal SaveReloadPlan Read(RetailPlayerInputs inputs, CancellationToken token)
     {
         if (VerifyReloadedFilter && !BoardForSupply || PrepareRefusalPiles && !VerifyReloadedFilter || StageRefusalPiles && !PrepareRefusalPiles ||
@@ -75,9 +89,8 @@ internal sealed record SaveReloadSelection(string Kind, int BinId, int? TileId, 
         if (sentinel.Targets.Any(r => r.Prefab == "StorageLocker" && r.SavedId == BinId)) throw new InvalidDataException("The intervening colony also contains the marked bin identity.");
         var tiles = source.Targets.Where(r => r.Prefab == "StorageTile" && r.SavedId >= 0 && (TileId == null || r.SavedId == TileId) &&
             (!r.HasStoredLimit || (r.LowK != null && r.HighK != null))).Select(SavedRole.From).ToArray();
-        var disabled = source.Targets.FirstOrDefault(r => r.Prefab == "StorageLocker" && r.SavedId >= 0 && r.SavedId != BinId && r.LowK != null && r.HighK == 0);
         var plan = new SaveReloadPlan(Kind, source.Build, source.Sha256, source.ColonyIdentitySha256, sentinel.ColonyIdentitySha256, sentinel.Sha256,
-            SavedRole.From(bin), tiles, disabled == null ? null : SavedRole.From(disabled), Seconds, AllowSavedModNotice, 2, BoardForSupply,
+            SavedRole.From(bin), tiles, SelectDisabledBin(source, BinId), Seconds, AllowSavedModNotice, 2, BoardForSupply,
             VerifyReloadedFilter, PrepareRefusalPiles, StageRefusalPiles, StageRefusalPiles ? SaveReloadEvidence.CurrentStageProtocol : 0, HoldRefusalTemperature);
         plan.Validate();
         return plan;

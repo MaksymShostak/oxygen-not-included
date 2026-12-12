@@ -25,6 +25,10 @@ public sealed class RetailReleasePreflightCommandTests
     [Arguments("prepare-release", "wrong-native-targets", "qualification bin 8641761 and tile 8214294")]
     [Arguments("validate", "duplicate-unconfigured-tile", "qualification bin 8641761 and tile 8214294")]
     [Arguments("prepare-release", "duplicate-unconfigured-tile", "qualification bin 8641761 and tile 8214294")]
+    [Arguments("validate", "invalid-disabled-control", "invalid or ambiguous producer-recorded storage roles")]
+    [Arguments("prepare-release", "invalid-disabled-control", "invalid or ambiguous producer-recorded storage roles")]
+    [Arguments("validate", "short-intervening", "input budget")]
+    [Arguments("prepare-release", "short-intervening", "input budget")]
     [Arguments("validate", "false-legacy-producer", "legacy Proto fixture's native producer is 766861")]
     [Arguments("prepare-release", "false-legacy-producer", "legacy Proto fixture's native producer is 766861")]
     [Arguments("validate", "invalid-catalog", "Reference selection failed")]
@@ -153,12 +157,12 @@ public sealed class RetailReleasePreflightCommandTests
         };
         if (defect == "false-producer") current["producerBuild"] = selected;
         if (defect == "wrong-length") current["bytes"] = current["bytes"]!.GetValue<long>() + 1;
-        if (defect is "no-native-bounds" or "legacy-as-current" or "wrong-native-targets" or "equal-bin" or "duplicate-unconfigured-tile")
+        if (defect is "no-native-bounds" or "legacy-as-current" or "wrong-native-targets" or "equal-bin" or "duplicate-unconfigured-tile" or "invalid-disabled-control")
         {
             string layout = defect switch
             {
                 "no-native-bounds" => "both-disabled",
-                "equal-bin" or "duplicate-unconfigured-tile" => defect,
+                "equal-bin" or "duplicate-unconfigured-tile" or "invalid-disabled-control" => defect,
                 _ => "distinct"
             };
             var save = defect == "wrong-native-targets"
@@ -177,6 +181,14 @@ public sealed class RetailReleasePreflightCommandTests
             System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(save, 766861);
             File.WriteAllBytes(savePath, save);
             legacy["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));
+        }
+        if (defect == "short-intervening")
+        {
+            var intervening = policy["fixtures"]!.AsArray().Single(row => (string?)row!["id"] == "blueprints-intervening")!;
+            var save = "bad save"u8.ToArray();
+            File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(manifest)!, "blueprints-intervening.sav"), save);
+            intervening["bytes"] = save.Length;
+            intervening["sha256"] = Convert.ToHexStringLower(SHA256.HashData(save));
         }
         File.WriteAllText(manifest, policy.ToJsonString());
 

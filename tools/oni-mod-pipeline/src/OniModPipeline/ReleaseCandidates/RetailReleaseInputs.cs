@@ -162,6 +162,8 @@ internal sealed class RetailReleasePreflight(IExternalProcessRunner processRunne
                     return RetailReleaseInputs.Refuse<bool>($"The legacy Proto fixture must predate build {RetailAcceptanceProof.FirstReleaseQualificationBuild}.");
                 if (new FileInfo(input.Path).Length != fixture.Bytes)
                     return RetailReleaseInputs.Refuse<bool>($"Retail fixture '{fixture.Id}' does not match the reviewed byte length.");
+                if (fixture.Id == "blueprints-intervening")
+                    SaveFixtureInspector.ValidateByteLength(fixture.Bytes);
 
                 if (fixture.Id == RetailReleaseInputs.CurrentRole && inspectCurrentBuild is int selectedBuild)
                 {
@@ -172,9 +174,7 @@ internal sealed class RetailReleasePreflight(IExternalProcessRunner processRunne
                     if (native.Build != selectedBuild || native.Bytes != fixture.Bytes)
                         return RetailReleaseInputs.Refuse<bool>(
                             $"The current Proto fixture's native producer is {native.Build} or its length has changed. It must match the reviewed ONI {selectedBuild} save.");
-                    if (!ReleaseSaveReloadTargets.HasDistinctBounds(native))
-                        return RetailReleaseInputs.Refuse<bool>(
-                            $"The current Proto fixture must contain distinct saved bounds on qualification bin {ReleaseSaveReloadTargets.BinId} and tile {ReleaseSaveReloadTargets.TileId}.");
+                    ReleaseSaveReloadTargets.ValidateSource(native);
                 }
                 else if (fixture.Id == "proto-legacy" && inspectCurrentBuild.HasValue)
                 {
