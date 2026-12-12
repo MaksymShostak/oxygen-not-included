@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.CommandLine;
 using LibGit2Sharp;
@@ -83,6 +84,43 @@ public sealed class RetailReleasePreflightCommandTests
         var ordinary = await DiagnoseCommandTests.InvokeAsync(command, fixture.CreateArguments("validate"));
         await Assert.That(ordinary.ExitCode).IsEqualTo((int)PipelineExitCode.Success).Because(ordinary.StandardError);
         await Assert.That(fixture.ProcessRunner.BuildOrTestRequests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("validate")]
+    [Arguments("prepare-release")]
+    public async Task ReleaseCommands_ReturnStructuredRefusalForInvalidMetadataPackageDestination(string verb)
+    {
+        using var fixture = new PipelineCommandFixture(includeTests: false);
+        SetUpRetailProfile(fixture, "invalid-package-destination");
+        var args = verb == "validate"
+            ? fixture.CreateArguments(verb, "--for-release", "--format", "json")
+            : fixture.CreateArguments(verb, "--format", "json");
+
+        var invocation = await DiagnoseCommandTests.InvokeAsync(CreateCommand(fixture), args);
+
+        await Assert.That(invocation.ExitCode).IsNotEqualTo(0);
+        using var refusal = JsonDocument.Parse(invocation.StandardOutput);
+        await Assert.That(refusal.RootElement.GetProperty("diagnostics").GetRawText()).Contains("record delimiters");
+        await Assert.That(fixture.ProcessRunner.BuildOrTestRequests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SelectReleaseInputs_DistinguishesActualMetadataSiblingFromCaseAlias()
+    {
+        using var fixture = new PipelineCommandFixture(includeTests: false);
+        SetUpRetailProfile(fixture, "matching");
+        string alias = Path.Combine(fixture.ModRoot, "MOD_INFO.yaml");
+        bool distinct = !File.Exists(alias);
+        if (distinct) File.WriteAllText(alias, "supportedContent: ALL\nminimumSupportedBuild: 764025\nversion: 1.2.3\nAPIVersion: 2\n");
+        string profile = Path.Combine(fixture.ModRoot, "oni-mod-pipeline.toml");
+        File.WriteAllText(profile, File.ReadAllText(profile).Replace("source = \"mod_info.yaml\"", "source = \"MOD_INFO.yaml\"", StringComparison.Ordinal));
+        var parsed = fixture.Services.ProfileLoader.Load(profile).Value!;
+        var metadata = fixture.Services.MetadataReader.Read(parsed).Value!;
+        var result = await RetailReleaseInputs.SelectAsync(parsed, metadata, fixture.WorktreeRoot, CancellationToken.None);
+
+        await Assert.That(result.IsSuccess).IsEqualTo(!distinct);
+        if (distinct) await Assert.That(result.Diagnostics.Single().Evidence).Contains("packaged mod_info.yaml");
     }
 
     [Test]
@@ -256,6 +294,14 @@ public sealed class RetailReleasePreflightCommandTests
             File.WriteAllText(Path.Combine(fixture.ModRoot, "other_mod.yaml"), "title: Other Mod\nstaticID: Example.Other\n");
             definition = definition.Replace("source = \"mod.yaml\"", "source = \"other_mod.yaml\"", StringComparison.Ordinal);
         }
+        if (defect == "invalid-package-destination")
+            definition = definition.Replace("[workshop-listing]", """
+                [[package-files]]
+                source = "mod_info.yaml"
+                destination = "extra\nfile.yaml"
+
+                [workshop-listing]
+                """, StringComparison.Ordinal);
         string checks = string.Join("\n", AcceptanceEvidencePolicy.RetailCheckIds.Select(id => $"""
             [[acceptance-checks]]
             id = "{id}"
