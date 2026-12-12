@@ -16,11 +16,13 @@ public sealed class WorkshopBuildDeclarationContractTests
     private const string ListedCurrent = "[list]\n[*] [b]Requires Oxygen Not Included build 766861 or later.[/b]\n[/list]\n";
     private const string ConsecutiveItems = "[list][*] Restart ONI.[*] [b]Requires Oxygen Not Included build 764025 or later.[/b][/list]\n";
     private const string ParenthesizedStale = "[list][*] Update first. ([b]Requires Oxygen Not Included build 764025 or later.[/b])[/list]\n";
+    private const string WrappedStale = "[list][*] [b]Requires Oxygen Not Included build\n764025 or later.[/b][/list]\n";
+    private const string SeparateItems = "[list][*] Requires Oxygen\n[*] Not Included build 764025 or later.[/list]\n";
     private static readonly Regex PresentationTags = new(
         @"\[(?:(?<boundary>\*|/?(?:h[123]|list|quote|hr))|/?(?:b|i|u|strike|spoiler|url)|url=[^\]\r\n]*)\]",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MinimumBuildDeclaration = new(
-        @"\bRequires (?:Oxygen Not Included build|the November Quality of Life update, build) [0-9]+ or later\.",
+        @"\bRequires\s+(?:Oxygen\s+Not\s+Included\s+build|the\s+November\s+Quality\s+of\s+Life\s+update,\s+build)\s+[0-9]+\s+or\s+later\.",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     [Test]
@@ -43,6 +45,8 @@ public sealed class WorkshopBuildDeclarationContractTests
     [Arguments(Current, Current + "[hr][/hr]" + Stale, 766861, "update.bbcode")]
     [Arguments(Current, Current + "Compatibility: " + Stale, 766861, "update.bbcode")]
     [Arguments(Current, Current + ParenthesizedStale, 766861, "update.bbcode")]
+    [Arguments(Current, Current + WrappedStale, 766861, "update.bbcode")]
+    [Arguments(Current, Current + SeparateItems, 766861, "")]
     public async Task WorkshopInputs_RequireOneCurrentDeclarationPerFile(
         string description, string notes, int minimumSupportedBuild, string invalidFiles)
     {
@@ -94,17 +98,12 @@ public sealed class WorkshopBuildDeclarationContractTests
         var invalid = new List<string>();
         for (int i = 0; i < paths.Length; i++)
         {
-            var declarations = File.ReadLines(paths[i]).Where(HasBuildDeclaration);
-            if (!declarations.SequenceEqual([expected]))
+            var lines = File.ReadAllLines(paths[i]);
+            // Count wrapped declarations within each item or section, then check the original lines.
+            string text = PresentationTags.Replace(string.Join('\n', lines), tag => tag.Groups["boundary"].Success ? "|" : "");
+            if (!lines.Contains(expected, StringComparer.Ordinal) || MinimumBuildDeclaration.Count(text) != 1)
                 invalid.Add(sources[i]);
         }
         return invalid.ToArray();
-    }
-
-    private static bool HasBuildDeclaration(string line)
-    {
-        // Formatting can wrap a claim. A new list item or section starts a new claim even on the same line.
-        string text = PresentationTags.Replace(line, tag => tag.Groups["boundary"].Success ? " " : "");
-        return MinimumBuildDeclaration.IsMatch(text);
     }
 }
