@@ -1,6 +1,9 @@
 # Delivery Temperature Limit (Supercooled)
 
-[Set delivery limits](#what-it-does) · [Change mod options](#mod-options) · [Troubleshoot a delivery](../../SUPPORT.md)
+[Set delivery limits](#what-it-does) · [Change mod options](#mod-options) · [Troubleshoot a delivery](../../SUPPORT.md#a-duplicant-skips-a-pile-or-makes-no-delivery)
+
+If you see **Delivery temperature limits are off**, keep your original save and [check for a pickup conflict](../../SUPPORT.md#delivery-temperature-limits-are-off) before continuing.
+If Windows reports a crash after you quit, see [ONI crashes on exit](../../SUPPORT.md#oni-crashes-on-exit-on-windows).
 
 <!-- oni-mod-pipeline:workshop-description:start -->
 

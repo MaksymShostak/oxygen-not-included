@@ -9,6 +9,8 @@ The mod lets you set minimum and maximum temperatures for deliveries to storage 
 
 - [Set a temperature range for deliveries](mods/delivery-temperature-limit-supercooled/README.md#what-it-does) or [enable limits for construction materials](mods/delivery-temperature-limit-supercooled/README.md#mod-options).
 - [Check game compatibility and available languages](mods/delivery-temperature-limit-supercooled/README.md#compatibility--localisation).
+- [Protect your save if delivery temperature limits are off](SUPPORT.md#delivery-temperature-limits-are-off), including the workaround for **Moono Tweaks**.
+- [Troubleshoot a Windows crash when quitting ONI](SUPPORT.md#oni-crashes-on-exit-on-windows).
 - [Report a bug](https://github.com/MaksymShostak/oxygen-not-included/issues/new?template=temperature-limit-bug.yml)
 - [Suggest a feature](https://github.com/MaksymShostak/oxygen-not-included/issues/new?template=temperature-limit-feature.yml)
 - [Create a local diagnostic report and decide what to share](SUPPORT.md#fastest-reporting-path).
