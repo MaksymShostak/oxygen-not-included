@@ -178,6 +178,25 @@ The repository currently maintains 18 translation catalogs in `mods/delivery-tem
 - Simplified Chinese (`zh.po`)
 - Traditional Chinese (`zh_tw.po`)
 
+### How the game selects a catalog
+
+Supercooled registers its English strings with ONI and its assembly with PLib.
+The release DLL includes PLib, so players need no separate localization helper.
+PLib uses ONI's active locale code to open `translations/<code>.po`.
+If the code is empty, PLib asks ONI for the current language code.
+English uses the source strings in `DeliveryTemperatureLimitStrings.cs`.
+
+Keep the catalogs in `translations/`.
+On build 766861, `KMod.Mod.LoadStrings` applies every `.po` in a mod's `strings/` directory.
+Neither the filename nor the PO language header limits those overrides to the player's language.
+Even a single copy of `zh.po` there can replace English text for other players.
+
+The two Chinese files illustrate why the active code matters.
+ONI's built-in Simplified Chinese translation declares `zh_CN` and resolves to `zh`.
+On build 766861, the standard locale matcher also matches `zh_TW` to `zh`.
+Putting `Language: zh_TW` in a mod catalog cannot make PLib select it.
+For a Traditional Chinese pack, verify which code the pack exposes and which text appears before claiming support for that pack.
+
 ### Contributing Workflow
 
 1. Open `mods/delivery-temperature-limit-supercooled/translations/delivery_temperature_limit.pot` in Poedit, Crowdin, Weblate or your usual translation tool.
@@ -195,6 +214,29 @@ The repository currently maintains 18 translation catalogs in `mods/delivery-tem
 4. [Build and install the exact development result](../../tools/oni-mod-pipeline/manual/building-testing-and-installing-mods.md#install-the-exact-development-build).
    Use the build result path printed by `build` and `--target dev`.
    Open the translated UI in game to check layout and text expansion.
+
+### Check language switching in ONI
+
+Use one copy of Supercooled with no other mods enabled except the language pack under review.
+Keep the same game and mod builds throughout.
+Restart ONI after each language change.
+Open the mod's Options dialog and select a Storage Bin in a test colony.
+Compare the dialog title ending and the range label with these examples from the catalogs.
+
+| Language in launch order    | Catalog or source       | Options title ending | Range label       |
+| --------------------------- | ----------------------- | -------------------- | ----------------- |
+| English                     | Embedded English        | Options              | Temperature range |
+| Built-in Simplified Chinese | `zh.po`                 | 选项                 | 温度范围          |
+| Built-in Korean             | `ko.po`                 | 옵션                 | 온도 범위         |
+| English again               | Embedded English        | Options              | Temperature range |
+| Traditional Chinese pack    | Expected for `zh_tw.po` | 選項                 | 溫度範圍          |
+
+The return to English checks that no earlier translation persists.
+If the Traditional Chinese row shows `温度范围`, record Simplified Chinese selection, even if the rest of the game is Traditional Chinese.
+If the two controls disagree, record both values.
+Include the game build, mod version, language pack ID and version, and any locale or loading messages from `Player.log` in the report.
+The automated checks inspect catalog contents, package paths and the merged loader.
+They cannot establish what a player sees.
 
 ### What the catalog check verifies
 

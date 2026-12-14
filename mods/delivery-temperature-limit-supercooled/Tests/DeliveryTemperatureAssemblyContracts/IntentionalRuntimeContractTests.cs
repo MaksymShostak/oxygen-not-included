@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 
 namespace DeliveryTemperatureLimit.Tests.DeliveryTemperatureAssemblyContracts;
+
 public sealed class IntentionalRuntimeContractTests
 {
     private static readonly string[] IntentionalPublicTypeNames =
@@ -455,6 +456,9 @@ public sealed class IntentionalRuntimeContractTests
             await Assert.That(actualLanguageCodes).Contains(expectedCode).Because($"Expected language catalog for '{expectedCode}' was not found.");
         }
 
+        await Assert.That(actualLanguageCodes.Contains("en", StringComparer.OrdinalIgnoreCase))
+            .IsFalse().Because("English must exercise the embedded LocString defaults without a catalog override.");
+
         foreach (string poFile in poFiles)
         {
             string fileName = Path.GetFileName(poFile);
@@ -473,9 +477,41 @@ public sealed class IntentionalRuntimeContractTests
         }
     }
 
+    private static async Task AssertLocaleAwareLoading(string assemblyPath)
+    {
+        const string loader = "PeterHan.PLib.Database.PLocalization";
+
+        // Inspect the shipped loader, including the code merged from PLib. A valid
+        // set of catalogs alone cannot show whether the mod ever selects one.
+        async Task AssertOrderedOperands(string type, string method, params string[] operands)
+        {
+            var body = DeliveryTemperatureAssemblyMetadataReader
+                .ReadMethodBodies(assemblyPath, type, method).Single();
+            var instructions = body.Instructions.ToList();
+            int next = 0;
+            foreach (string operand in operands)
+            {
+                int index = instructions.FindIndex(next, instruction => instruction.ResolvedOperand == operand);
+                await Assert.That(index >= 0).IsTrue().Because(
+                    $"Expected {operand} in {type}.{method} after instruction {next - 1}. " +
+                    $"Review locale selection in the merged DLL.\n{body.FormatInstructions()}");
+                next = index + 1;
+            }
+        }
+
+        await AssertOrderedOperands("DeliveryTemperatureLimit.DeliveryTemperatureLimitMod", "OnLoad",
+            "STRINGS.DELIVERY_TEMPERATURE_LIMIT", "Localization.RegisterForTranslation", loader + ".Register");
+        await AssertOrderedOperands(loader, "Process", "Localization.GetLocale", loader + ".Localize");
+        await AssertOrderedOperands(loader, "Localize",
+            "Localization+Locale.get_Code", "Localization.GetCurrentLanguageCode",
+            "\"translations\"", "\".po\"", "System.IO.Path.Combine",
+            "Localization.LoadStringsFile", "Localization.OverloadStrings");
+    }
+
     internal static async Task AssertMergedAssembly(string assemblyPath)
     {
         await AssertLocalizationPotMatchesAssembly(assemblyPath);
+        await AssertLocaleAwareLoading(assemblyPath);
         IReadOnlyList<string> publicSurface =
             DeliveryTemperatureAssemblyMetadataReader.ReadPublicSurface(
                 assemblyPath);
