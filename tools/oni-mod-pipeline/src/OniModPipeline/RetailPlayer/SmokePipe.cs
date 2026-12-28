@@ -36,6 +36,10 @@ internal sealed class SmokePipe : IDisposable
         catch { process.Dispose(); throw; }
     }
 
+    /// <summary>Probe the connected asynchronous Windows pipe without consuming or competing for a reply.</summary>
+    internal bool IsPeerConnected() => stream.IsConnected &&
+        PeekNamedPipe(stream.SafePipeHandle, 0, 0, 0, 0, 0);
+
     internal async Task SendAsync(object message, CancellationToken token)
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(message);
@@ -65,6 +69,11 @@ internal sealed class SmokePipe : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PeekNamedPipe(SafePipeHandle pipe, nint buffer, uint size,
+        nint bytesRead, nint available, nint remaining);
 
     public void Dispose() => stream.Dispose();
 }

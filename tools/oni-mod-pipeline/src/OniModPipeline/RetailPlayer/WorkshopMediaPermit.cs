@@ -229,24 +229,25 @@ internal sealed partial class RetailAttemptLease
             try
             {
                 token.ThrowIfCancellationRequested();
+                long started = Stopwatch.GetTimestamp();
                 var remaining = permit.DeadlineUtc - DateTime.UtcNow;
                 if (remaining <= TimeSpan.Zero || inputs.Delivery.Id != permit.Scene ||
                     inputs.Delivery.Sha256 != permit.FixtureSha256 || inputs.Sources.Fixture.Sha256 != permit.FixtureSha256 ||
                     inputs.Delivery.Bytes != inputs.Sources.Fixture.ByteLength)
                     throw new InvalidDataException("Expired or mismatched media permit.");
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, revoked);
-                timeout.CancelAfter(remaining);
-                timeout.Token.ThrowIfCancellationRequested();
+                using var lifetime = new WorkshopPermitLifetime(token, revoked, remaining);
+                lifetime.Work.ThrowIfCancellationRequested();
                 // Serialize the start of each effect with revocation. In-flight pipe I/O also observes cancellation.
-                T Authorized<T>(Func<T> start)
+                T Authorized<T>(Func<T> start, bool exiting = false)
                 {
                     lock (permitGate)
                     {
-                        timeout.Token.ThrowIfCancellationRequested();
+                        var allowed = exiting ? lifetime.Exit : lifetime.Work;
+                        allowed.ThrowIfCancellationRequested();
                         if (authorization == null || armed != permit || DateTime.UtcNow >= permit.DeadlineUtc)
                             throw new InvalidDataException("Media authorization ended.");
                         RequireRecoveryFiles();
-                        timeout.Token.ThrowIfCancellationRequested();
+                        allowed.ThrowIfCancellationRequested();
                         return start();
                     }
                 }
@@ -263,7 +264,7 @@ internal sealed partial class RetailAttemptLease
                 source.Position = 0;
                 var created = Authorized(() => WritePrivate(copyPath, source, () =>
                 {
-                    timeout.Token.ThrowIfCancellationRequested();
+                    lifetime.Work.ThrowIfCancellationRequested();
                     if (DateTime.UtcNow >= permit.DeadlineUtc)
                         throw new InvalidDataException("Media authorization ended before save creation.");
                 }));
@@ -273,51 +274,55 @@ internal sealed partial class RetailAttemptLease
                     throw new InvalidDataException("Unexpected private media copy.");
                 using var pipe = Authorized(() => new SmokePipe("OniPlayerTests.v1." + AttemptId));
                 using var player = await Authorized(() =>
-                    pipe.AcceptPlayerAsync(inputs.Player, permit.SessionId, armedUtc, timeout.Token)).ConfigureAwait(false);
+                    pipe.AcceptPlayerAsync(inputs.Player, permit.SessionId, armedUtc, lifetime.Work)).ConfigureAwait(false);
                 await Authorized(() =>
                 {
                     if (player.HasExited) throw new InvalidDataException("Player exited before identification.");
-                    return pipe.SendAsync(permit.Identify(), timeout.Token);
+                    return pipe.SendAsync(permit.Identify(), lifetime.Work);
                 }).ConfigureAwait(false);
-                Task<JsonElement> Receive(string kind) => Authorized(() =>
-                    pipe.ReceiveAsync(AttemptId, permit.Nonce, kind, timeout.Token));
-                var frame = await Receive("media-identity").ConfigureAwait(false);
+                Task<JsonElement> Receive(string kind, CancellationToken cancellation) => Authorized(() =>
+                    pipe.ReceiveAsync(AttemptId, permit.Nonce, kind, cancellation));
+                var frame = await Receive("media-identity", lifetime.Work).ConfigureAwait(false);
                 var product = inputs.Sources.Candidate;
                 await SmokeWorkspace.VerifyTreeAsync(paths.ProductDirectory, product.RuntimeFiles,
-                    SmokeWorkspace.ProductMarker(product), timeout.Token).ConfigureAwait(false);
-                await SmokeWorkspace.VerifyTreeAsync(paths.CompanionDirectory, inputs.CompanionFiles, null, timeout.Token).ConfigureAwait(false);
+                    SmokeWorkspace.ProductMarker(product), lifetime.Work).ConfigureAwait(false);
+                await SmokeWorkspace.VerifyTreeAsync(paths.CompanionDirectory, inputs.CompanionFiles, null, lifetime.Work).ConfigureAwait(false);
                 var expected = new SmokeRuntimeIdentity(inputs.Candidate.BuildReferenceSha256, paths.KleiRoot, paths.PersistentData,
                     Path.Combine(root, "Player.log"), false, paths.ProductDirectory, inputs.Candidate.ProductSha256,
                     paths.CompanionDirectory, inputs.CompanionSha256);
                 var scene = Authorized(() => permit.VerifyIdentity(frame, expected, player.Id));
-                Task SendCommand(Func<object> command) => Authorized(() =>
+                Task SendCommand(WorkshopCaptureLifetime? capture, Func<object>? command = null) => Authorized(() =>
                 {
-                    timeout.Token.ThrowIfCancellationRequested();
+                    var allowed = capture?.Token ?? lifetime.Exit;
+                    allowed.ThrowIfCancellationRequested();
                     if (player.HasExited || DateTime.UtcNow >= permit.DeadlineUtc ||
                         MediaFileStamp.RequireIdentity(source, fixture.Path) != original.Identity ||
                         MediaFileStamp.RequireIdentity(copy, copyPath) != created.Identity)
                         throw new InvalidDataException("Media authorization ended.");
-                    var message = command();
-                    timeout.Token.ThrowIfCancellationRequested();
+                    capture?.Check();
+                    var message = capture == null ? scene.Quit() : command!();
+                    capture?.Check();
+                    allowed.ThrowIfCancellationRequested();
                     if (DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
-                    return pipe.SendAsync(message, timeout.Token);
-                });
+                    return pipe.SendAsync(message, allowed);
+                }, exiting: capture == null);
                 async Task<WorkshopMediaScene.Take?> QuitAsync()
                 {
-                    await SendCommand(scene.Quit).ConfigureAwait(false);
-                    var detached = await Receive("media-detached").ConfigureAwait(false);
+                    await SendCommand(null).ConfigureAwait(false);
+                    var detached = await Authorized(() => pipe.ReceiveAsync(AttemptId, permit.Nonce,
+                        "media-detached", lifetime.Exit), exiting: true).ConfigureAwait(false);
                     await Authorized(() =>
                     {
                         scene.AcceptDetached(detached);
-                        return player.WaitForExitAsync(timeout.Token);
-                    }).ConfigureAwait(false);
+                        return player.WaitForExitAsync(lifetime.Exit);
+                    }, exiting: true).ConfigureAwait(false);
                     return Authorized(() =>
                     {
                         var take = scene.VerifyExit(player.ExitCode, MediaFileStamp.Inspect(outcomePath)?.Sha256);
                         if (MediaFileStamp.Read(source, fixture.Path) != original || MediaFileStamp.Read(copy, copyPath) != created)
                             throw new InvalidDataException("Media save identity changed before exit.");
                         return take;
-                    });
+                    }, exiting: true);
                 }
 
                 WorkshopStillRecorder.RequireDestination(recorderDirectory, attemptDirectory);
@@ -330,44 +335,48 @@ internal sealed partial class RetailAttemptLease
                 try
                 {
                     using var window = Authorized(() => new WorkshopMediaWindow(player));
-                    await SendCommand(() =>
+                    await using var capture = new WorkshopCaptureLifetime(lifetime.Work, window.Lost,
+                        pipe.IsPeerConnected, permit.DeadlineUtc, remaining - Stopwatch.GetElapsedTime(started));
+                    await SendCommand(capture, () =>
                     {
                         window.RequireCurrent();
                         return scene.Load();
                     }).ConfigureAwait(false);
-                    var held = await Receive("media-held").ConfigureAwait(false);
+                    var held = await Receive("media-held", capture.Token).ConfigureAwait(false);
                     scene.AcceptHeld(held);
+                    capture.Check();
 
                     async Task<WorkshopBinEvidence> ViewAsync(Func<object> command)
                     {
-                        await SendCommand(() =>
+                        await SendCommand(capture, () =>
                         {
                             window.RequireCurrent();
                             return command();
                         }).ConfigureAwait(false);
-                        var view = await Receive("media-view").ConfigureAwait(false);
+                        var view = await Receive("media-view", capture.Token).ConfigureAwait(false);
                         return Authorized(() =>
                         {
                             var evidence = scene.AcceptView(view, window.Width, window.Height);
                             window.RequireCurrent();
+                            capture.Check();
                             return evidence;
                         });
                     }
 
                     var before = await ViewAsync(scene.Prepare).ConfigureAwait(false);
                     pair = await WorkshopStillRecorder.CaptureAsync(window, recorderDirectory, attemptDirectory,
-                        before.Minimum, before.Maximum, async capture =>
+                        before.Minimum, before.Maximum, async () =>
                         {
                             // The recorder has flushed, reopened and decoded before.png and still pins it.
-                            capture.ThrowIfCancellationRequested();
                             await ViewAsync(scene.Confirm).ConfigureAwait(false);
-                            capture.ThrowIfCancellationRequested();
                             await ViewAsync(scene.Prepare).ConfigureAwait(false);
-                        }, timeout.Token).ConfigureAwait(false);
+                        }, capture).ConfigureAwait(false);
                     await ViewAsync(scene.Confirm).ConfigureAwait(false);
                     window.RequireCurrent();
+                    capture.Check();
                 }
-                catch (Exception captureFailure) when (scene.CanQuit && !timeout.IsCancellationRequested)
+                catch (Exception captureFailure) when (scene.CanQuit && !lifetime.Exit.IsCancellationRequested &&
+                    !player.HasExited && pipe.IsPeerConnected())
                 {
                     // A recorder failure never awards a take. The still-owned paused peer can nevertheless exit.
                     try { await QuitAsync().ConfigureAwait(false); }
@@ -381,7 +390,7 @@ internal sealed partial class RetailAttemptLease
                     foreach (var still in new[] { pair.Before, pair.After })
                         if (MediaFileStamp.Inspect(Path.Combine(attemptDirectory, still.Name)) != still.Stamp)
                             throw new InvalidDataException("Workshop output changed before exit.");
-                    timeout.Token.ThrowIfCancellationRequested();
+                    lifetime.Work.ThrowIfCancellationRequested();
                     if (DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
                     return new WorkshopStillResult(AttemptId, permit.FixtureSha256, inputs.Candidate.ProductSha256,
                         inputs.Candidate.ContentDigest, inputs.CompanionSha256, frame.GetProperty("gameBuild").GetInt32(),

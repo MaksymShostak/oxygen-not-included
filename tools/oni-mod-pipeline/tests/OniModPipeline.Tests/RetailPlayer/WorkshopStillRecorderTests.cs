@@ -8,6 +8,48 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed class WorkshopStillRecorderTests
 {
     [Test]
+    public async Task CallerCancellationStopsWorkButRevocationAlsoStopsExit()
+    {
+        using var caller = new CancellationTokenSource();
+        using var revoked = new CancellationTokenSource();
+        using var permit = new WorkshopPermitLifetime(caller.Token, revoked.Token, TimeSpan.FromMinutes(2));
+        await using var hold = new WorkshopCaptureLifetime(permit.Work, CancellationToken.None,
+            () => true, DateTime.UtcNow.AddMinutes(2), TimeSpan.FromMinutes(2));
+        caller.Cancel();
+        await Assert.That(permit.Work.IsCancellationRequested).IsTrue();
+        await Assert.That(hold.Token.IsCancellationRequested).IsTrue();
+        await Assert.That(permit.Exit.IsCancellationRequested).IsFalse();
+        revoked.Cancel();
+        await Assert.That(permit.Exit.IsCancellationRequested).IsTrue();
+    }
+
+    [Test]
+    public async Task StalledRecorderSettlesBeforePermitExpiry()
+    {
+        using var permit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var hold = new WorkshopCaptureLifetime(permit.Token, CancellationToken.None,
+            () => true, DateTime.UtcNow.AddMinutes(2), TimeSpan.FromSeconds(30.5));
+        hold.Check();
+        var stalled = Task.Delay(Timeout.Infinite, hold.Token);
+        await Task.WhenAny(stalled, Task.Delay(Timeout.Infinite, permit.Token));
+        await Assert.That(stalled.IsCanceled).IsTrue();
+        await Assert.That(permit.IsCancellationRequested).IsFalse();
+    }
+
+    [Test]
+    public async Task RefusalBetweenEffectsBlocksTheNextLaunch()
+    {
+        using var permit = new CancellationTokenSource();
+        bool connected = true;
+        await using var hold = new WorkshopCaptureLifetime(permit.Token, CancellationToken.None,
+            () => Volatile.Read(ref connected), DateTime.UtcNow.AddMinutes(2), TimeSpan.FromMinutes(2));
+        hold.Check();
+        Volatile.Write(ref connected, false);
+        await Assert.That(hold.Check).Throws<OperationCanceledException>();
+        await Assert.That(hold.Token.IsCancellationRequested).IsTrue();
+    }
+
+    [Test]
     public async Task CaptureHasOnlyAnExplicitWindowAndOneVideoOutput()
     {
         await Assert.That(() => Recorder.CaptureArguments(0)).Throws<InvalidDataException>();

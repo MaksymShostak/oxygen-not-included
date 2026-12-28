@@ -31,12 +31,10 @@ internal static class WorkshopStillRecorder
     /// top-left client coordinates and one acknowledged edit at the same layout under the host deadline.
     /// </summary>
     internal static async Task<Pair> CaptureAsync(WorkshopMediaWindow window, string recorderDirectory,
-        string attemptDirectory, Rectangle minimum, Rectangle maximum, Func<CancellationToken, Task> editAndHold,
-        CancellationToken deadline)
+        string attemptDirectory, Rectangle minimum, Rectangle maximum, Func<Task> editAndHold,
+        WorkshopCaptureLifetime lifetime)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        if (!deadline.CanBeCanceled) throw new ArgumentException("A host deadline is required.", nameof(deadline));
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(deadline, window.Lost);
         CancellationToken token = lifetime.Token;
         Check();
         int width = window.Width, height = window.Height;
@@ -54,12 +52,13 @@ internal static class WorkshopStillRecorder
         string first = Path.Combine(root, "before.png"), second = Path.Combine(root, "after.png");
         Check();
         using var beforeOutput = Reserve(first);
+        Check();
         using var afterOutput = Reserve(second);
         var beforeStamp = await WriteAsync(beforeOutput);
         using var beforeInput = OpenPhysical(first);
         var before = await VerifyAsync(beforeInput, beforeStamp);
         Check();
-        await editAndHold(token);
+        await editAndHold();
         Check();
         var afterStamp = await WriteAsync(afterOutput);
         using var afterInput = OpenPhysical(second);
@@ -72,15 +71,15 @@ internal static class WorkshopStillRecorder
 
         void Check()
         {
-            token.ThrowIfCancellationRequested();
+            lifetime.Check();
             window.RequireCurrent();
-            token.ThrowIfCancellationRequested();
+            lifetime.Check();
         }
 
         async Task<MediaFileStamp> WriteAsync(FileStream output)
         {
             Check();
-            await EncodeAsync(encoder, window.Handle, output, layout.MaxPngBytes, token);
+            await EncodeAsync(encoder, window.Handle, output, layout.MaxPngBytes, lifetime);
             Check();
             output.Flush(true);
             RequireEnd(output);
@@ -271,7 +270,8 @@ internal static class WorkshopStillRecorder
     }
 
     // Only the capture transport is binary. Never feed an image to ExternalProcessRunner's text readers.
-    private static async Task EncodeAsync(string encoder, ulong handle, FileStream output, long limit, CancellationToken token)
+    private static async Task EncodeAsync(string encoder, ulong handle, FileStream output, long limit,
+        WorkshopCaptureLifetime lifetime)
     {
         var start = new ProcessStartInfo(encoder)
         {
@@ -280,9 +280,10 @@ internal static class WorkshopStillRecorder
         };
         start.Environment.Remove("FFREPORT");
         foreach (string arg in CaptureArguments(handle)) start.ArgumentList.Add(arg);
-        token.ThrowIfCancellationRequested();
+        CancellationToken token = lifetime.Token;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var progress = new MemoryStream();
+        lifetime.Check();
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Workshop recorder did not start.");
         var image = CopyAsync(process.StandardOutput.BaseStream, output, limit);
         var status = CopyAsync(process.StandardError.BaseStream, progress, TextLimit);
