@@ -49,7 +49,9 @@ public sealed class WorkshopMediaRecoveryTests
     }
 
     [Test]
-    public async Task MandatoryRecovery_SurvivesRestartAndPartialRestore()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MandatoryRecovery_SurvivesRestartAndPartialRestore(bool foreignEdit)
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
         using var p = new Profile();
@@ -86,14 +88,27 @@ public sealed class WorkshopMediaRecoveryTests
         await Assert.That(() => { using var active = Recovery.Resume(p.Paths, id, p.CheckClosed); }).Throws<InvalidOperationException>();
         p.Running = false;
         await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("temporary");
+        string applied = File.ReadAllText(p.Record);
         using (var retry = Recovery.Resume(p.Paths, id, () =>
         {
-            if (File.ReadAllText(p.Options) == "original") throw new InvalidOperationException();
+            // Interrupt publication of the final checkpoint while the target remains exclusive.
+            if (File.ReadAllText(p.Record) != applied && SharingDenied(p.Options, FileAccess.Read))
+                throw new InvalidOperationException();
         }))
             await Assert.That(() => retry.Reconcile(Verified)).Throws<InvalidOperationException>();
 
         await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("original");
         await Assert.That(File.ReadAllText(p.Log)).IsEqualTo("trial");
+        if (foreignEdit)
+        {
+            File.WriteAllText(p.Options, "temporary");
+            using var interrupted = Recovery.Resume(p.Paths, id, p.CheckClosed);
+            await Assert.That(() => interrupted.Reconcile(Verified)).Throws<InvalidDataException>();
+            await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("temporary");
+            await Assert.That(File.Exists(p.Log)).IsFalse();
+            await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
+            return;
+        }
         using (var retry = Recovery.Resume(p.Paths, id, p.CheckClosed))
         using (var locked = File.OpenRead(p.Options)) // Already restored. Even opening for write would fail.
         {
@@ -129,29 +144,86 @@ public sealed class WorkshopMediaRecoveryTests
         await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
     }
 
+    private static bool SharingDenied(string path, FileAccess access)
+    {
+        try
+        {
+            using var probe = File.Open(path, FileMode.Open, access, FileShare.ReadWrite | FileShare.Delete);
+            return false;
+        }
+        catch (IOException ex) when ((ex.HResult & 0xffff) == 32) { return true; } // ERROR_SHARING_VIOLATION
+    }
+
     [Test]
-    public async Task InterruptedStage_RechecksThePlayerAfterPublishingIntent()
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task InterruptedStage_RechecksThePlayerAfterPublishingIntent(bool afterWrite, bool foreignEdit)
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
         using var p = new Profile();
         string? initial = null;
+        string? backup = null;
+        bool backupProtected = false;
         string id;
         using (var guard = Recovery.Begin(p.Paths, () =>
         {
-            if (initial != null && File.ReadAllText(p.Record) != initial) throw new InvalidOperationException();
+            if (initial == null || File.ReadAllText(p.Record) == initial) return;
+            if (afterWrite)
+            {
+                if (!SharingDenied(p.Options, FileAccess.Read)) return;
+                backupProtected = SharingDenied(backup!, FileAccess.Write);
+            }
+            throw new InvalidOperationException();
         }))
         {
             id = guard.AttemptId;
+            guard.Stage(MediaFile.PlayerLog, null, [3]);
+            backup = Path.Combine(p.Root(id), "Options.bak");
             initial = File.ReadAllText(p.Record);
             await Assert.That(() => guard.Stage(MediaFile.Options, "original"u8.ToArray(), [6])).Throws<InvalidOperationException>();
         }
-        await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("original");
+        if (afterWrite)
+        {
+            await Assert.That(backupProtected).IsTrue();
+            await Assert.That(File.ReadAllBytes(p.Options)).IsEquivalentTo(new byte[] { 6 });
+        }
+        else await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("original");
+        if (foreignEdit) File.WriteAllBytes(p.Options, [6]);
         using (var retry = Recovery.Resume(p.Paths, id, p.CheckClosed))
         {
             await Assert.That(() => retry.Stage(MediaFile.Options, "original"u8.ToArray(), [6])).Throws<InvalidOperationException>();
+            if (foreignEdit)
+            {
+                await Assert.That(() => retry.Reconcile(Verified)).Throws<InvalidDataException>();
+                await Assert.That(File.ReadAllBytes(p.Options)).IsEquivalentTo(new byte[] { 6 });
+                await Assert.That(File.Exists(p.Log)).IsFalse();
+                await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
+                return;
+            }
             retry.Reconcile(Verified);
         }
         RetailAttemptLease.RequireIdle(p.Lease);
+    }
+
+    [Test]
+    public async Task Stage_RevalidatesBackupAfterTheLastProfileCheck()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        string? initial = null;
+        string? backup = null;
+        int checksAfterIntent = 0;
+        using var guard = Recovery.Begin(p.Paths, () =>
+        {
+            if (initial != null && File.ReadAllText(p.Record) != initial && ++checksAfterIntent == 2)
+                File.WriteAllText(backup!, "damaged");
+        });
+        initial = File.ReadAllText(p.Record);
+        backup = Path.Combine(p.Root(guard.AttemptId), "Options.bak");
+        await Assert.That(() => guard.Stage(MediaFile.Options, "original"u8.ToArray(), [1])).Throws<InvalidDataException>();
+        await Assert.That(File.ReadAllText(backup)).IsEqualTo("damaged");
+        await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("original");
     }
 
     [Test]

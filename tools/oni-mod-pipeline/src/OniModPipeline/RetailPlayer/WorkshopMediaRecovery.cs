@@ -18,8 +18,11 @@ internal sealed partial class RetailAttemptLease
     /// </summary>
     internal sealed class MediaRecovery : IDisposable
     {
+        // Only Applied grants a single restoration attempt. Interrupted transitions can confirm
+        // the baseline but cannot attribute even identical temporary bytes to this attempt.
+        private enum Phase { Baseline, PendingStage, Applied, Restoring, Restored }
         private sealed record Row(MediaFile Role, string Path, MediaFileStamp? Original,
-            MediaFileStamp? Backup, MediaFileStamp? Temporary, bool Restored = false);
+            MediaFileStamp? Backup, MediaFileStamp? Temporary, Phase State = Phase.Baseline);
         private sealed record Inventory(string AttemptId, RetailProfilePaths Profile, Row[] Files);
 
         private readonly RetailAttemptLease lease;
@@ -174,6 +177,7 @@ internal sealed partial class RetailAttemptLease
             {
                 var row = inventory.Files[(int)role];
                 if (row.Role != role || row.Path != paths.ProtectedFile(role) ||
+                    !Enum.IsDefined(row.State) || (row.State == Phase.Baseline) != (row.Temporary == null) ||
                     (row.Original == null) != (row.Backup == null) || row.Original?.Sha256 != row.Backup?.Sha256 ||
                     (row.Original != null && row.Temporary != null && row.Original.Identity != row.Temporary.Identity))
                     throw new InvalidDataException("Unexpected media file binding.");
@@ -185,7 +189,8 @@ internal sealed partial class RetailAttemptLease
         {
             foreach (var row in rows)
             {
-                if (MediaFileStamp.Inspect(BackupPath(row.Role)) != row.Backup ||
+                if ((staged && row.State is not (Phase.Baseline or Phase.Applied)) ||
+                    MediaFileStamp.Inspect(BackupPath(row.Role)) != row.Backup ||
                     MediaFileStamp.Inspect(row.Path) != (staged ? row.Temporary ?? row.Original : row.Original))
                     throw new InvalidDataException($"Protected file or backup changed: {row.Role}.");
             }
@@ -213,40 +218,58 @@ internal sealed partial class RetailAttemptLease
             }
             else expected = row.Original with { Sha256 = sha };
 
-            rows[(int)role] = row with { Temporary = expected };
-            Publish(rows);
+            var pending = row with { Temporary = expected, State = Phase.PendingStage };
+            Checkpoint(rows, pending);
             requireClosed();
             _ = Load();
-            rows[(int)role] = row;
             Verify(rows, staged: true);
             requireClosed();
             _ = Load();
-            if (row.Original == null) MediaFileStamp.MoveOrRemoveCreation(prepared, expected, row.Path);
-            else MediaFileStamp.ReplaceContents(row.Path, row.Original, source, expected);
+            void Applied() => Checkpoint(rows, pending with { State = Phase.Applied });
+            if (row.Original == null) MediaFileStamp.MoveOrRemoveCreation(prepared, expected, Applied, row.Path);
+            else
+            {
+                using var backup = OpenVerifiedBackup(row);
+                MediaFileStamp.ReplaceContents(row.Path, row.Original, source, expected, Applied);
+            }
             Verify(Load(), staged: true);
+        }
+
+        private void Checkpoint(Row[] rows, Row next)
+        {
+            Row[] revision = [.. rows];
+            revision[(int)next.Role] = next;
+            Publish(revision);
+        }
+
+        /// <summary>Deny writes and deletion from validation until the caller finishes its transition.</summary>
+        private FileStream OpenVerifiedBackup(Row row)
+        {
+            string path = BackupPath(row.Role);
+            SmokeWorkspace.CheckPath(path);
+            var file = File.OpenRead(path);
+            try
+            {
+                if (MediaFileStamp.Read(file, path) != row.Backup) throw new InvalidDataException("Backup changed.");
+                return file;
+            }
+            catch { file.Dispose(); throw; }
         }
 
         /// <summary>Restore independent rows even on conflict. A failed check always leaves recovery registered.</summary>
         internal void Reconcile(Func<string, MediaSurfaceChecks> checkOtherSurfaces)
         {
             canStage = false;
-            var rows = Load();
             List<MediaFile> conflicts = [];
-            foreach (var row in rows)
+            foreach (var role in Enum.GetValues<MediaFile>())
             {
                 requireClosed();
-                _ = Load();
-                try { Restore(row); }
+                // A failed row can still have committed its Restoring checkpoint.
+                var rows = Load();
+                try { Restore(rows, rows[(int)role]); }
                 catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException or Win32Exception)
                 {
-                    conflicts.Add(row.Role);
-                    continue;
-                }
-                // Once restored, even a later edit to identical trial bytes belongs to someone else.
-                if (row.Temporary != null && !row.Restored)
-                {
-                    rows[(int)row.Role] = row with { Restored = true };
-                    Publish(rows);
+                    conflicts.Add(role);
                 }
             }
             if (conflicts.Count != 0) throw new InvalidDataException("Inspect protected files: " + string.Join(", ", conflicts));
@@ -260,22 +283,25 @@ internal sealed partial class RetailAttemptLease
             lease.PublishRecord(new { schemaVersion = 1, state = "idle" });
         }
 
-        private void Restore(Row row)
+        private void Restore(Row[] rows, Row row)
         {
-            string backup = BackupPath(row.Role);
-            if (MediaFileStamp.Inspect(backup) != row.Backup) throw new InvalidDataException();
+            // Consume permission before observing the target. A later retry cannot reclaim an
+            // intervening edit, even if it matches the previously applied bytes and identity.
+            if (row.State == Phase.Applied)
+                Checkpoint(rows, row with { State = Phase.Restoring });
+            void Restored() => Checkpoint(rows, row with { State = Phase.Restored });
+            using var source = row.Original == null ? null : OpenVerifiedBackup(row);
+            if (source == null && MediaFileStamp.Inspect(BackupPath(row.Role)) != null) throw new InvalidDataException();
             var current = MediaFileStamp.Inspect(row.Path);
-            if (current == row.Original) return;
-            if (row.Restored || row.Temporary == null || current != row.Temporary) throw new InvalidDataException();
-            if (row.Original == null)
+            if (current == row.Original)
             {
-                MediaFileStamp.MoveOrRemoveCreation(row.Path, row.Temporary);
+                if (row.State is not (Phase.Baseline or Phase.Restored)) Restored();
                 return;
             }
-            SmokeWorkspace.CheckPath(backup);
-            using var source = File.OpenRead(backup);
-            if (MediaFileStamp.Read(source, backup) != row.Backup) throw new InvalidDataException();
-            MediaFileStamp.ReplaceContents(row.Path, row.Temporary, source, row.Original);
+            if (row.State != Phase.Applied || row.Temporary == null || current != row.Temporary)
+                throw new InvalidDataException();
+            if (row.Original == null) MediaFileStamp.MoveOrRemoveCreation(row.Path, row.Temporary, Restored);
+            else MediaFileStamp.ReplaceContents(row.Path, row.Temporary, source!, row.Original, Restored);
         }
 
         public void Dispose() => lease.Dispose();

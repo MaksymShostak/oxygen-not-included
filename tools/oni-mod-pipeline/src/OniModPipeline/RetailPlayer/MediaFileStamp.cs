@@ -40,8 +40,9 @@ internal sealed record MediaFileStamp(string Identity, string Sha256)
         return new($"{id.Volume:X16}{id.Id:N}", Convert.ToHexString(SHA256.HashData(file)));
     }
 
-    /// <summary>Write only through the exclusive handle checked against both expected bytes and OS identity.</summary>
-    internal static void ReplaceContents(string path, MediaFileStamp expected, Stream source, MediaFileStamp result)
+    /// <summary>Hold the verified target exclusively through the durable acknowledgement of its new bytes.</summary>
+    internal static void ReplaceContents(string path, MediaFileStamp expected, Stream source, MediaFileStamp result,
+        Action acknowledge)
     {
         SmokeWorkspace.CheckPath(path);
         using var target = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -52,10 +53,11 @@ internal sealed record MediaFileStamp(string Identity, string Sha256)
         target.SetLength(target.Position);
         target.Flush(true);
         if (Read(target, path) != result) throw new InvalidDataException("Protected write did not verify.");
+        acknowledge();
     }
 
-    /// <summary>Rename without replacement, or remove an owned creation, on the handle used to prove ownership.</summary>
-    internal static void MoveOrRemoveCreation(string path, MediaFileStamp expected, string? destination = null)
+    /// <summary>Keep the proven creation exclusive until its rename or delete disposition is acknowledged.</summary>
+    internal static void MoveOrRemoveCreation(string path, MediaFileStamp expected, Action acknowledge, string? destination = null)
     {
         SmokeWorkspace.CheckPath(path);
         using var handle = CreateFile(path, 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
@@ -72,10 +74,13 @@ internal sealed record MediaFileStamp(string Identity, string Sha256)
             BitConverter.GetBytes(name.Length).CopyTo(rename, lengthOffset);
             name.CopyTo(rename, lengthOffset + sizeof(int));
             if (!Rename(handle, 3, rename, (uint)rename.Length)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (Read(file, destination) != expected) throw new InvalidDataException("Unexpected moved creation.");
+            acknowledge();
             return;
         }
         byte delete = 1;
         if (!SetFileInformationByHandle(handle, 4, ref delete, 1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        acknowledge();
     }
 
     [StructLayout(LayoutKind.Sequential)]
