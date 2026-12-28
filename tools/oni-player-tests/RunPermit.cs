@@ -140,7 +140,7 @@ namespace OniPlayerTests
                 !(record["mediaPermit"] is JObject media) || media.Count != 14 || (string?)media["state"] != "armed" ||
                 (string?)media["scenario"] != "workshop-media" || (string?)media["scene"] != "blueprints-delivery" ||
                 (string?)media["profileScope"] != "shared-profile-workshop-media" || (string?)media["playerMode"] != "windowed" ||
-                media["mediaProtocol"]?.Type != JTokenType.Integer || (int?)media["mediaProtocol"] != 1 ||
+                media["mediaProtocol"]?.Type != JTokenType.Integer || (int?)media["mediaProtocol"] != 2 ||
                 media["hostProcessId"]?.Type != JTokenType.Integer || media["hostStartedMs"]?.Type != JTokenType.Integer ||
                 media["sessionId"]?.Type != JTokenType.Integer || media["deadlineUtc"]?.Type != JTokenType.Date ||
                 record["attemptId"]?.Type != JTokenType.String || record["inventorySha256"]?.Type != JTokenType.String ||
@@ -165,9 +165,21 @@ namespace OniPlayerTests
         internal bool MatchesMediaRequest(JObject request) => MediaFixture != null && System.DateTime.UtcNow < DeadlineUtc &&
             JToken.DeepEquals(request, MediaEnvelope("media-identify", 1));
 
+        /// <summary>A fresh host challenge binds one load. Only that challenge can later close the live colony.</summary>
+        internal bool MatchesMediaCommand(JObject request, string? session)
+        {
+            if (MediaFixture == null || System.DateTime.UtcNow >= DeadlineUtc ||
+                request["session"]?.Type != JTokenType.String || !(request["session"]!.Value<string>() is string challenge) ||
+                !Guid.TryParseExact(challenge, "N", out var guid) || guid == Guid.Empty || guid.ToString("N") != challenge ||
+                challenge == Attempt) return false;
+            var expected = session == null ? MediaEnvelope("media-load", 3) : MediaEnvelope("media-quit", 5);
+            expected["session"] = session ?? challenge;
+            return JToken.DeepEquals(request, expected);
+        }
+
         internal JObject MediaEnvelope(string kind, int step) => new JObject
         {
-            ["schemaVersion"] = 1, ["kind"] = kind, ["step"] = step, ["mediaProtocol"] = 1,
+            ["schemaVersion"] = 1, ["kind"] = kind, ["step"] = step, ["mediaProtocol"] = 2,
             ["attemptId"] = Attempt, ["nonce"] = Nonce, ["scenario"] = Scenario, ["scene"] = "blueprints-delivery",
             ["profileScope"] = Scope, ["playerMode"] = PlayerMode, ["fixtureSha256"] = MediaFixture
         };

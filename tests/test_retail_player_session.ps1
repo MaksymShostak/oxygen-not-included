@@ -45,6 +45,20 @@ $root = [IO.Path]::GetFullPath($EvidenceDirectory)
 if ([IO.Directory]::Exists($root)) { throw 'Select a fresh fixture directory.' }
 $folder = [IO.Directory]::CreateDirectory([IO.Path]::Combine($root, 'MaksymShostak', 'OniPlayerTests'))
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $CompanionAssembly).Path)
+$proofType = $assembly.GetType('OniPlayerTests.MediaLoadProof', $true)
+foreach ($trial in 'held', 'rejected-read', 'missing-read', 'repeated-read', 'fallback', 'transient-drift', 'late-save') {
+    $proof = [Activator]::CreateInstance($proofType, $true)
+    if ($trial -ne 'missing-read') { $proof.Read($trial -ne 'rejected-read') }
+    if ($trial -eq 'repeated-read') { $proof.Read($true) }
+    if ($trial -eq 'fallback') { $proof.Refuse() }
+    $proof.Complete($true)
+    if ($trial -eq 'transient-drift') { $proof.Refuse() }
+    if ($trial -eq 'late-save') {
+        if (!$proof.Loaded) { throw 'Expected a successful native read before the save attempt.' }
+        $proof.Refuse()
+    }
+    if ($proof.Loaded -ne ($trial -eq 'held')) { throw "Unexpected media load proof for $trial." }
+}
 $read = $assembly.GetType('OniPlayerTests.RunPermit', $true).GetMethod('Read', [Reflection.BindingFlags]'Static,NonPublic')
 $process = [Diagnostics.Process]::GetCurrentProcess()
 try {
@@ -160,7 +174,7 @@ try {
         $media = @{
             state = 'armed'; attemptId = $id; inventorySha256 = 'B' * 64; nonce = 'a' * 64
             scenario = 'workshop-media'; scene = 'blueprints-delivery'; profileScope = 'shared-profile-workshop-media'
-            playerMode = 'windowed'; mediaProtocol = 1; fixtureSha256 = 'c' * 64
+            playerMode = 'windowed'; mediaProtocol = 2; fixtureSha256 = 'c' * 64
             hostProcessId = $process.Id; sessionId = $session
             hostStartedMs = [DateTimeOffset]::new($process.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
             deadlineUtc = [DateTime]::UtcNow.AddMinutes(1).ToString('O')
@@ -178,7 +192,7 @@ try {
             'isolated' { $media.profileScope = 'isolated' }
             'wrong-mode' { $media.playerMode = 'batch' }
             'qa-plan' { $media.storageBinPlan = @{} }
-            'wrong-protocol' { $media.mediaProtocol = 2 }
+            'wrong-protocol' { $media.mediaProtocol = 1 }
             'wrong-scene' { $media.scene = 'blueprints-intervening' }
             'wrong-scenario' { $media.scenario = 'smoke' }
             'bad-digest' { $media.fixtureSha256 = 'x' * 64 }
@@ -191,16 +205,33 @@ try {
         if ($null -eq $permit) { continue }
         $check = $permit.GetType().GetMethod('MatchesMediaRequest', [Reflection.BindingFlags]'Instance,NonPublic')
         $request = @{
-            schemaVersion = 1; kind = 'media-identify'; step = 1; mediaProtocol = 1; scenario = 'workshop-media'
+            schemaVersion = 1; kind = 'media-identify'; step = 1; mediaProtocol = 2; scenario = 'workshop-media'
             scene = 'blueprints-delivery'; attemptId = $id; nonce = 'a' * 64; fixtureSha256 = 'c' * 64
             profileScope = 'shared-profile-workshop-media'; playerMode = 'windowed'
         }
-        foreach ($change in @{}, @{step=2}, @{kind='load'}, @{mediaProtocol=2}, @{fixtureSha256='d' * 64},
+        foreach ($change in @{}, @{step=2}, @{kind='load'}, @{mediaProtocol=1}, @{fixtureSha256='d' * 64},
             @{nonce='e' * 64}, @{attemptId='stale'}, @{scene='other'}, @{savePlan=@{}}) {
             $frame = $request.Clone()
             foreach ($key in $change.Keys) { $frame[$key] = $change[$key] }
             $json = [Newtonsoft.Json.Linq.JObject]::Parse(($frame | ConvertTo-Json -Compress))
             if ($check.Invoke($permit, [object[]]@(,$json)) -ne ($change.Count -eq 0)) { throw 'Unexpected media request decision.' }
+        }
+        $command = $permit.GetType().GetMethod('MatchesMediaCommand', [Reflection.BindingFlags]'Instance,NonPublic')
+        $request.session = [Guid]::NewGuid().ToString('N')
+        foreach ($step in 3, 5) {
+            $request.step = $step
+            $request.kind = if ($step -eq 3) { 'media-load' } else { 'media-quit' }
+            foreach ($change in @{}, @{session=''}, @{session=$id}, @{kind='quit'}, @{step=4}, @{step="$step"},
+                @{mediaProtocol=1}, @{scenario='smoke'}, @{scene='other'}, @{nonce='wrong'}, @{path='foreign.sav'}) {
+                $frame = $request.Clone()
+                foreach ($key in $change.Keys) { $frame[$key] = $change[$key] }
+                $json = [Newtonsoft.Json.Linq.JObject]::Parse(($frame | ConvertTo-Json -Compress))
+                $expectedSession = if ($step -eq 5) { $request.session } else { $null }
+                $argsForCheck = [object[]]::new(2)
+                $argsForCheck[0] = $json
+                $argsForCheck[1] = $expectedSession
+                if ($command.Invoke($permit, $argsForCheck) -ne ($change.Count -eq 0)) { throw 'Unexpected media command decision.' }
+            }
         }
     }
 } finally {

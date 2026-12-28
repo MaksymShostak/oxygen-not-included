@@ -42,7 +42,7 @@ namespace OniPlayerTests
             var observer = new GameObject("ONI Player Tests");
             UnityEngine.Object.DontDestroyOnLoad(observer);
             if (permit.Scenario == "workshop-media")
-                observer.AddComponent<WorkshopMediaIdentity>().Begin(connection, loadedMods, permit);
+                observer.AddComponent<WorkshopMediaRehearsal>().Begin(connection, loadedMods, permit);
             else if (permit.Scenario == "moono-pickups")
                 observer.AddComponent<MoonoPickupTrial>().Begin(connection, loadedMods, permit);
             else

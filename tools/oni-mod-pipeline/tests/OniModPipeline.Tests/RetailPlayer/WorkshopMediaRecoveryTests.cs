@@ -65,7 +65,7 @@ public sealed class WorkshopMediaRecoveryTests
         await Assert.That(request["kind"]!.GetValue<string>()).IsEqualTo("media-identify");
         var reply = new JsonObject
         {
-            ["schemaVersion"] = 1, ["kind"] = "media-identity", ["mediaProtocol"] = 1, ["step"] = 2,
+            ["schemaVersion"] = 1, ["kind"] = "media-identity", ["mediaProtocol"] = 2, ["step"] = 2,
             ["attemptId"] = owner.AttemptId, ["nonce"] = permit.Nonce, ["scene"] = "blueprints-delivery",
             ["scenario"] = "workshop-media", ["profileScope"] = "shared-profile-workshop-media", ["playerMode"] = "windowed",
             ["fixtureSha256"] = Delivery.Sha256, ["processId"] = 77, ["gameBuild"] = 766861, ["gameSha256"] = hash,
@@ -84,7 +84,7 @@ public sealed class WorkshopMediaRecoveryTests
         Check(reply);
         Action<JsonObject>[] changes =
         [
-            f => f["step"] = 1, f => f["mediaProtocol"] = 2, f => f["nonce"] = "stale",
+            f => f["step"] = 1, f => f["mediaProtocol"] = 1, f => f["nonce"] = "stale",
             f => f.Remove("mediaProtocol"), f => f["mediaProtocol"] = "1", f => f["step"] = 3,
             f => f["attemptId"] = "stale", f => f["scene"] = "other", f => f["scenario"] = "smoke",
             f => f["kind"] = "identity", f => f["fixtureSha256"] = new string('b', 64), f => f["processId"] = 76,
@@ -100,6 +100,75 @@ public sealed class WorkshopMediaRecoveryTests
             var invalid = reply.DeepClone().AsObject();
             change(invalid);
             await Assert.That(() => Check(invalid)).Throws<InvalidDataException>();
+        }
+        WorkshopMediaScene Start() => permit.VerifyIdentity(JsonSerializer.SerializeToElement(reply), runtime, 77);
+        var scene = Start();
+        var load = JsonSerializer.SerializeToNode(scene.Load())!.AsObject();
+        await Assert.That(load["kind"]!.GetValue<string>()).IsEqualTo("media-load");
+        await Assert.That(load["step"]!.GetValue<int>()).IsEqualTo(3);
+        await Assert.That(load["session"]!.GetValue<string>()).IsNotEqualTo(
+            JsonSerializer.SerializeToNode(Start().Load())!["session"]!.GetValue<string>());
+        var held = load.DeepClone().AsObject();
+        held["kind"] = "media-held";
+        held["step"] = 4;
+        held["generation"] = 1;
+        held["world"] = 0;
+        held["game"] = -42;
+        held["timeBits"] = BitConverter.DoubleToInt64Bits(12.75);
+        held["frame"] = 100;
+        held["paused"] = true;
+        held["modal"] = false;
+        void Accept(JsonObject sample) => scene.AcceptHeld(JsonSerializer.SerializeToElement(sample));
+        Accept(held);
+        var quit = JsonSerializer.SerializeToNode(scene.Quit())!;
+        await Assert.That(quit["kind"]!.GetValue<string>()).IsEqualTo("media-quit");
+        await Assert.That(quit["step"]!.GetValue<int>()).IsEqualTo(5);
+        await Assert.That(quit["session"]!.GetValue<string>()).IsEqualTo(load["session"]!.GetValue<string>());
+        var detached = held.DeepClone().AsObject();
+        detached["kind"] = "media-detached";
+        detached["step"] = 6;
+        detached["frame"] = 102;
+        detached["detached"] = true;
+        scene.AcceptDetached(JsonSerializer.SerializeToElement(detached));
+        scene.VerifyExit(0, Convert.ToHexString(SHA256.HashData(new byte[] { 1 })));
+        await Assert.That(() => scene.Quit()).Throws<InvalidOperationException>();
+        await Assert.That(() => Start().Quit()).Throws<InvalidOperationException>();
+        Action<JsonObject>[] drift =
+        [
+            f => f["step"] = 4, f => f["session"] = Guid.NewGuid().ToString("N"), f => f["world"] = 1,
+            f => f["game"] = -43, f => f["generation"] = 2, f => f["timeBits"] = BitConverter.DoubleToInt64Bits(12.76),
+            f => f["frame"] = 100, f => f["paused"] = false, f => f["modal"] = true, f => f["detached"] = false,
+            f => f["nonce"] = "changed", f => f["scene"] = "other", f => f["mediaProtocol"] = 1, f => f["extra"] = true
+        ];
+        foreach (var change in drift)
+        {
+            scene = Start();
+            var session = JsonSerializer.SerializeToNode(scene.Load())!["session"]!.GetValue<string>();
+            held["session"] = session;
+            detached["session"] = session;
+            Accept(held);
+            _ = scene.Quit();
+            var invalid = detached.DeepClone().AsObject();
+            change(invalid);
+            await Assert.That(() => scene.AcceptDetached(JsonSerializer.SerializeToElement(invalid))).Throws<InvalidDataException>();
+            await Assert.That(() => scene.AcceptDetached(JsonSerializer.SerializeToElement(detached))).Throws<InvalidOperationException>();
+        }
+        scene = Start();
+        _ = scene.Load();
+        await Assert.That(() => Accept(held)).Throws<InvalidDataException>();
+        await Assert.That(() => scene.Quit()).Throws<InvalidOperationException>();
+        foreach (var (code, outcome) in new (int, byte[]?)[]
+            { (1, [1]), (0, null), (0, []), (0, [0]), (0, [1, 0]), (0, [1, 1]) })
+        {
+            scene = Start();
+            var session = JsonSerializer.SerializeToNode(scene.Load())!["session"]!.GetValue<string>();
+            held["session"] = session;
+            detached["session"] = session;
+            Accept(held);
+            _ = scene.Quit();
+            scene.AcceptDetached(JsonSerializer.SerializeToElement(detached));
+            string? digest = outcome == null ? null : Convert.ToHexString(SHA256.HashData(outcome));
+            await Assert.That(() => scene.VerifyExit(code, digest)).Throws<InvalidDataException>();
         }
         owner.RevokeMedia();
     }
@@ -157,7 +226,8 @@ public sealed class WorkshopMediaRecoveryTests
         changed["mediaPermit"]!["attemptId"] = Guid.NewGuid().ToString("N");
         File.WriteAllText(p.Record, changed.ToJsonString());
         await Assert.That(() => Recovery.Resume(p.Paths, id, p.CheckClosed)).Throws<InvalidDataException>();
-        File.WriteAllText(p.Record, armed);
+        // The pre-load-only permit can still be recovered, but cannot enter a protocol-two rehearsal.
+        File.WriteAllText(p.Record, armed.Replace("\"mediaProtocol\":2", "\"mediaProtocol\":1", StringComparison.Ordinal));
         using var resumed = Recovery.Resume(p.Paths, id, p.CheckClosed);
         await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
         await Assert.That(() => resumed.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), deadline)).Throws<InvalidOperationException>();

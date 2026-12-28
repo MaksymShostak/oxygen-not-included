@@ -1,0 +1,187 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+
+namespace OniPlayerTests
+{
+    /// <summary>The outer filename overload discards the inner reader's bool. Require both in order, exactly once.</summary>
+    internal sealed class MediaLoadProof
+    {
+        private enum State { Waiting, Read, Loaded, Refused }
+        private State state;
+        public bool Loaded => state == State.Loaded;
+        public void Read(bool ok) => state = ok && state == State.Waiting ? State.Read : State.Refused;
+        public void Complete(bool ok) => state = ok && state == State.Read ? State.Loaded : State.Refused;
+        public void Refuse() => state = State.Refused;
+    }
+
+    /// <summary>
+    /// Process-lifetime protection of the selected loader, independent of observer lifetime and pipe liveness.
+    /// This build's MoveCorruptFile is a bare return. LoadFromWorldGen, InitialSave and delayed autosave are not.
+    /// </summary>
+    internal sealed class MediaSaveGuard
+    {
+        private static MediaSaveGuard? active;
+        private readonly FileStream outcome;
+        private readonly FileStream copyPin;
+        private readonly string path;
+        private readonly PrivateSaveHistory history;
+        private readonly MediaLoadProof proof = new MediaLoadProof();
+        private SaveLoader? loader;
+        private Game? game;
+        private GameClock? clock;
+        private bool failed;
+        private readonly Harmony harmony;
+        private readonly MethodInfo[] methods;
+
+        private MediaSaveGuard(string attempt, FileStream copy, PrivateSaveHistory history)
+        {
+            this.history = history;
+            copyPin = copy;
+            path = copy.Name;
+            harmony = new Harmony("MaksymShostak.OniPlayerTests.media." + attempt);
+            methods = new[]
+            {
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "OnSpawn"),
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "Load", new[] { typeof(IReader) }),
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "Load", new[] { typeof(string) }),
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "LoadFromWorldGen", Type.EmptyTypes),
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "InitialSave", Type.EmptyTypes),
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "Save", new[] { typeof(string), typeof(bool), typeof(bool) }),
+                AccessTools.DeclaredMethod(typeof(GameClock), "DoAutoSave", new[] { typeof(int) }),
+                AccessTools.DeclaredMethod(typeof(GameClock), "AddTime", new[] { typeof(float) }),
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "SetActiveSaveFilePath", new[] { typeof(string) })
+            };
+            if (methods.Any(m => m == null || Harmony.GetPatchInfo(m)?.Owners.Any() == true))
+                throw new InvalidOperationException("The native media save path is unavailable.");
+            // Hold exclusively to process exit, including any late native callbacks after observer destruction.
+            string file = Path.Combine(Path.GetDirectoryName(path)!, "media", "scene-outcome");
+            SaveReloadFixture.RequireOrdinaryPath(file);
+            outcome = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        }
+
+        internal static MediaSaveGuard Install(string attempt, FileStream copy, PrivateSaveHistory history)
+        {
+            if (active != null) throw new InvalidOperationException("Media save protection is already installed.");
+            var guard = new MediaSaveGuard(attempt, copy, history);
+            active = guard;
+            var h = guard.harmony;
+            var m = guard.methods;
+            HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(MediaSaveGuard), name);
+            h.Patch(m[0], prefix: Hook(nameof(Bind)));
+            h.Patch(m[1], postfix: Hook(nameof(Read)));
+            h.Patch(m[2], postfix: Hook(nameof(Complete)));
+            foreach (int i in new[] { 3, 4, 5 }) h.Patch(m[i], prefix: Hook(nameof(BlockLoaderEffect)));
+            h.Patch(m[6], prefix: Hook(nameof(BlockAutoSave)));
+            h.Patch(m[7], prefix: Hook(nameof(ObserveTime)));
+            h.Patch(m[8], prefix: Hook(nameof(ObserveSelection)));
+            guard.RequireInstalled();
+            return guard;
+        }
+
+        internal void RequireInstalled()
+        {
+            if (failed || !copyPin.CanRead || !history.Installed ||
+                methods.Any(m => Harmony.GetPatchInfo(m)?.Owners.SingleOrDefault() != harmony.Id))
+                throw new InvalidOperationException("Media protection was refused or changed.");
+        }
+
+        internal void Refuse()
+        {
+            proof.Refuse();
+            if (failed) return;
+            failed = true;
+            outcome.WriteByte(0);
+            outcome.Flush(true);
+        }
+
+        internal void ObserveQuit()
+        {
+            RequireInstalled();
+            if (!proof.Loaded) throw new InvalidOperationException("The private scene was refused.");
+            outcome.WriteByte(1);
+            outcome.Flush(true);
+        }
+
+        private bool Exact(string? selected) => string.Equals(selected, path, StringComparison.OrdinalIgnoreCase);
+        private static void Bind(SaveLoader __instance)
+        {
+            var guard = active!;
+            if (!guard.Exact(SaveLoader.GetActiveSaveFilePath())) return;
+            if (guard.loader is object) guard.Refuse();
+            guard.loader = __instance;
+            guard.game = Game.Instance;
+            guard.history.BindActiveFixture(guard.path);
+        }
+
+        private static void Read(SaveLoader __instance, bool __runOriginal, bool __result)
+        {
+            var guard = active!;
+            if (!ReferenceEquals(guard.loader, __instance)) return;
+            guard.proof.Read(__runOriginal && __result);
+            if (!__runOriginal || !__result) guard.Refuse();
+        }
+
+        private static void Complete(SaveLoader __instance, string __0, bool __runOriginal, bool __result)
+        {
+            var guard = active!;
+            if (!ReferenceEquals(guard.loader, __instance)) return;
+            guard.proof.Complete(__runOriginal && __result && guard.Exact(__0) && guard.Exact(SaveLoader.GetActiveSaveFilePath()));
+            if (!guard.proof.Loaded) guard.Refuse();
+        }
+
+        // Returning false interrupts the native body before folder creation, pruning, file open or fallback.
+        private static bool BlockLoaderEffect(SaveLoader __instance)
+        {
+            var guard = active!;
+            if (!ReferenceEquals(guard.loader, __instance) && !guard.Exact(SaveLoader.GetActiveSaveFilePath())) return true;
+            guard.Refuse();
+            return false;
+        }
+
+        private static bool BlockAutoSave(GameClock __instance)
+        {
+            var guard = active!;
+            if (!ReferenceEquals(guard.clock, __instance) && !guard.Exact(SaveLoader.GetActiveSaveFilePath()) &&
+                !(guard.loader is object && ReferenceEquals(guard.loader, SaveLoader.Instance)) &&
+                !(guard.game is object && ReferenceEquals(guard.game, Game.Instance))) return true;
+            guard.Refuse();
+            return false;
+        }
+
+        private static void ObserveTime(GameClock __instance, float __0)
+        {
+            var guard = active!;
+            if (__0 != 0 && (ReferenceEquals(guard.clock, __instance) ||
+                (guard.proof.Loaded && guard.IsSelected && ReferenceEquals(GameClock.Instance, __instance)))) guard.Refuse();
+        }
+
+        private static void ObserveSelection(string __0)
+        {
+            var guard = active!;
+            if (guard.loader is object && ReferenceEquals(guard.loader, SaveLoader.Instance) && !guard.Exact(__0))
+                guard.Refuse();
+        }
+
+        internal bool IsSelected => Exact(SaveLoader.GetActiveSaveFilePath());
+
+        internal void RequireLoaded()
+        {
+            if (failed || !proof.Loaded || loader == null || !ReferenceEquals(loader, SaveLoader.Instance) ||
+                !loader.loadedFromSave || loader.GameInfo.isAutoSave || Game.Instance == null || GameClock.Instance == null ||
+                (game is object && !ReferenceEquals(game, Game.Instance)) || (clock is object && !ReferenceEquals(clock, GameClock.Instance)) ||
+                !IsSelected || !ExactAutoSavePath())
+                throw new InvalidOperationException("The media colony was not loaded from the protected private copy.");
+            game = Game.Instance;
+            clock = GameClock.Instance;
+            history.BindActiveFixture(path);
+        }
+
+        // The native helper falls back to a profile location if the active path is absent.
+        private bool ExactAutoSavePath() => string.Equals(SaveLoader.GetActiveAutoSavePath(),
+            Path.Combine(Path.GetDirectoryName(path)!, "auto_save"), StringComparison.OrdinalIgnoreCase);
+    }
+}
