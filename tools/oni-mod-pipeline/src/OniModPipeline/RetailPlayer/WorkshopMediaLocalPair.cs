@@ -23,16 +23,18 @@ internal sealed class WorkshopMediaLocalPair
 
     private readonly RetailProfilePaths paths;
     internal MediaLocalSources Prior { get; }
+    internal string PriorReleaseRoot { get; }
     internal string ReceiptPath { get; }
     internal MediaFileStamp Receipt { get; }
     internal ImmutableArray<Leaf> Leaves { get; }
     internal ImmutableArray<Leaf> Changes { get; }
 
-    private WorkshopMediaLocalPair(RetailProfilePaths paths, MediaLocalSources prior, string receiptPath,
+    private WorkshopMediaLocalPair(RetailProfilePaths paths, MediaLocalSources prior, string priorReleaseRoot, string receiptPath,
         MediaFileStamp receipt, ImmutableArray<Leaf> leaves)
     {
         this.paths = paths;
         Prior = prior;
+        PriorReleaseRoot = priorReleaseRoot;
         ReceiptPath = receiptPath;
         Receipt = receipt;
         Leaves = leaves;
@@ -96,7 +98,7 @@ internal sealed class WorkshopMediaLocalPair
         leaves.Add(new(MediaLocalRole.OwnershipMarker, ModInstaller.OwnershipMarkerFileName, markerPath,
             marker, selectedMarker, marker == selectedMarker ? [] : [.. replacement]));
         token.ThrowIfCancellationRequested();
-        return new(paths, prior, receiptPath, receiptStamp, leaves.ToImmutable());
+        return new(paths, prior, old.Layout.ReleaseCandidatesDirectory, receiptPath, receiptStamp, leaves.ToImmutable());
 
         void AddRuntime(MediaLocalRole role, string root, IReadOnlyList<RuntimeFile> originals, IReadOnlyList<RuntimeFile> selected)
         {

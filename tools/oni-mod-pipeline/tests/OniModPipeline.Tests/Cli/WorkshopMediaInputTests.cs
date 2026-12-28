@@ -237,6 +237,118 @@ public sealed class WorkshopMediaInputTests
             await Assert.That(result.StandardOutput).Contains("EXPANSION1_ID registrations (Local product 1, Local companion 0, other 1)");
     }
 
+    [Test]
+    [Arguments("valid", "")]
+    [Arguments("no-consent", "--shared-profile-workshop-media")]
+    [Arguments("prior", "receipt")]
+    [Arguments("unsafe", "destination")]
+    [Arguments("alias", "canonical")]
+    [Arguments("inactive", "Steam")]
+    [Arguments("pointer", "active save")]
+    [Arguments("changed-session", "desktop")]
+    [Arguments("recorder", "FFmpeg")]
+    [Arguments("cloud-without-link", "cloud store")]
+    [Arguments("wrong-prior-digest", "receipt")]
+    public async Task Rehearsal_OnlyPlansAgainstTheVerifiedPriorPair(string trial, string refusal)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("The planning inventory uses Windows identities.");
+        await using var candidate = await CandidateFixture.CreateMixedAsync();
+        var provenance = await candidate.ReadJsonAsync<BuildProvenance>(candidate.Layout.BuildProvenancePath);
+        using var temp = new TemporaryDirectory();
+        using var output = new TemporaryDirectory();
+        var inputs = await PrepareSourcesAsync(temp, candidate, provenance, "valid");
+        var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
+        var system = new GameInstallationCandidateSource(HostOperatingSystem.Windows, temp.Path, paths.Documents, [temp.Path]);
+        await File.WriteAllBytesAsync(temp.GetPath("steam.exe"), []);
+        await File.WriteAllTextAsync(temp.GetPath("steamapps", "libraryfolders.vdf"),
+            $"\"libraryfolders\" {{ \"0\" {{ \"path\" \"{temp.Path.Replace('\\', '/').TrimEnd('/')}\" \"apps\" {{ \"457140\" \"123\" }} }} }}");
+        await File.WriteAllTextAsync(temp.GetPath("steamapps", "appmanifest_457140.acf"),
+            "\"AppState\" { \"appid\" \"457140\" \"installdir\" \"OxygenNotIncluded\" }");
+        Directory.CreateDirectory(paths.ProductDirectory);
+        var content = candidate.Layout.WorkshopContentDirectory;
+        foreach (var file in Directory.EnumerateFiles(content, "*", SearchOption.AllDirectories))
+        {
+            string target = Path.Combine(paths.ProductDirectory, Path.GetRelativePath(content, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+        var installer = new ModInstallationOperations();
+        await installer.WriteJsonCreateNewAsync(Path.Combine(paths.ProductDirectory, ModInstaller.OwnershipMarkerFileName),
+            new OwnershipMarker(1, SmokeWorkspace.ProductId, "DeliveryTemperatureLimit", provenance.ReleaseContentDigest), CancellationToken.None);
+        await installer.WriteJsonCreateNewAsync(candidate.Layout.InstallationReceiptPath,
+            new InstallationReceipt(1, SmokeWorkspace.ProductId, candidate.Layout.Version, provenance.ReleaseContentDigest,
+                InstallTarget.Local, paths.ProductDirectory, DateTimeOffset.UtcNow, trial != "prior"), CancellationToken.None);
+        string previous = Directory.CreateDirectory(temp.GetPath("previous")).FullName;
+        Directory.CreateDirectory(paths.CompanionDirectory);
+        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(inputs.Dll)!))
+        {
+            var old = Path.Combine(previous, Path.GetFileName(file));
+            File.Copy(file, old);
+            if (Path.GetFileName(old) == "mod.yaml") await File.AppendAllTextAsync(old, "\n");
+            File.Copy(old, Path.Combine(paths.CompanionDirectory, Path.GetFileName(file)));
+        }
+        await File.WriteAllTextAsync(paths.ProtectedFile(MediaFile.Registry), """
+            {"version":1,"mod_load_in_progress":false,"mods":[
+             {"label":{"distribution_platform":0,"id":"DeliveryTemperatureLimit"},"enabledForDlc":[""],"staticID":"MaksymShostak.DeliveryTemperatureLimit","status":1},
+             {"label":{"distribution_platform":0,"id":"OniPlayerTests"},"enabledForDlc":[],"staticID":"MaksymShostak.OniPlayerTests","status":1},
+             {"label":{"distribution_platform":1,"id":"another"},"enabledForDlc":["EXPANSION1_ID"],"staticID":"another","status":1}]}
+            """);
+        var saves = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files")).FullName;
+        var save = Path.Combine(saves, "personal.sav");
+        await File.WriteAllTextAsync(save, "untouched");
+        await File.WriteAllTextAsync(paths.ProtectedFile(MediaFile.Preferences),
+            $"strings:\n  {(trial == "pointer" ? "Unknown" : "SaveFilenameKey/")}: '{save}'\nints: {{}}\nfloats: {{}}\n");
+        int profiles = 0, desktops = 0;
+        string recorder = Directory.CreateDirectory(temp.GetPath("recorder")).FullName;
+        if (trial == "recorder")
+        {
+            await File.WriteAllTextAsync(Path.Combine(recorder, "ffmpeg.exe"), "not approved");
+            await File.WriteAllTextAsync(Path.Combine(recorder, "ffprobe.exe"), "not approved");
+        }
+        var root = new RootCommand();
+        root.Subcommands.Add(WorkshopMediaCommand.Create(() =>
+        {
+            profiles++;
+            return new(paths, system, _ => trial != "inactive");
+        }, new WorkshopRehearsalHost(() =>
+        {
+            if (++desktops > 1 && trial == "changed-session") throw new InvalidOperationException();
+        }, closed => new(closed, () => []), path =>
+        {
+            if (trial == "recorder") WorkshopStillRecorder.RequireTools(path);
+            if (path != recorder) throw new InvalidDataException();
+        })));
+        string[] consent = trial == "no-consent" ? [] : ["--shared-profile-workshop-media"];
+        string destination = trial == "unsafe" ? Path.Combine(saves, "new") : output.GetPath("new");
+        string[] cloud = trial == "cloud-without-link" ? ["--cloud-save-store", Directory.CreateDirectory(temp.GetPath("cloud")).FullName] : [];
+        string[] Snapshot() => Directory.EnumerateFileSystemEntries(temp.Path, "*", SearchOption.AllDirectories)
+            .Order().Select(path => Directory.Exists(path) ? path : path + Hash(path)).ToArray();
+        var before = Snapshot();
+        var result = await DiagnoseCommandTests.InvokeAsync(root,
+            ["capture-workshop-media", "rehearse-blueprints", .. inputs.Arguments, .. consent, .. cloud,
+            "--prior-candidate", candidate.Root, "--prior-candidate-digest", trial == "wrong-prior-digest" ? new string('0', 64) : provenance.ReleaseContentDigest,
+            "--prior-companion-directory", previous, "--prior-companion-sha256", Hash(inputs.Dll),
+            "--recorder-directory", trial == "alias" ? Path.Combine(recorder, ".") : recorder, "--results-directory", destination]);
+        await Assert.That(before.SequenceEqual(Snapshot())).IsTrue();
+        await Assert.That(Directory.EnumerateFileSystemEntries(output.Path).Any()).IsFalse();
+        await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "alias" ? 0 : 1);
+        await Assert.That((result.StandardOutput + result.StandardError).Contains("personal.sav", StringComparison.Ordinal)).IsFalse();
+        using var released = File.Open(save, FileMode.Open, FileAccess.Read, FileShare.None);
+        if (refusal.Length > 0)
+        {
+            await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.InvalidInput);
+            await Assert.That(result.StandardError).Contains(refusal);
+            if (trial == "changed-session") await Assert.That(result.StandardOutput).Contains("Scanning");
+            return;
+        }
+        await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.StandardError);
+        await Assert.That(result.StandardOutput).Contains("Read-only");
+        await Assert.That(result.StandardOutput).Contains(Path.Combine(paths.CompanionDirectory, "mod.yaml"));
+        await Assert.That(result.StandardOutput).Contains("EXPANSION1_ID");
+        await Assert.That(result.StandardOutput).Contains("Save and history SHA-256");
+        await Assert.That(result.StandardOutput).Contains(destination);
+    }
+
     private static async Task<CommandInvocation> InvokeWithoutProfileAsync(string[] arguments)
     {
         var calls = 0;

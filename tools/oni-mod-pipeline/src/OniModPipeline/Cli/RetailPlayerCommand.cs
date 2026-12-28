@@ -521,6 +521,9 @@ internal static class RetailPlayerCommand
             command.Options.Add(fixtureHash);
         }
 
+        internal (string Candidate, string Fixture) Paths(ParseResult result) =>
+            (result.GetValue(candidate)!, result.GetValue(fixture)!);
+
         internal Task<RetailPlayerInputs> ReadAsync(ParseResult result, CancellationToken token) =>
             RetailPlayerInputs.ReadAsync(result.GetValue(candidate)!, result.GetValue(candidateDigest)!,
                 result.GetValue(fixture)!, result.GetValue(fixtureHash)!, token);

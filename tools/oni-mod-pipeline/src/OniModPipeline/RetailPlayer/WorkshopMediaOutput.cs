@@ -147,7 +147,7 @@ internal sealed class WorkshopMediaOutput : IDisposable
         catch (DirectoryNotFoundException) { return false; }
     }
 
-    private static void RequireAbsolute(string path)
+    internal static void RequireAbsolute(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || path.StartsWith('\\') ||
             path.Contains('/') || path.AsSpan(2).Contains(':') || Path.GetFullPath(path) != path ||

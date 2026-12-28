@@ -42,10 +42,7 @@ internal static class WorkshopStillRecorder
         string encoder = Path.Combine(tools, "ffmpeg.exe"), probe = Path.Combine(tools, "ffprobe.exe");
         using var ffmpeg = OpenPhysical(encoder);
         using var ffprobe = OpenPhysical(probe);
-        var encoderStamp = MediaFileStamp.Read(ffmpeg, encoder);
-        var probeStamp = MediaFileStamp.Read(ffprobe, probe);
-        if (encoderStamp.Sha256 != Encoder || probeStamp.Sha256 != Probe)
-            throw new InvalidDataException("Unqualified workshop recorder binaries.");
+        var (encoderStamp, probeStamp) = VerifyTools(ffmpeg, ffprobe);
 
         string first = Path.Combine(root, "before.png"), second = Path.Combine(root, "after.png");
         using var beforeOutput = commands.ReserveOutput(first);
@@ -108,6 +105,24 @@ internal static class WorkshopStillRecorder
                 throw new InvalidDataException("Workshop still readback failed.");
             return System.Text.Encoding.UTF8.GetString(output.ToArray());
         }
+    }
+
+    /// <summary>Inspect the exact encoder and probe without executing either or authorizing later use.</summary>
+    internal static void RequireTools(string directory)
+    {
+        string tools = RequireDirectory(directory);
+        using var ffmpeg = OpenPhysical(Path.Combine(tools, "ffmpeg.exe"));
+        using var ffprobe = OpenPhysical(Path.Combine(tools, "ffprobe.exe"));
+        VerifyTools(ffmpeg, ffprobe);
+    }
+
+    private static (MediaFileStamp, MediaFileStamp) VerifyTools(FileStream ffmpeg, FileStream ffprobe)
+    {
+        var encoder = MediaFileStamp.Read(ffmpeg, ffmpeg.Name);
+        var probe = MediaFileStamp.Read(ffprobe, ffprobe.Name);
+        if (encoder.Sha256 != Encoder || probe.Sha256 != Probe)
+            throw new InvalidDataException("Unqualified workshop recorder binaries.");
+        return (encoder, probe);
     }
 
     /// <summary>Reserve a dedicated directory for this pair, separate from the verified installation.</summary>

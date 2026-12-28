@@ -8,7 +8,7 @@ namespace MaksymShostak.OniModPipeline.Cli;
 /// <summary>Inspect a Blueprints rehearsal without starting a player or issuing QA evidence.</summary>
 internal static class WorkshopMediaCommand
 {
-    internal static Command Create(Func<WorkshopMediaProfile>? resolveProfile = null)
+    internal static Command Create(Func<WorkshopMediaProfile>? resolveProfile = null, WorkshopRehearsalHost? host = null)
     {
         var command = new Command("capture-workshop-media", "Prepare Workshop media for Delivery Temperature Limit.");
         var inspect = new Command("inspect-inputs", "Check the Blueprints delivery sources without launching the player.");
@@ -70,7 +70,70 @@ internal static class WorkshopMediaCommand
             }
         });
         command.Subcommands.Add(profile);
+        command.Subcommands.Add(Rehearse(resolveProfile, host));
         return command;
+    }
+
+    private static Command Rehearse(Func<WorkshopMediaProfile>? resolveProfile, WorkshopRehearsalHost? host)
+    {
+        var command = new Command("rehearse-blueprints", "Read-only private preflight for Blueprints. No launch or capture.");
+        var sources = new InputOptions(command);
+        var consent = new Option<bool>("--shared-profile-workshop-media") { Required = true, Arity = ArgumentArity.Zero };
+        command.Options.Add(consent);
+        var prior = Add("--prior-candidate", "Original Local candidate with its verified installation receipt.");
+        var digest = Add("--prior-candidate-digest", "Independently verified original release-content SHA-256.");
+        var bundle = Add("--prior-companion-directory", "Independent original companion bundle.");
+        var sha = Add("--prior-companion-sha256", "Independently verified original OniPlayerTests.dll SHA-256.");
+        var recorder = Add("--recorder-directory", "Approved physical FFmpeg and FFprobe directory.");
+        var destination = Add("--results-directory", "New directory in a private, unsynchronized local parent.");
+        var cloud = Add("--cloud-save-store", "Only for an existing cloud symlink. Supply its independently verified physical directory.", false);
+        command.SetAction(async (result, token) =>
+        {
+            var console = result.InvocationConfiguration;
+            if (!result.GetValue(consent) || !OperatingSystem.IsWindows())
+            {
+                console.Error.WriteLine("Use --shared-profile-workshop-media on Windows.");
+                return (int)PipelineExitCode.InvalidInput;
+            }
+
+            string remedy = "Supply canonical absolute local paths for all Blueprints inputs and the destination.";
+            try
+            {
+                var previous = new MediaLocalSources(result.GetValue(prior)!, result.GetValue(digest)!,
+                    result.GetValue(bundle)!, result.GetValue(sha)!);
+                var selection = new WorkshopRehearsalSelection(previous, result.GetValue(recorder)!,
+                    result.GetValue(destination)!, result.GetValue(cloud), sources.ManifestPath(result));
+                foreach (string path in sources.SourcePaths(result).Concat(selection.Paths()))
+                {
+                    WorkshopMediaOutput.RequireAbsolute(path);
+                    if (path.Split('\\').Skip(1).Any(part => part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ')))
+                        throw new InvalidDataException();
+                    SmokeWorkspace.CheckPath(path);
+                }
+                remedy = "Verify the selected Blueprints sources with inspect-inputs.";
+                var inputs = await sources.ReadAsync(result, token).ConfigureAwait(false);
+                remedy = "Verify the current Windows profile and Steam installation.";
+                var account = (resolveProfile ?? WorkshopMediaProfile.Current)();
+                var plan = await WorkshopRehearsalPlan.InspectAsync(account, host ?? WorkshopRehearsalHost.Current(),
+                    inputs, selection, console.Output, message => remedy = message, token).ConfigureAwait(false);
+                plan.Report(console.Output);
+                return (int)PipelineExitCode.Success;
+            }
+            catch (Exception error) when (IsInputError(error) || error is System.Security.SecurityException
+                or System.ComponentModel.Win32Exception or OverflowException)
+            {
+                console.Error.WriteLine(remedy);
+                return (int)PipelineExitCode.InvalidInput;
+            }
+        });
+        return command;
+
+        Option<string> Add(string name, string description, bool required = true)
+        {
+            var option = new Option<string>(name) { Required = required, Description = description };
+            command.Options.Add(option);
+            return option;
+        }
     }
 
     private static bool IsInputError(Exception error) => RetailPlayerCommand.IsInputError(error) ||
@@ -94,12 +157,20 @@ internal static class WorkshopMediaCommand
             command.Options.Add(companionSha);
         }
 
+        internal string ManifestPath(ParseResult result) => result.GetValue(manifest)!;
+
+        internal IEnumerable<string> SourcePaths(ParseResult result)
+        {
+            var (candidate, fixture) = inputs.Paths(result);
+            return [candidate, fixture, result.GetValue(game)!, result.GetValue(companion)!];
+        }
+
         internal async Task<WorkshopMediaInputs> ReadAsync(ParseResult result, CancellationToken token)
         {
             var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
             var candidate = RetailAcceptanceCandidate.From(verified.Candidate);
             var policy = await RetailFixtureManifest.ReadAsync(
-                result.GetValue(manifest)!, candidate.FixtureManifestSha256, token).ConfigureAwait(false);
+                ManifestPath(result), candidate.FixtureManifestSha256, token).ConfigureAwait(false);
             // Other approved saves serve different scenarios and cannot establish the delivery scene.
             var delivery = policy.Fixtures["blueprints-delivery"];
             if (verified.Fixture.Sha256 != delivery.Sha256 || verified.Fixture.ByteLength != delivery.Bytes)

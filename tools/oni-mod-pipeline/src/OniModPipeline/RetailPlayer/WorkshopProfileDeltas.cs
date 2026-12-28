@@ -86,6 +86,13 @@ internal static class WorkshopProfileDeltas
         }
     }
 
+    /// <summary>Recognize the original active save without reporting or following its private value.</summary>
+    internal static void RequireActiveSave(ReadOnlyMemory<byte> bytes)
+    {
+        try { _ = ReadPreferences(bytes); }
+        catch (YamlException) { throw new InvalidDataException("Unrecognized active save preference."); }
+    }
+
     private readonly record struct Field(string Table, string Key, bool PlainKey, string Value, bool PlainValue);
 
     // Consume YamlDotNet events before anchor resolution or implicit scalar conversion can erase distinctions.

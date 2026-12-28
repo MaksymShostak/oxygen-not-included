@@ -15,7 +15,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMediaDisplay.Value[]?> read)
 {
     private const string SubKey = @"Software\Klei\Oxygen Not Included";
-    private const string Location = @"HKCU\" + SubKey;
+    internal const string Location = @"HKCU\" + SubKey;
     private const string InvalidBackup = "Unity display backup invalid. Preserve the private attempt record and recover its original inventory.";
 
     /// <summary>Native registry type and exact bytes, without string expansion or numeric conversion.</summary>
