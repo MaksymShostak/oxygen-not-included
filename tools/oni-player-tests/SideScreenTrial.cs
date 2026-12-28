@@ -8,7 +8,7 @@ using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using TMPro;
 using UnityEngine;
-using UnityEngine.EventSystems;
+using static OniPlayerTests.LiveTemperatureEditor;
 using UIEvents = UnityEngine.EventSystems.EventSystem;
 
 namespace OniPlayerTests
@@ -16,6 +16,7 @@ namespace OniPlayerTests
     /// <summary>Drive one live temperature side screen through Unity selection, TMP editing, Klei keyboard dispatch and ordinary deliveries.</summary>
     internal sealed class SideScreenTrial : IDisposable
     {
+        private readonly LiveTemperatureEditor editor;
         private readonly string attempt;
         private readonly JObject plan;
         private readonly Assembly product;
@@ -38,6 +39,7 @@ namespace OniPlayerTests
 
         internal SideScreenTrial(string attempt, JObject plan, Assembly product, Func<bool> owns)
         {
+            editor = new LiveTemperatureEditor(RequireWidget);
             this.attempt = attempt; this.plan = plan; this.product = product; this.owns = owns;
             int id = (int)plan["binId"]!, world = (int)plan["world"]!, cell = (int)plan["cell"]!;
             bin = Components.BuildingCompletes.Items.SingleOrDefault(b => b != null && b.Def?.PrefabID == StorageLockerConfig.ID &&
@@ -64,7 +66,6 @@ namespace OniPlayerTests
         }
 
         private T? Field<T>(string name) where T : class => widget == null ? null : AccessTools.Field(widgetType, name).GetValue(widget) as T;
-        private static bool Captures(KScreen? s) => s != null && (bool)AccessTools.Property(typeof(KScreen), "isEditing").GetValue(s);
 
         private JObject Focus()
         {
@@ -85,16 +86,6 @@ namespace OniPlayerTests
                 ["feedbackActive"] = Field<GameObject>("statusLabel")?.activeInHierarchy == true });
         }
 
-        private static IEnumerable<int> Until(Func<bool> ready, string condition)
-        {
-            float end = Time.realtimeSinceStartup + 8;
-            while (!ready())
-            {
-                if (Time.realtimeSinceStartup >= end) throw new InvalidOperationException("Timed out waiting for " + condition + ".");
-                yield return 0;
-            }
-        }
-
         private void RequireWidget(GameObject control)
         {
             if (!owns() || bin == null || widget == null || !widget.gameObject.activeInHierarchy || !control.activeInHierarchy ||
@@ -104,57 +95,14 @@ namespace OniPlayerTests
                 throw new InvalidOperationException("The live widget or control is no longer bound to the approved bin.");
         }
 
-        private void Click(GameObject target)
-        {
-            var e = new PointerEventData(UIEvents.current) { button = PointerEventData.InputButton.Left };
-            RequireWidget(target);
-            ExecuteEvents.Execute(target, e, ExecuteEvents.pointerDownHandler);
-            RequireWidget(target);
-            ExecuteEvents.Execute(target, e, ExecuteEvents.pointerUpHandler);
-            RequireWidget(target);
-            ExecuteEvents.Execute(target, e, ExecuteEvents.pointerClickHandler);
-        }
-
-        private IEnumerable<int> FocusField(TMP_InputField f)
-        {
-            RequireWidget(f.gameObject);
-            UIEvents.current.SetSelectedGameObject(f.gameObject);
-            Click(f.gameObject);
-            foreach (int tick in Until(() => f.isFocused && UIEvents.current.currentSelectedGameObject == f.gameObject,
-                "live TMP input focus")) yield return tick;
-        }
-
-        private static readonly MethodInfo ProcessKey = typeof(TMP_InputField).GetMethod("ProcessEvent")!;
-        private static readonly Type UnityEvent = ProcessKey.GetParameters()[0].ParameterType;
-
-        // This is the live TMP editor's public path to KeyPressed. No product listener is called directly.
-        private void Key(TMP_InputField field, KeyCode code, char character = '\0', bool control = false)
-        {
-            RequireWidget(field.gameObject);
-            if (!field.isFocused || UIEvents.current.currentSelectedGameObject != field.gameObject)
-                throw new InvalidOperationException("The selected TMP field lost focus before the edit.");
-            var e = Activator.CreateInstance(UnityEvent)!;
-            var kind = UnityEvent.GetProperty("type")!;
-            kind.SetValue(e, Enum.Parse(kind.PropertyType, "KeyDown"));
-            UnityEvent.GetProperty("keyCode")!.SetValue(e, code);
-            UnityEvent.GetProperty("character")!.SetValue(e, character);
-            UnityEvent.GetProperty("control")!.SetValue(e, control);
-            ProcessKey.Invoke(field, new[] { e });
-        }
-
         private IEnumerable<int> Edit(TMP_InputField field, string text, string stage)
         {
-            foreach (int f in FocusField(field)) yield return f;
+            foreach (int f in editor.FocusField(field)) yield return f;
             var trace = new JObject { ["stage"] = stage, ["field"] = field == low ? "low" : "high", ["before"] = field.text,
                 ["focus"] = Focus(), ["frame"] = Time.frameCount, ["route"] = "TMP_InputField.ProcessEvent" };
-            Key(field, KeyCode.A, control: true);
-            if (text.Length == 0) Key(field, KeyCode.Delete);
-            else foreach (char digit in text) Key(field, (KeyCode)((int)KeyCode.Alpha0 + digit - '0'), digit);
+            editor.Replace(field, text);
             trace["typed"] = field.text; trace["delete"] = text.Length == 0; keys.Add(trace);
-            RequireWidget(field.gameObject);
-            UIEvents.current.SetSelectedGameObject(null);
-            yield return 0;
-            foreach (int f in Until(() => !field.isFocused && !Captures(field == low ? lowScreen : highScreen), "end-of-frame input release")) yield return f;
+            foreach (int f in editor.Release(field, field == low ? lowScreen : highScreen)) yield return f;
             ObserveEdit(stage);
         }
 
@@ -201,12 +149,9 @@ namespace OniPlayerTests
             foreach (int f in Pan("open")) yield return f;
             foreach (int f in Edit(high, highText, "high-first")) yield return f;
             foreach (int f in Edit(low, lowText, "bounded")) yield return f;
-            foreach (int f in FocusField(high)) yield return f;
+            foreach (int f in editor.FocusField(high)) yield return f;
             foreach (int f in Pan("focused", highScreen)) yield return f;
-            RequireWidget(high.gameObject);
-            UIEvents.current.SetSelectedGameObject(null);
-            yield return 0;
-            foreach (int f in Until(() => !high.isFocused && !Captures(highScreen), "the released temperature editor")) yield return f;
+            foreach (int f in editor.Release(high, highScreen, "the released temperature editor")) yield return f;
             foreach (int f in Pan("released")) yield return f;
             camera?.Dispose();
             foreach (int f in Edit(low, invalidText, "invalid")) yield return f;
@@ -214,7 +159,7 @@ namespace OniPlayerTests
             foreach (int f in Edit(low, "", "low-deleted")) yield return f;
             foreach (int f in Edit(high, "", "both-deleted")) yield return f;
             foreach (int f in Edit(high, highText, "before-button")) yield return f;
-            Click(clearButton!); yield return 0; ObserveEdit("button-cleared");
+            editor.Click(clearButton!); yield return 0; ObserveEdit("button-cleared");
             Facts["editingComplete"] = true;
             StorageDeliveryTrial.StartAfterUiClear(attempt, plan, product, bin, owns, out delivery);
             while (!delivery!.CanReport) yield return 0;

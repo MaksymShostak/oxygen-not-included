@@ -45,6 +45,36 @@ $root = [IO.Path]::GetFullPath($EvidenceDirectory)
 if ([IO.Directory]::Exists($root)) { throw 'Select a fresh fixture directory.' }
 $folder = [IO.Directory]::CreateDirectory([IO.Path]::Combine($root, 'MaksymShostak', 'OniPlayerTests'))
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $CompanionAssembly).Path)
+# Exercise the compiled frame gate without loading Unity or starting a player.
+$frameType = $assembly.GetType('OniPlayerTests.WorkshopFrame', $true)
+$pixels = $frameType.GetMethod('Pixels', [Reflection.BindingFlags]'Static,NonPublic')
+$sample = $frameType.GetMethod('Sample', [Reflection.BindingFlags]'Instance,NonPublic')
+$same = $frameType.GetMethod('RequireSame', [Reflection.BindingFlags]'Instance,NonPublic')
+function Assert-FrameRejected([scriptblock] $operation) {
+    try { & $operation }
+    catch {
+        if ($_.Exception.GetBaseException() -is [InvalidOperationException]) { return }
+        throw
+    }
+    throw 'Invalid Workshop frame was accepted.'
+}
+$crop = $pixels.Invoke($null, @([float]10.2, [float]4.7, [float]81.9, [float]19.1, 100, 60))
+if ($crop.Item1 -ne 10 -or $crop.Item2 -ne 40 -or $crop.Item3 -ne 72 -or $crop.Item4 -ne 16) {
+    throw 'Crop must enclose each field in top-left client coordinates.'
+}
+foreach ($bounds in @(-0.2, 1, 50, 5), @(10, 4, 50, 60.2), @(10, 4, 10, 5), @([float]::NaN, 4, 30, 5)) {
+    Assert-FrameRejected { $pixels.Invoke($null, @([float]$bounds[0], [float]$bounds[1], [float]$bounds[2], [float]$bounds[3], 100, 60)) }
+}
+$hold = [Activator]::CreateInstance($frameType, $true)
+Assert-FrameRejected { $same.Invoke($hold, @('ready')) }
+if ($sample.Invoke($hold, @(10, 'moving')) -or $sample.Invoke($hold, @(11, 'ready')) -or
+    $sample.Invoke($hold, @(11, 'ready')) -or !$sample.Invoke($hold, @(12, 'ready'))) {
+    throw 'Stable facts must span a completed render.'
+}
+$same.Invoke($hold, @('ready'))
+Assert-FrameRejected { $same.Invoke($hold, @('different')) }
+Assert-FrameRejected { $sample.Invoke($hold, @(13, 'ready')) }
+
 # Exercise the compiled collector's raw DLL decision before any file paths or hashes are read.
 $inventoryType = $assembly.GetType('OniPlayerTests.MediaModuleInventory', $true)
 $productDll = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(

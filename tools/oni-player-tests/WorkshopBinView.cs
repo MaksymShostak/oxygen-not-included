@@ -1,0 +1,308 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using TMPro;
+using UnityEngine;
+using UIEvents = UnityEngine.EventSystems.EventSystem;
+using static OniPlayerTests.LiveTemperatureEditor;
+
+namespace OniPlayerTests
+{
+    /// <summary>
+    /// Two ordered CHECK-01 views of one paused Blueprints bin. The supplied guard must throw on loss of
+    /// the authenticated permit, loaded game, product generation, pause, clock or modal-free window.
+    /// Call on the Unity thread only. Any exception ends this attempt.
+    /// </summary>
+    internal sealed class WorkshopBinView : IDisposable
+    {
+        private const int Cell = 137495;
+        private readonly System.Action guard;
+        private readonly int world, binId;
+        private readonly BuildingComplete bin;
+        private readonly KSelectable selectable;
+        private readonly Component limit;
+        private readonly MethodInfo registered;
+        private readonly PropertyInfo lowK, highK;
+        private readonly Type widgetType, inputType;
+        private readonly SelectTool selection;
+        private readonly DetailsScreen details;
+        private readonly CameraController controller;
+        private readonly Camera camera;
+        private readonly UIEvents events;
+        private readonly LiveTemperatureEditor editor;
+        private Component widget = null!;
+        private TMP_InputField low = null!, high = null!;
+        private KScreen lowScreen = null!, highScreen = null!;
+        private TMP_Text lowLabel = null!, highLabel = null!;
+        private bool bound, second, held, disposed;
+        private IEnumerator<int> steps;
+        private WorkshopFrame frame = new WorkshopFrame();
+        private JObject? first;
+
+        internal WorkshopBinView(Assembly product, int world, System.Action guard)
+        {
+            this.guard = guard;
+            this.world = world;
+            guard();
+            if (world != 0 || ClusterManager.Instance.activeWorldId != world)
+                throw new InvalidOperationException("Blueprints is not in the expected active world.");
+            bin = Components.BuildingCompletes.Items.Single(b => b != null && b.gameObject.activeInHierarchy &&
+                b.Def?.PrefabID == StorageLockerConfig.ID && StorageBinFixture.InWorld(b.gameObject, world, out int pos) && pos == Cell);
+            binId = bin.GetComponent<KPrefabID>().InstanceID;
+            selectable = bin.GetComponent<KSelectable>();
+            var type = product.GetType("DeliveryTemperatureLimit.TemperatureLimit", true)!;
+            registered = type.GetMethod("Get", new[] { typeof(GameObject) })!;
+            limit = bin.gameObject.GetComponent(type);
+            lowK = type.GetProperty("LowLimit")!;
+            highK = type.GetProperty("HighLimit")!;
+            widgetType = product.GetType("DeliveryTemperatureLimit.TemperatureLimitWidget", true)!;
+            inputType = product.GetType("DeliveryTemperatureLimit.TemperatureLimitInputScreen", true)!;
+            selection = SelectTool.Instance;
+            details = DetailsScreen.Instance;
+            controller = CameraController.Instance;
+            camera = controller.baseCamera;
+            events = UIEvents.current;
+            editor = new LiveTemperatureEditor(RequireControl);
+            Check();
+            if (High != 0 || binId < 0 || bin.GetComponent<StorageLocker>() == null || bin.GetComponent<Storage>() == null)
+                throw new InvalidOperationException("Expected a saved, unrestricted Blueprints Storage Bin.");
+            steps = Prepare().GetEnumerator();
+        }
+
+        private int Low => (int)lowK.GetValue(limit)!;
+        private int High => (int)highK.GetValue(limit)!;
+
+        private T Field<T>(string name) where T : UnityEngine.Object
+        {
+            var value = AccessTools.Field(widgetType, name).GetValue(widget) as T;
+            if (value == null) throw new InvalidOperationException("Missing temperature control " + name);
+            return value;
+        }
+
+        private void Check()
+        {
+            if (disposed) throw new ObjectDisposedException(nameof(WorkshopBinView));
+            guard();
+            if (ClusterManager.Instance.activeWorldId != world || bin == null || !bin.gameObject.activeInHierarchy ||
+                bin.Def?.PrefabID != StorageLockerConfig.ID || bin.GetComponent<KPrefabID>().InstanceID != binId ||
+                !StorageBinFixture.InWorld(bin.gameObject, world, out int pos) || pos != Cell ||
+                selectable == null || !ReferenceEquals(bin.GetComponent<KSelectable>(), selectable) ||
+                limit == null || !ReferenceEquals(registered.Invoke(null, new object[] { bin.gameObject }), limit) ||
+                selection == null || !ReferenceEquals(selection, SelectTool.Instance) ||
+                details == null || !ReferenceEquals(details, DetailsScreen.Instance) ||
+                controller == null || !ReferenceEquals(controller, CameraController.Instance) ||
+                camera == null || !ReferenceEquals(camera, controller.baseCamera) || !camera.isActiveAndEnabled ||
+                events == null || !ReferenceEquals(events, UIEvents.current) ||
+                !string.Equals(GameUtil.temperatureUnit.ToString(), "Celsius", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The live Blueprints target or UI context changed.");
+            if (!bound) return;
+            if (!ReferenceEquals(selection.selected, selectable) || !ReferenceEquals(details.target, bin.gameObject) ||
+                !details.IsScreenActive() || widget == null || !widget.gameObject.activeInHierarchy ||
+                !widget.transform.IsChildOf(details.transform) || !ReferenceEquals(Field<Component>("target"), limit) ||
+                !Current(low, lowScreen, "lowField") || !Current(high, highScreen, "highField") ||
+                low == high || lowLabel == null || highLabel == null ||
+                !lowLabel.transform.IsChildOf(widget.transform) || !highLabel.transform.IsChildOf(widget.transform))
+                throw new InvalidOperationException("The selected bin no longer owns these live editors.");
+            var help = Field<Component>("helpScreen");
+            if ((bool)AccessTools.Property(help.GetType(), "IsHelpVisible").GetValue(help)!)
+                throw new InvalidOperationException("The temperature help popover is open.");
+        }
+
+        private bool Current(TMP_InputField field, KScreen screen, string name) =>
+            field != null && field.isActiveAndEnabled && field.IsInteractable() && field.transform.IsChildOf(widget.transform) &&
+            ReferenceEquals(field, Field<TMP_InputField>(name)) && screen != null && screen.isActiveAndEnabled &&
+            ReferenceEquals(screen, field.GetComponent(inputType));
+
+        private void RequireControl(GameObject control)
+        {
+            Check();
+            if (!bound || (control != low.gameObject && control != high.gameObject))
+                throw new InvalidOperationException("Unexpected temperature editor.");
+        }
+
+        private TMP_Text Label(string name) => widget.GetComponentsInChildren<RectTransform>(false)
+            .Single(t => t.name == name).GetComponentsInChildren<TMP_Text>(false).Single();
+
+        private bool Bind()
+        {
+            if (!details.IsScreenActive() || !ReferenceEquals(selection.selected, selectable) ||
+                !ReferenceEquals(details.target, bin.gameObject)) return false;
+            var found = details.GetComponentsInChildren(widgetType, false).SingleOrDefault(w =>
+                ReferenceEquals(AccessTools.Field(widgetType, "target").GetValue(w), limit));
+            if (found == null) return false;
+            widget = found;
+            low = Field<TMP_InputField>("lowField");
+            high = Field<TMP_InputField>("highField");
+            lowScreen = (KScreen)low.GetComponent(inputType);
+            highScreen = (KScreen)high.GetComponent(inputType);
+            lowLabel = Label("LowLabel");
+            highLabel = Label("HighLabel");
+            bound = true;
+            Check();
+            return true;
+        }
+
+        private void RequireReleased()
+        {
+            if (events.currentSelectedGameObject != null || low.isFocused || high.isFocused ||
+                Captures(lowScreen) || Captures(highScreen) || Field<GameObject>("statusLabel").activeInHierarchy ||
+                !string.IsNullOrEmpty(Field<TMP_Text>("statusText").text))
+                throw new InvalidOperationException("The temperature editor still has focus or validation feedback.");
+            if (AccessTools.Field(widgetType, "lowDraft").GetValue(widget) != null ||
+                AccessTools.Field(widgetType, "highDraft").GetValue(widget) != null)
+                throw new InvalidOperationException("The released editor still has an uncommitted draft.");
+        }
+
+        private IEnumerable<int> Edit(TMP_InputField field, KScreen screen, string value)
+        {
+            foreach (int tick in editor.FocusField(field)) yield return tick;
+            if (!Captures(screen)) throw new InvalidOperationException("The temperature editor did not capture input.");
+            editor.Replace(field, value);
+            if (field.text != value || !field.isFocused || events.currentSelectedGameObject != field.gameObject ||
+                !Captures(screen))
+                throw new InvalidOperationException("TMP lost focus or did not accept the requested value.");
+            foreach (int tick in editor.Release(field, screen)) yield return tick;
+            Check();
+            RequireReleased();
+        }
+
+        private IEnumerable<int> Prepare()
+        {
+            if (first == null)
+            {
+                selection.Select(selectable, true);
+                Check();
+                details.SelectSideScreenTab(DetailsScreen.SidescreenTabTypes.Config);
+                foreach (int tick in Until(Bind, "the Blueprints temperature controls")) yield return tick;
+                // Restore framing after selection, then leave the same native pose untouched for both stills.
+                Vector3 target = bin.transform.position;
+                target.z = camera.transform.position.z;
+                controller.SetTargetPos(target, Mathf.Max(5f, controller.minOrthographicSize), false);
+                yield return 0;
+                if (High != 0 || low.text != "" || high.text != "")
+                    throw new InvalidOperationException("Expected unbounded Blueprints fields.");
+            }
+            else
+            {
+                // BeginSecond and the next end-of-frame callback can span a render.
+                VerifyHold();
+                second = true;
+                frame = new WorkshopFrame();
+            }
+            RequireReleased();
+            foreach (int tick in Edit(high, highScreen, second ? "5" : "20")) yield return tick;
+            if (High != (second ? 278 : 293) || Low != (second ? 243 : 0) ||
+                high.text != (second ? "5" : "20") || low.text != (second ? "-30" : ""))
+                throw new InvalidOperationException("The high-only edit committed unexpected bounds.");
+            foreach (int tick in Edit(low, lowScreen, second ? "-50" : "-30")) yield return tick;
+            yield return 0;
+            foreach (int tick in Until(Sample, "a stable rendered bin view"))
+                yield return tick;
+        }
+
+        private bool Sample()
+        {
+            if (!controller.isTargetPosSet)
+                return frame.Sample(Time.renderedFrameCount, Facts().ToString(Formatting.None));
+            frame = new WorkshopFrame();
+            return false;
+        }
+
+        private JObject CameraFacts()
+        {
+            Vector3 p = camera.transform.position;
+            Vector3 point = camera.WorldToScreenPoint(bin.transform.position);
+            float zoom = camera.orthographicSize;
+            if (!camera.orthographic || !(zoom > 0 && zoom < float.PositiveInfinity && point.z > 0 &&
+                  point.x > 0 && point.x < Screen.width && point.y > 0 && point.y < Screen.height))
+                throw new InvalidOperationException("The camera cannot see the bin.");
+            return new JObject { ["x"] = p.x, ["y"] = p.y, ["z"] = p.z, ["zoom"] = zoom };
+        }
+
+        private void RequireFirstPose()
+        {
+            if (!JToken.DeepEquals(first!["camera"], CameraFacts()) || controller.isTargetPosSet)
+                throw new InvalidOperationException("The original bin framing changed.");
+        }
+
+        private string Unit(string field, string suffix) => WorkshopProjection.Read(
+            Field<GameObject>(field).GetComponentsInChildren<TMP_Text>(false).Single(), suffix, (RectTransform)widget.transform);
+
+        private JObject Facts()
+        {
+            RequireReleased();
+            string suffix = GameUtil.GetTemperatureUnitSuffix().Trim();
+            if ((suffix != "\u00B0C" && suffix != "\u00BAC") || Low != (second ? 223 : 243) || High != (second ? 278 : 293) ||
+                low.text != (second ? "-50" : "-30") || high.text != (second ? "5" : "20"))
+                throw new InvalidOperationException("Unexpected Celsius values or committed Kelvin bounds.");
+            var panel = (RectTransform)widget.transform;
+            var result = new JObject
+            {
+                ["world"] = world, ["cell"] = Cell, ["binId"] = binId, ["prefab"] = bin.Def.PrefabID,
+                ["lowK"] = Low, ["highK"] = High, ["unit"] = "celsius", ["nativeUnitSuffix"] = suffix,
+                ["lowText"] = WorkshopProjection.Read(low.textComponent, low.text, (RectTransform)low.transform),
+                ["highText"] = WorkshopProjection.Read(high.textComponent, high.text, (RectTransform)high.transform),
+                ["lowLabel"] = WorkshopProjection.Read(lowLabel, "At least", panel),
+                ["highLabel"] = WorkshopProjection.Read(highLabel, "Below", panel),
+                ["lowUnit"] = Unit("lowUnitLabel", suffix), ["highUnit"] = Unit("highUnitLabel", suffix),
+                ["focused"] = false, ["feedbackActive"] = false, ["camera"] = CameraFacts(),
+                ["viewport"] = new JObject { ["width"] = Screen.width, ["height"] = Screen.height },
+                ["panelRect"] = WorkshopProjection.Rectangle(widget),
+                ["lowRect"] = WorkshopProjection.Rectangle(low, panel),
+                ["highRect"] = WorkshopProjection.Rectangle(high, panel)
+            };
+            if (second)
+                foreach (string key in new[] { "viewport", "panelRect", "lowRect", "highRect" })
+                    if (!JToken.DeepEquals(result[key], first![key]))
+                        throw new InvalidOperationException("The second view changed " + key);
+            return result;
+        }
+
+        /// <summary>Call once per WaitForEndOfFrame until false. Continue with Observe throughout each host hold.</summary>
+        internal bool Advance()
+        {
+            Check();
+            if (held) throw new InvalidOperationException("The view is already held for capture.");
+            if (second) RequireFirstPose();
+            held = !steps.MoveNext();
+            return !held;
+        }
+
+        /// <summary>Fresh facts on every held frame, including before and after the host writes the PNG.</summary>
+        internal JObject Observe()
+        {
+            Check();
+            if (!held) throw new InvalidOperationException("The requested view has not settled.");
+            return VerifyHold();
+        }
+
+        private JObject VerifyHold()
+        {
+            if (controller.isTargetPosSet) throw new InvalidOperationException("The camera resumed moving.");
+            var result = Facts();
+            frame.RequireSame(result.ToString(Formatting.None));
+            return result;
+        }
+
+        /// <summary>Only after authenticating the first still's acknowledgement and observing its unchanged view.</summary>
+        internal void BeginSecond()
+        {
+            if (first != null) throw new InvalidOperationException("The second view was already requested.");
+            first = Observe();
+            held = false;
+            steps.Dispose();
+            steps = Prepare().GetEnumerator();
+        }
+
+        public void Dispose()
+        {
+            disposed = true;
+            steps.Dispose();
+        }
+    }
+}
