@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -12,7 +13,8 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// A matching launch size proves neither ownership nor safe conditional replacement.
 /// Keep the original backup and recovery obligation on every conflict.
 /// </summary>
-internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMediaDisplay.Value[]?> read)
+internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMediaDisplay.Value[]?> read,
+    Action<WorkshopMediaDisplay.Value, WorkshopMediaDisplay.Value>? replace = null)
 {
     private const string SubKey = @"Software\Klei\Oxygen Not Included";
     internal const string Location = @"HKCU\" + SubKey;
@@ -26,9 +28,9 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
 
     private sealed record Inventory(int Version, string AttemptId, string Key, Value[]? Values);
 
-    /// <summary>Read only the fixed ONI key in the current account. A null sample denotes a missing key.</summary>
+    /// <summary>Use only the fixed ONI key in the current account. A null sample denotes a missing key.</summary>
     [SupportedOSPlatform("windows")]
-    internal static WorkshopMediaDisplay Current(Action requireClosed) => new(requireClosed, ReadWindows);
+    internal static WorkshopMediaDisplay Current(Action requireClosed) => new(requireClosed, ReadWindows, ReplaceWindows);
 
     /// <summary>Capture before staging only. Persist bytes privately and bind Sha256 independently before mutation.</summary>
     internal (byte[] Bytes, string Sha256) Capture(string attemptId)
@@ -37,11 +39,7 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
         return (bytes, MediaFileStamp.Hash(bytes));
     }
 
-    /// <summary>
-    /// Compare the persisted copy to the anchored digest and live state before staging,
-    /// after actual exit or on restart. Never adopt a new observation as a replacement baseline.
-    /// </summary>
-    internal void RequireBaseline(string attemptId, byte[] bytes, string expectedSha256)
+    private static Inventory VerifyBackup(string attemptId, byte[] bytes, string expectedSha256)
     {
         if (MediaFileStamp.Hash(bytes) != expectedSha256)
             throw new InvalidDataException(InvalidBackup);
@@ -51,6 +49,60 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
         if (saved is not { Version: 1, Key: Location } || saved.AttemptId != attemptId)
             throw new InvalidDataException(InvalidBackup);
 
+        return saved;
+    }
+
+    /// <summary>Only after verified owned exit of the opted-in 1080p rehearsal.</summary>
+    internal void RestoreWindowed1080p(string attemptId, byte[] bytes, string expectedSha256)
+    {
+        var saved = VerifyBackup(attemptId, bytes, expectedSha256);
+        byte[] current = Observe(attemptId);
+        if (current.AsSpan().SequenceEqual(bytes)) return;
+        var live = JsonSerializer.Deserialize<Inventory>(current)!;
+        if (saved.Values == null || live.Values == null || live.Values.Length != saved.Values.Length)
+            throw Conflict("inventory changed");
+
+        List<int> changes = [];
+        for (int i = 0; i < live.Values.Length; i++)
+        {
+            var original = saved.Values[i];
+            var value = live.Values[i];
+            if (original == null || original.Name != value.Name || original.Data == null || original.Kind != value.Kind)
+                throw Conflict("inventory changed");
+            if (original.Data.AsSpan().SequenceEqual(value.Data)) continue;
+            if (!Approved(original, value)) throw Conflict("value data changed");
+            changes.Add(i);
+        }
+
+        if (replace == null || !JsonSerializer.SerializeToUtf8Bytes(saved).AsSpan().SequenceEqual(bytes))
+            throw Conflict("restore unavailable");
+        foreach (int i in changes)
+        {
+            if (!Observe(attemptId).AsSpan().SequenceEqual(current)) throw Conflict("inventory changed");
+            replace(live.Values[i], saved.Values[i]);
+            live.Values[i] = saved.Values[i];
+            current = JsonSerializer.SerializeToUtf8Bytes(live);
+            if (!Observe(attemptId).AsSpan().SequenceEqual(current)) throw Conflict("restore mismatch");
+        }
+        RequireBaseline(attemptId, bytes, expectedSha256);
+    }
+
+    private static bool Approved(Value original, Value live) =>
+        original.Kind == 4 && original.Data.Length == 4 && live.Data.Length == 4 &&
+        (original.Name, BinaryPrimitives.ReadInt32LittleEndian(original.Data),
+            BinaryPrimitives.ReadInt32LittleEndian(live.Data)) is
+            ("Screenmanager Resolution Width_h182942802" or "Screenmanager Resolution Window Width_h2524650974", 3840, 1920) or
+            ("Screenmanager Resolution Height_h2627697771" or "Screenmanager Resolution Window Height_h1684712807", 2160, 1080) or
+            ("Screenmanager Native RefreshRate Numerator_h4243137005", 60, 32) or
+            ("Screenmanager Resolution Use Native_h1405027254", 0, 1);
+
+    /// <summary>
+    /// Compare the persisted copy to the anchored digest and live state before staging,
+    /// after actual exit or on restart. Never adopt a new observation as a replacement baseline.
+    /// </summary>
+    internal void RequireBaseline(string attemptId, byte[] bytes, string expectedSha256)
+    {
+        var saved = VerifyBackup(attemptId, bytes, expectedSha256);
         byte[] current = Observe(attemptId);
         if (current.AsSpan().SequenceEqual(bytes)) return;
 
@@ -109,6 +161,17 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
         name.StartsWith("Screenmanager", StringComparison.OrdinalIgnoreCase) ||
         name.StartsWith("UnitySelectMonitor", StringComparison.OrdinalIgnoreCase) ||
         name.StartsWith("UnityGraphicsQuality", StringComparison.OrdinalIgnoreCase);
+
+    [SupportedOSPlatform("windows")]
+    private static void ReplaceWindows(Value expected, Value original)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(SubKey, writable: true) ?? throw Conflict("missing key");
+        var value = ReadValue(key.Handle, expected.Name);
+        if (value.Kind != expected.Kind || !value.Data.AsSpan().SequenceEqual(expected.Data))
+            throw Conflict("value changed");
+        key.SetValue(expected.Name, BinaryPrimitives.ReadInt32LittleEndian(original.Data),
+            RegistryValueKind.DWord);
+    }
 
     [SupportedOSPlatform("windows")]
     private static Value[]? ReadWindows()

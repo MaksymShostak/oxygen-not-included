@@ -35,6 +35,7 @@ internal sealed partial class RetailAttemptLease
         private readonly string root;
         private string digest = "";
         private bool canStage;
+        private bool resumedAttempt;
         private MediaFileStamp? restoredRegistry;
         internal string AttemptId { get; }
 
@@ -105,6 +106,7 @@ internal sealed partial class RetailAttemptLease
                     guard.restoredRegistry = original with { Sha256 = restoredRegistrySha256.ToUpperInvariant() };
                 }
                 guard.RevokeMedia();
+                guard.resumedAttempt = true;
                 return guard;
             }
             // A failed import must never republish an unverified registration during disposal.
@@ -336,7 +338,7 @@ internal sealed partial class RetailAttemptLease
             PublishIdle(Load());
         }
 
-        private List<string> RestoreRows()
+        private List<string> RestoreRows(bool allowWindowExit = false)
         {
             canStage = false;
             List<string> conflicts = [];
@@ -345,7 +347,7 @@ internal sealed partial class RetailAttemptLease
                 requireClosed();
                 // A failed row can still have committed its Restoring checkpoint.
                 var rows = Load();
-                try { Restore(rows, rows.Files[(int)role]); }
+                try { Restore(rows, rows.Files[(int)role], allowWindowExit); }
                 catch (Exception problem) when (IsConflict(problem))
                 {
                     conflicts.Add(role.ToString());
@@ -424,8 +426,17 @@ internal sealed partial class RetailAttemptLease
         private MediaFileStamp? RestoreTarget(Row row) =>
             row.Role == MediaFile.Registry && restoredRegistry != null ? restoredRegistry : row.Original;
 
-        private void Restore(Inventory rows, Row row)
+        private void Restore(Inventory rows, Row row, bool allowWindowExit)
         {
+            // Defer a changed windowed preference row until the operator can confirm ownership.
+            // The ordinary post-checkpoint checks still apply to unchanged staged bytes.
+            if (!allowWindowExit && row.Role == MediaFile.Preferences && row.State == Phase.Applied &&
+                rows.Rehearsal is { Windowed1080p: true })
+            {
+                var observed = MediaFileStamp.Inspect(row.Path);
+                if (observed != row.Temporary && observed != row.Original) throw new InvalidDataException();
+            }
+
             // Consume permission before observing the target. A later retry cannot reclaim an
             // intervening edit, even if it matches the previously applied bytes and identity.
             if (row.State == Phase.Applied)
@@ -447,10 +458,18 @@ internal sealed partial class RetailAttemptLease
                 if (row.State is not (Phase.Baseline or Phase.Restored)) Restored();
                 return;
             }
-            if (row.State != Phase.Applied || row.Temporary == null || current != row.Temporary)
+            if (row.State != Phase.Applied || row.Temporary == null || current == null)
                 throw new InvalidDataException();
+            if (current != row.Temporary)
+            {
+                if (!allowWindowExit || row.Role != MediaFile.Preferences || rows.Rehearsal is not { Windowed1080p: true } binding ||
+                    row.Original == null || current.Identity != row.Original.Identity ||
+                    row.Temporary.Sha256 != binding.PreferencesDigest)
+                    throw new InvalidDataException();
+                RequireWindowExit(row.Path, source!, current, binding.PreferencesDigest);
+            }
             if (row.Original == null) MediaFileStamp.MoveOrRemoveCreation(row.Path, row.Temporary, Restored);
-            else MediaFileStamp.ReplaceContents(row.Path, row.Temporary, source!, row.Original, Restored);
+            else MediaFileStamp.ReplaceContents(row.Path, current, source!, row.Original, Restored);
         }
 
         public void Dispose()

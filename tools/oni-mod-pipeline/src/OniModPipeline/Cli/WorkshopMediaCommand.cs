@@ -81,6 +81,14 @@ internal static class WorkshopMediaCommand
         var capture = new Option<bool>("--capture") { Arity = ArgumentArity.Zero,
             Description = "Temporarily stage the Local pair, activation and save pointer, launch ONI and capture private stills." };
         command.Options.Add(capture);
+        var windowed1080p = new Option<bool>("--windowed-1080p") { Arity = ArgumentArity.Zero,
+            Description = "With --capture, temporarily request 1920x1080 in windowed ONI and restore the original dimensions after exit." };
+        command.Options.Add(windowed1080p);
+        command.Validators.Add(result =>
+        {
+            if (result.GetValue(windowed1080p) && !result.GetValue(capture))
+                result.AddError("--windowed-1080p requires --capture.");
+        });
         var sources = new InputOptions(command);
         var consent = new Option<bool>("--shared-profile-workshop-media") { Required = true, Arity = ArgumentArity.Zero };
         command.Options.Add(consent);
@@ -129,7 +137,7 @@ internal static class WorkshopMediaCommand
                         return WorkshopRehearsalOperator.CaptureAsync(
                             snapshot, account, desktop, display, saves, output, console.Output,
                             () => sources.ReadAsync(result, token), message => remedy = message,
-                            () => executing = true, token);
+                            () => executing = true, result.GetValue(windowed1080p), token);
                     } : null).ConfigureAwait(false);
                 if (!live) plan.Report(console.Output);
                 return (int)PipelineExitCode.Success;
@@ -164,15 +172,19 @@ internal static class WorkshopMediaCommand
             { Description = "Verify an already restored mods.json against this SHA-256 and the original mod choices." };
         var settled = new Option<bool>("--confirm-no-pending-steam-launch-and-recorder-finished")
             { Required = true, Arity = ArgumentArity.Zero };
+        var sessionChanges = new Option<bool>("--confirm-1080p-session-changes")
+            { Arity = ArgumentArity.Zero, Description = "Confirm the exact display and session changes belong to this 1080p rehearsal and restore them." };
         command.Options.Add(consent);
         command.Options.Add(attempt);
         command.Options.Add(restored);
         command.Options.Add(settled);
+        command.Options.Add(sessionChanges);
         command.SetAction(result =>
         {
             var console = result.InvocationConfiguration;
             var id = result.GetValue(attempt);
             var sha = result.GetValue(restored);
+            bool confirmed = result.GetValue(sessionChanges);
             if (sha != null && (sha.Length != 64 || !sha.All(char.IsAsciiHexDigit)))
             {
                 console.Error.WriteLine("Supply 64 hexadecimal digits for --restored-registry-sha256.");
@@ -188,12 +200,14 @@ internal static class WorkshopMediaCommand
             try
             {
                 WorkshopRehearsalOperator.Resume((resolveProfile ?? WorkshopMediaProfile.Current)(),
-                    host ?? WorkshopRehearsalHost.Current(), id, console.Output, sha);
+                    host ?? WorkshopRehearsalHost.Current(), id, console.Output, sha, confirmed);
                 return (int)PipelineExitCode.Success;
             }
             catch (Exception error)
             {
-                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error) + (sha != null ? " --restored-registry-sha256 " + sha : ""));
+                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error) +
+                    (sha != null ? " --restored-registry-sha256 " + sha : "") +
+                    (confirmed ? " --confirm-1080p-session-changes" : ""));
                 return (int)PipelineExitCode.EnvironmentUnavailable;
             }
         });

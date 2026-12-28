@@ -14,9 +14,11 @@ internal static class WorkshopRehearsalOperator
     internal static async Task CaptureAsync(WorkshopRehearsalPlan plan, WorkshopMediaProfile profile,
         WorkshopRehearsalHost host, WorkshopMediaDisplay display, WorkshopSaveInventory saves,
         WorkshopMediaOutput output, TextWriter progress, Func<Task<WorkshopMediaInputs>> reread,
-        Action<string> remedy, Action beginExecution, CancellationToken token)
+        Action<string> remedy, Action beginExecution, bool windowed1080p, CancellationToken token)
     {
         plan.Report(progress, capture: true);
+        if (windowed1080p)
+            progress.WriteLine("Temporarily stage ResolutionWidth=1920 and ResolutionHeight=1080 in kplayerprefs.yaml and request 1920x1080 through Steam. Restore the original dimensions during reconciliation after ONI exits.");
         remedy("Recheck the candidate, fixture, game, companion and recorder after the save scan.");
         var inputs = await reread().ConfigureAwait(false);
         if (inputs.Candidate != plan.Inputs.Candidate || inputs.Sources.Fixture != plan.Inputs.Sources.Fixture ||
@@ -41,7 +43,7 @@ internal static class WorkshopRehearsalOperator
             progress.Flush();
             remedy("Preparation stopped. Check the original Local pair, profile and private save copy.");
             token.ThrowIfCancellationRequested();
-            owner.PrepareRehearsal(plan, profile, display, saves);
+            owner.PrepareRehearsal(plan, profile, display, saves, windowed1080p);
             remedy("Check the private results directory and available space.");
             output.Create();
             RequireFreeProbes(profile.Paths, remedy);
@@ -84,12 +86,12 @@ internal static class WorkshopRehearsalOperator
     }
 
     internal static void Resume(WorkshopMediaProfile profile, WorkshopRehearsalHost host, string id, TextWriter progress,
-        string? restoredRegistrySha256 = null)
+        string? restoredRegistrySha256 = null, bool confirm1080pSessionChanges = false)
     {
         using var owner = RetailAttemptLease.MediaRecovery.Resume(profile.Paths, id, RequireClosed, restoredRegistrySha256);
         progress.WriteLine($"Reconciling private rehearsal {id}. Save verification may take several minutes.");
         progress.Flush();
-        owner.ReconcileRehearsal(profile, host.Display(RequireClosed));
+        owner.ReconcileRehearsal(profile, host.Display(RequireClosed), confirm1080pSessionChanges: confirm1080pSessionChanges);
         progress.WriteLine($"Reconciled {id}. No capture was started.");
     }
 
@@ -122,10 +124,13 @@ internal static class WorkshopRehearsalOperator
             var surfaces = error.Message[prefix.Length..].Split(", ").Select(name => name switch
             {
                 "Registry" or "Options" or "Preferences" or "PlayerLog" or "PreviousLog" or "QA source" or
-                "private copy" or "save identities" or "saves and history" or "display" or "Steam session" => name,
+                "private copy" or "save identities" or "saves and history" or "display" or "display restore" or "Steam session" => name,
                 _ => "Local pair"
-            });
-            detail = $"Inspect {string.Join(", ", surfaces.Distinct())}.";
+            }).Distinct().ToArray();
+            detail = $"Inspect {string.Join(", ", surfaces)}.";
+            if (surfaces.Any(name => name is "Preferences" or "display" or "display restore"))
+                detail += " For a windowed 1080p attempt, add --confirm-1080p-session-changes only after verifying " +
+                    "the exact display and session changes belong to this rehearsal.";
         }
         return $"Reconciliation incomplete. {detail} Preserve backups and saves. Only after all ONI sessions close, " +
             $"Steam has no pending launch and recording has ended, run capture-workshop-media reconcile-blueprints --shared-profile-workshop-media " +

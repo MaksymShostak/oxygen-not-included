@@ -10,6 +10,7 @@ public sealed partial class WorkshopMediaLocalPairTests
 {
     [Test]
     [Arguments("absent")]
+    [Arguments("windowed-exit")]
     [Arguments("restart")]
     [Arguments("merged")]
     [Arguments("wrong-hash")]
@@ -68,7 +69,11 @@ public sealed partial class WorkshopMediaLocalPairTests
              {"label":{"distribution_platform":0,"id":"DeliveryTemperatureLimit"},"enabledForDlc":[""],"staticID":"MaksymShostak.DeliveryTemperatureLimit","status":1},
              {"label":{"distribution_platform":0,"id":"OniPlayerTests"},"enabledForDlc":[],"staticID":"MaksymShostak.OniPlayerTests","status":1}]}
             """);
-        File.WriteAllText(prefs, $"strings:\n  {(scenario == "absent" ? "Other" : "SaveFilenameKey/")}: 'personal.sav'\nints: {{}}\nfloats: {{}}\n");
+        bool windowed = scenario == "windowed-exit";
+        File.WriteAllText(prefs, windowed
+            ? "strings:\n  SaveFilenameKey/: personal.sav\nints:\n  FullScreen: 0\n  ResolutionWidth: 800\n" +
+              "  ResolutionHeight: 600\n  SESSION_ID: 9\n  RefreshRateNumerator: 60\nfloats: {}\n"
+            : $"strings:\n  {(scenario == "absent" ? "Other" : "SaveFilenameKey/")}: 'personal.sav'\nints: {{}}\nfloats: {{}}\n");
         string source = Path.Combine(home, "qa.sav");
         File.WriteAllText(source, "delivery source");
         string manifest = Path.Combine(home, "manifest.json");
@@ -110,7 +115,7 @@ public sealed partial class WorkshopMediaLocalPairTests
             id = owner.AttemptId;
             copy = Path.Combine(paths.LeaseRoot, "attempts", id, "colony.sav");
             if (scenario == "occupied") File.WriteAllText(copy, "save");
-            void Prepare() => owner.PrepareRehearsal(plan, profile, display, saves);
+            void Prepare() => owner.PrepareRehearsal(plan, profile, display, saves, windowed);
             void Arm() => owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(2));
             if (scenario is "occupied" or "stale-source" or "stale-registry" or "stale-game" or "stale-product" or "stale-companion")
             {
@@ -157,6 +162,14 @@ public sealed partial class WorkshopMediaLocalPairTests
                     await Assert.That(MediaFileStamp.Inspect(copy)).IsEqualTo(before);
                 }
                 else owner.RevokeMedia();
+                if (windowed)
+                {
+                    string staged = File.ReadAllText(prefs);
+                    await Assert.That(staged).Contains("ResolutionWidth: 1920");
+                    await Assert.That(staged).Contains("ResolutionHeight: 1080");
+                    File.WriteAllText(prefs, staged.Replace("SESSION_ID: 9", "SESSION_ID: 10", StringComparison.Ordinal)
+                        .Replace("RefreshRateNumerator: 60", "RefreshRateNumerator: 32", StringComparison.Ordinal));
+                }
             }
             foreach (string file in new[] { source, copy })
                 await Assert.That(() => { using var writer = File.OpenWrite(file); }).Throws<IOException>();
@@ -193,13 +206,21 @@ public sealed partial class WorkshopMediaLocalPairTests
             if (scenario == "steam") File.Move(steam, steam + ".old");
             changed = scenario is "display" or "multiple";
             running = scenario != "session";
+            if (windowed)
+            {
+                var unconfirmed = MediaFileStamp.Inspect(prefs);
+                using var strict = Recovery.Resume(paths, id, static () => { });
+                await Assert.That(() => strict.ReconcileRehearsal(profile, display)).Throws<InvalidDataException>();
+                await Assert.That(MediaFileStamp.Inspect(prefs)).IsEqualTo(unconfirmed);
+                await Assert.That(File.ReadAllText(registration)).Contains("media-recovery");
+            }
             using var resumed = Recovery.Resume(paths, id, static () => { });
             await Assert.That(() => resumed.Reconcile(key => new(key, true, true, true, true))).Throws<InvalidOperationException>();
             int before = reads;
             // The first recovery display read follows the initial save inventory check.
             addHistory = scenario == "history-before-idle";
-            void Finish() => resumed.ReconcileRehearsal(profile, display);
-            if (scenario is "restart" or "interrupted") Finish();
+            void Finish() => resumed.ReconcileRehearsal(profile, display, confirm1080pSessionChanges: windowed);
+            if (scenario is "restart" or "interrupted" or "windowed-exit") Finish();
             else
             {
                 await Assert.That(Finish).Throws<InvalidDataException>();
@@ -211,7 +232,8 @@ public sealed partial class WorkshopMediaLocalPairTests
         await Assert.That(MediaFileStamp.Inspect(prefs)).IsEqualTo(plan.Files[MediaFile.Preferences]);
         if (scenario == "multiple") await Assert.That(File.ReadAllText(registry)).IsEqualTo("unrelated");
         else await Assert.That(MediaFileStamp.Inspect(registry)).IsEqualTo(plan.Files[MediaFile.Registry]);
-        if (scenario is "restart" or "absent" or "interrupted") await Assert.That(File.ReadAllText(registration)).Contains("idle");
+        if (scenario is "restart" or "absent" or "interrupted" or "windowed-exit")
+            await Assert.That(File.ReadAllText(registration)).Contains("idle");
         await Assert.That(File.ReadAllText(copy)).IsEqualTo("delivery source");
         await Assert.That(File.ReadAllText(source)).IsEqualTo("delivery source");
 

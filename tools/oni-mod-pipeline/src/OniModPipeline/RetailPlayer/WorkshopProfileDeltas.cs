@@ -135,11 +135,11 @@ internal static class WorkshopProfileDeltas
         return profile;
     }
 
-    private static Preferences ParseSnapshot(ReadOnlyMemory<byte> bytes)
+    private static Preferences ParseSnapshot(ReadOnlyMemory<byte> bytes, Dictionary<string, Scalar>? window = null)
     {
         try
         {
-            return ReadPreferences(bytes);
+            return ReadPreferences(bytes, window);
         }
         catch (Exception error) when (error is YamlException or ArgumentException or InvalidOperationException or OverflowException)
         {
@@ -205,6 +205,35 @@ internal static class WorkshopProfileDeltas
         return proposed;
     }
 
+    /// <summary>Splice only existing native window dimensions in the proposed private-save preferences.</summary>
+    internal static byte[] PlanWindowed1080p(ReadOnlyMemory<byte> bytes)
+    {
+        var window = new Dictionary<string, Scalar>(StringComparer.Ordinal);
+        var before = ParseSnapshot(bytes, window);
+        if (window.Count != 3 || window["FullScreen"].Value != "0") throw new InvalidDataException();
+        string text = before.Text;
+        foreach (var (key, value) in window.OrderByDescending(item => item.Value.Start.Index))
+        {
+            if (key == "FullScreen") continue;
+            int start = (int)value.Start.Index, end = (int)value.End.Index;
+            if (value.Value.StartsWith('0') || !value.Value.All(char.IsAsciiDigit) ||
+                !int.TryParse(value.Value, out int dimension) || dimension <= 0 ||
+                end > text.Length || text[start..end] != value.Value) throw new InvalidDataException();
+            text = text[..start] + (key == "ResolutionWidth" ? "1920" : "1080") + text[end..];
+        }
+
+        byte[] proposed = StrictUtf8.GetBytes(bytes.Span.StartsWith(Encoding.UTF8.Preamble) ? "\uFEFF" + text : text);
+        var after = ParseSnapshot(proposed);
+        if (before.Save?.Value != after.Save?.Value || !after.Fields.SequenceEqual(before.Fields.Select(field =>
+            (field.Table, field.Key) switch
+            {
+                ("ints", "ResolutionWidth") => field with { Value = "1920" },
+                ("ints", "ResolutionHeight") => field with { Value = "1080" },
+                _ => field
+            }))) throw new InvalidDataException();
+        return proposed;
+    }
+
     private static bool UnsafeCharacter(char c) => char.IsControl(c) || c is '\u2028' or '\u2029';
 
     // Keep this lexical. Windows full-path helpers can probe the filesystem to expand short names.
@@ -257,7 +286,7 @@ internal static class WorkshopProfileDeltas
     private sealed record Preferences(string Text, MappingStart Strings, Scalar? LastKey, Scalar? LastValue,
         Scalar? Save, List<Field> Fields);
 
-    private static Preferences ReadPreferences(ReadOnlyMemory<byte> bytes)
+    private static Preferences ReadPreferences(ReadOnlyMemory<byte> bytes, Dictionary<string, Scalar>? window = null)
     {
         string text = StrictUtf8.GetString(WithoutBom(bytes).Span);
         if (text.Contains('\0')) throw new InvalidDataException();
@@ -287,6 +316,13 @@ internal static class WorkshopProfileDeltas
                 if (string.IsNullOrWhiteSpace(key.Value) || key.Value == "<<" || key.Value.Any(UnsafeCharacter) ||
                     (plainKey && key.Value is "~" or "null" or "Null" or "NULL") || !keys.Add(key.Value))
                     throw new InvalidDataException();
+                if (window != null && table.Value == "ints" &&
+                    key.Value is "FullScreen" or "ResolutionWidth" or "ResolutionHeight")
+                {
+                    if (mapping.Style != MappingStyle.Block || !plainKey || value.Style != ScalarStyle.Plain ||
+                        key.Start.Line != value.End.Line) throw new InvalidDataException();
+                    window.Add(key.Value, value);
+                }
                 if (table.Value == "strings") (lastKey, lastValue) = (key, value);
                 if (key.Value == SaveKey)
                 {

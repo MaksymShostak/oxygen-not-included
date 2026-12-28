@@ -298,6 +298,7 @@ internal sealed partial class RetailAttemptLease
         }
 
         private bool launchPending;
+        private bool authenticatedPeerExited;
         private bool recorderPending;
 
         internal static void ReportUnresolvedChildren(Exception failure, TextWriter progress, ref bool pending)
@@ -339,6 +340,13 @@ internal sealed partial class RetailAttemptLease
                 RequireSession(profile, context.Player, context.Steam, context.Session);
                 var start = RetailLaunch.Select(context.Player, RehearsalLogPath, profile.Installations, "windowed").Start;
                 if (start.FileName != context.Steam) throw new InvalidDataException("Steam launch owner changed.");
+                if (context.Windowed1080p)
+                {
+                    start.ArgumentList.Add("-screen-width");
+                    start.ArgumentList.Add("1920");
+                    start.ArgumentList.Add("-screen-height");
+                    start.ArgumentList.Add("1080");
+                }
                 work.ThrowIfCancellationRequested();
                 if (DateTime.UtcNow >= armed!.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
                 // Steam can forward the request and immediately exit. Only the authenticated player settles it.
@@ -468,6 +476,7 @@ internal sealed partial class RetailAttemptLease
                         scene.AcceptDetached(detached);
                         return player.WaitForExitAsync(lifetime.Exit);
                     }, exiting: true).ConfigureAwait(false);
+                    authenticatedPeerExited = true;
                     launchPending = false;
                     Report($"ONI exited with code {player.ExitCode}.");
                     return Authorized(() =>

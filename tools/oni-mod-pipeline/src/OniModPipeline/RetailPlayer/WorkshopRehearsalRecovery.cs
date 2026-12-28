@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
@@ -12,7 +13,8 @@ internal sealed partial class RetailAttemptLease
             RetailFixtureManifest.Fixture Fixture, string Steam, int Session, string Player, string Log,
             RetailAcceptanceCandidate Candidate, string CandidateDirectory, string CompanionBundle, string CompanionSha256,
             string Recorder, string Destination, string? CloudStore, string SaveDigest, byte[] DisplayBytes,
-            string DisplayDigest, string RegistryDigest, string PreferencesDigest);
+            string DisplayDigest, string RegistryDigest, string PreferencesDigest,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Windowed1080p = false);
 
         internal string RehearsalLogPath => Path.Combine(root, "Player.log");
         private string CopyPath => Path.Combine(paths.LeaseRoot, "attempts", AttemptId, "colony.sav");
@@ -50,7 +52,7 @@ internal sealed partial class RetailAttemptLease
 
         /// <summary>The caller keeps the save guard and output reservation through reconciliation.</summary>
         internal void PrepareRehearsal(WorkshopRehearsalPlan plan, WorkshopMediaProfile profile,
-            WorkshopMediaDisplay display, WorkshopSaveInventory saves)
+            WorkshopMediaDisplay display, WorkshopSaveInventory saves, bool windowed1080p = false)
         {
             var rows = Load();
             if (!canPrepare || rows.Preparing != true) throw new InvalidOperationException();
@@ -87,6 +89,7 @@ internal sealed partial class RetailAttemptLease
                 throw new InvalidDataException("Rehearsal activation changed.");
             var prefs = File.ReadAllBytes(BackupPath(MediaFile.Preferences));
             var selected = WorkshopProfileDeltas.PlanPrivateSave(prefs, paths, AttemptId);
+            if (windowed1080p) selected = WorkshopProfileDeltas.PlanWindowed1080p(selected);
             display.RequireBaseline(plan.DisplaySampleId, plan.DisplayBytes, plan.DisplayDigest);
             var snapshot = display.Capture(AttemptId);
             using var prior = JsonDocument.Parse(plan.DisplayBytes);
@@ -105,7 +108,7 @@ internal sealed partial class RetailAttemptLease
                 session, inputs.Player, RehearsalLogPath, inputs.Candidate, inputs.Sources.Candidate.Layout.CandidateDirectory,
                 inputs.CompanionBundle, inputs.CompanionSha256, selection.Recorder, selection.Destination,
                 selection.CloudStore, plan.SaveDigest, snapshot.Bytes, snapshot.Sha256,
-                MediaFileStamp.Hash(activation.After), MediaFileStamp.Hash(selected));
+                MediaFileStamp.Hash(activation.After), MediaFileStamp.Hash(selected), windowed1080p);
             Publish(rows with { Preparing = null, Rehearsal = binding });
             void RequireCurrent()
             {
@@ -160,8 +163,26 @@ internal sealed partial class RetailAttemptLease
             requireClosed();
         }
 
+        private void RequireWindowExit(string path, FileStream backup, MediaFileStamp current, string stagedDigest)
+        {
+            backup.Position = 0;
+            byte[] baseline = new byte[backup.Length];
+            backup.ReadExactly(baseline);
+            var selected = WorkshopProfileDeltas.PlanPrivateSave(baseline, paths, AttemptId);
+            var staged = WorkshopProfileDeltas.PlanWindowed1080p(selected);
+            if (MediaFileStamp.Hash(staged) != stagedDigest) throw new InvalidDataException();
+
+            using var file = OpenVerified(path, current);
+            // Only the session increment can change length, by at most one digit.
+            if (file.Length < staged.Length || file.Length > staged.LongLength + 1) throw new InvalidDataException();
+            file.Position = 0;
+            byte[] observed = new byte[file.Length];
+            file.ReadExactly(observed);
+            if (!WorkshopWindowPreferences.MatchesExit(staged, observed)) throw new InvalidDataException();
+        }
+
         internal void ReconcileRehearsal(WorkshopMediaProfile profile, WorkshopMediaDisplay display,
-            WorkshopSaveInventory? saves = null)
+            WorkshopSaveInventory? saves = null, bool confirm1080pSessionChanges = false)
         {
             var rows = Load();
             if (profile.Paths != paths || (rows.Preparing != true && rows.Rehearsal == null))
@@ -169,7 +190,9 @@ internal sealed partial class RetailAttemptLease
             RequireSettledForRestore();
             canPrepare = false;
             requirePrepared = null;
-            var conflicts = RestoreRows();
+            bool allowWindowExit = rows.Rehearsal is { Windowed1080p: true } &&
+                (resumedAttempt ? confirm1080pSessionChanges : authenticatedPeerExited);
+            var conflicts = RestoreRows(allowWindowExit);
             if (rows.Rehearsal is not { } binding)
             {
                 // This revision can never be staged or armed. Even a partial private copy stays in place.
@@ -199,6 +222,8 @@ internal sealed partial class RetailAttemptLease
                         saves.Verify(default);
                     }
                 });
+                if (allowWindowExit)
+                    Check("display restore", () => display.RestoreWindowed1080p(AttemptId, binding.DisplayBytes, binding.DisplayDigest));
                 Check("display", CheckDisplay);
                 Check("Steam session", CheckSession);
                 RequireNoConflicts(conflicts);

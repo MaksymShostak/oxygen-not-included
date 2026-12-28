@@ -25,6 +25,34 @@ public sealed class WorkshopProfileDeltasTests
     private static string Quoted => "'" + Selected.Replace("'", "''", StringComparison.Ordinal) + "'";
 
     [Test]
+    public async Task WindowedCapturePreservesOtherNativeBytesAndPrivateSelection()
+    {
+        const string prefix = "\uFEFFstrings:\r\n  title: 'ResolutionWidth: 3840'\r\n  SaveFilenameKey/: old.sav\r\n";
+        const string suffix = "  unrelated: 3840\r\nfloats:\r\n  volume: 0.1000\r\n";
+        string Native(int width, int height) => prefix +
+            $"ints:\r\n  ResolutionHeight: {height}\r\n  FullScreen: 0\r\n  ResolutionWidth: {width}\r\n" + suffix;
+        var staged = WorkshopProfileDeltas.PlanPrivateSave(Bytes(Native(800, 600)), Paths, Attempt);
+        var proposed = WorkshopProfileDeltas.PlanWindowed1080p(staged);
+        await Assert.That(Encoding.UTF8.GetString(proposed)).IsEqualTo(Native(1920, 1080).Replace("old.sav", Quoted, StringComparison.Ordinal));
+        await Assert.That(Encoding.UTF8.GetString(staged)).IsEqualTo(Native(800, 600).Replace("old.sav", Quoted, StringComparison.Ordinal));
+    }
+
+    [Test]
+    [Arguments(" {FullScreen: 0, ResolutionWidth: 3840, ResolutionHeight: 2160}")]
+    [Arguments("\n  FullScreen: 1\n  ResolutionWidth: 3840\n  ResolutionHeight: 2160")]
+    [Arguments("\n  ResolutionWidth: 3840\n  ResolutionHeight: 2160")]
+    [Arguments("\n  FullScreen: 0\n  ResolutionWidth: 3840")]
+    [Arguments("\n  FullScreen: 0\n  ResolutionWidth: '3840'\n  ResolutionHeight: 2160")]
+    [Arguments("\n  FullScreen: 0\n  'ResolutionWidth': 3840\n  ResolutionHeight: 2160")]
+    [Arguments("\n  FullScreen: 0\n  ResolutionWidth: 3840\n  ResolutionHeight: 2.0")]
+    [Arguments("\n  FullScreen: 0\n  ResolutionWidth: 3840\n  ResolutionHeight: 2160\n  ResolutionHeight: 1080")]
+    public async Task WindowedCaptureRequiresExistingPlainWindowedDimensions(string ints)
+    {
+        var bytes = Bytes($"strings:\n  SaveFilenameKey/: old.sav\nints:{ints}\nfloats: {{}}");
+        await Assert.That(() => WorkshopProfileDeltas.PlanWindowed1080p(bytes)).Throws<InvalidDataException>();
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task NativeWindowsSelectionIsPlainAndUsesCrlf(bool present)
