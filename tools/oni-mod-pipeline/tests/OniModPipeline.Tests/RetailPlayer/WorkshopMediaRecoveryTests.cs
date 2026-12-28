@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
 using Recovery = MaksymShostak.OniModPipeline.RetailPlayer.RetailAttemptLease.MediaRecovery;
@@ -35,6 +36,133 @@ public sealed class WorkshopMediaRecoveryTests
 
     private static MediaSurfaceChecks Verified(string id) => new(id, LocalTrees: true, UnityPreferences: true,
         SavesAndHistory: true, ProcessesAndSteam: true);
+
+    private static readonly RetailFixtureManifest.Fixture Delivery = new("blueprints-delivery", new string('a', 64), 764961, 4);
+
+    [Test]
+    public async Task MediaIdentity_RequiresTheExactPermitAndOnlyTheTwoEnabledLocalModules()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+        var assembly = typeof(WorkshopMediaRecoveryTests).Assembly;
+        string hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(assembly.Location)));
+        JsonObject Module(string path, string name, bool executing)
+        {
+            Directory.CreateDirectory(path);
+            string file = Path.Combine(path, name + ".dll");
+            File.Copy(assembly.Location, file);
+            return new JsonObject { ["id"] = "MaksymShostak." + name, ["name"] = name, ["path"] = file,
+                ["moduleId"] = assembly.ManifestModule.ModuleVersionId.ToString("D"), ["sha256"] = hash,
+                ["local"] = true, ["executing"] = executing };
+        }
+        string log = Path.Combine(p.Root(owner.AttemptId), "Player.log");
+        var runtime = new SmokeRuntimeIdentity(hash, p.Paths.KleiRoot, p.Paths.PersistentData, log, false,
+            p.Paths.ProductDirectory, hash, p.Paths.CompanionDirectory, hash);
+        var request = JsonSerializer.SerializeToNode(permit.Identify())!;
+        await Assert.That(request["step"]!.GetValue<int>()).IsEqualTo(1);
+        await Assert.That(request["kind"]!.GetValue<string>()).IsEqualTo("media-identify");
+        var reply = new JsonObject
+        {
+            ["schemaVersion"] = 1, ["kind"] = "media-identity", ["mediaProtocol"] = 1, ["step"] = 2,
+            ["attemptId"] = owner.AttemptId, ["nonce"] = permit.Nonce, ["scene"] = "blueprints-delivery",
+            ["scenario"] = "workshop-media", ["profileScope"] = "shared-profile-workshop-media", ["playerMode"] = "windowed",
+            ["fixtureSha256"] = Delivery.Sha256, ["processId"] = 77, ["gameBuild"] = 766861, ["gameSha256"] = hash,
+            ["privateHistoryProtocol"] = 1, ["kleiRoot"] = p.Paths.KleiRoot, ["modsRoot"] = Path.Combine(p.Paths.KleiRoot, "mods"),
+            ["persistentData"] = p.Paths.PersistentData, ["logPath"] = log, ["batch"] = false, ["batchSwitch"] = false,
+            ["noGraphicsSwitch"] = false, ["displayMode"] = "Windowed", ["graphicsDevice"] = "Direct3D11",
+            ["activeMods"] = new JsonArray("MaksymShostak.DeliveryTemperatureLimit", "MaksymShostak.OniPlayerTests"),
+            ["activeDlc"] = new JsonArray("COSMETIC1_ID", "DLC4_ID", "DLC3_ID", "DLC2_ID", "DLC5_ID", "EXPANSION1_ID", "COSMETIC2_ID"),
+            ["modules"] = new JsonArray(Module(p.Paths.ProductDirectory, "DeliveryTemperatureLimit", false),
+                Module(p.Paths.CompanionDirectory, "OniPlayerTests", true)), ["steamCloudEnabled"] = null
+        };
+        void Check(JsonObject frame) => permit.VerifyIdentity(JsonSerializer.SerializeToElement(frame), runtime, 77);
+        Check(reply);
+        reply["activeDlc"]!.AsArray().RemoveAt(6);
+        reply["activeDlc"]!.AsArray().RemoveAt(0);
+        Check(reply);
+        Action<JsonObject>[] changes =
+        [
+            f => f["step"] = 1, f => f["mediaProtocol"] = 2, f => f["nonce"] = "stale",
+            f => f.Remove("mediaProtocol"), f => f["mediaProtocol"] = "1", f => f["step"] = 3,
+            f => f["attemptId"] = "stale", f => f["scene"] = "other", f => f["scenario"] = "smoke",
+            f => f["kind"] = "identity", f => f["fixtureSha256"] = new string('b', 64), f => f["processId"] = 76,
+            f => f["profileScope"] = "isolated", f => f["playerMode"] = "batch", f => f["displayMode"] = "FullScreenWindow",
+            f => f["batchSwitch"] = true, f => f["graphicsDevice"] = "Null", f => f["gameSha256"] = new string('b', 64),
+            f => f["modules"]![0]!["local"] = false, f => f["modules"]![1]!["executing"] = false,
+            f => f["modules"]![0]!["sha256"] = new string('c', 64), f => f["activeMods"]!.AsArray().Add("unrelated"),
+            f => f["activeDlc"]!.AsArray().Add("DLC6_ID"), f => f["activeDlc"]!.AsArray().RemoveAt(0),
+            f => f["activeDlc"]!.AsArray().Add("DLC2_ID"), f => f["savePlan"] = new JsonObject()
+        ];
+        foreach (var change in changes)
+        {
+            var invalid = reply.DeepClone().AsObject();
+            change(invalid);
+            await Assert.That(() => Check(invalid)).Throws<InvalidDataException>();
+        }
+        owner.RevokeMedia();
+    }
+
+    [Test]
+    public async Task MediaPermit_OnlyTheOriginalWriterCanArmAndRevokeWithoutClearingRecovery()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        var inert = File.ReadAllText(p.Record);
+        var deadline = DateTime.UtcNow.AddMinutes(2);
+        await Assert.That(() => owner.ArmMedia(Delivery, new("copy", 4, new string('b', 64)), deadline)).Throws<InvalidDataException>();
+        await Assert.That(() => owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow)).Throws<InvalidDataException>();
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), deadline);
+        var record = JsonNode.Parse(File.ReadAllText(p.Record))!;
+        await Assert.That(record["schemaVersion"]!.GetValue<int>()).IsEqualTo(2);
+        await Assert.That(record["state"]!.GetValue<string>()).IsEqualTo("media-recovery");
+        await Assert.That(record["mediaPermit"]!["attemptId"]!.GetValue<string>()).IsEqualTo(owner.AttemptId);
+        await Assert.That(permit.Nonce.Length).IsEqualTo(64);
+        await Assert.That(() => owner.Reconcile(Verified)).Throws<InvalidOperationException>();
+        p.Running = true;
+        owner.RevokeMedia();
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+        p.Running = false;
+        await Assert.That(() => owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), deadline)).Throws<InvalidOperationException>();
+        owner.Reconcile(Verified);
+    }
+
+    [Test]
+    public async Task MediaPermit_ArmedCrashBlocksLegacyReadersAndResumeOnlyRevokesTheBoundPermit()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        var deadline = DateTime.UtcNow.AddMinutes(2);
+        string id, inert, armed;
+        using (var owner = Recovery.Begin(p.Paths, p.CheckClosed))
+        {
+            id = owner.AttemptId;
+            inert = File.ReadAllText(p.Record);
+            owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), deadline);
+            armed = File.ReadAllText(p.Record);
+        }
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+        // Simulate process loss before Dispose by restoring the exact armed bytes under the disposable profile.
+        File.WriteAllText(p.Record, armed);
+        using (var qa = new RetailAttemptLease(p.Lease))
+        {
+            await Assert.That(() => qa.Reconcile(id)).Throws<InvalidDataException>();
+            await Assert.That(qa.Clear).Throws<InvalidDataException>();
+        }
+        await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
+        var changed = JsonNode.Parse(armed)!;
+        changed["mediaPermit"]!["attemptId"] = Guid.NewGuid().ToString("N");
+        File.WriteAllText(p.Record, changed.ToJsonString());
+        await Assert.That(() => Recovery.Resume(p.Paths, id, p.CheckClosed)).Throws<InvalidDataException>();
+        File.WriteAllText(p.Record, armed);
+        using var resumed = Recovery.Resume(p.Paths, id, p.CheckClosed);
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+        await Assert.That(() => resumed.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), deadline)).Throws<InvalidOperationException>();
+        resumed.Reconcile(Verified);
+    }
 
     private sealed class InterruptedCopy(byte[] prefix) : MemoryStream(prefix)
     {

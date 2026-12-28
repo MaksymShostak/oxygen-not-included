@@ -13,10 +13,10 @@ internal sealed record MediaSurfaceChecks(string AttemptId, bool LocalTrees, boo
 internal sealed partial class RetailAttemptLease
 {
     /// <summary>
-    /// Single-owner file custody for one media attempt. Disposal releases only the writer.
-    /// No game authorization is ever published. Resumption permits restoration only.
+    /// Single-owner file custody for one media attempt. Disposal revokes authorization and leaves recovery registered.
+    /// Only the initial owner can explicitly arm a media handshake. Resumption permits restoration only.
     /// </summary>
-    internal sealed class MediaRecovery : IDisposable
+    internal sealed partial class MediaRecovery : IDisposable
     {
         // Only Applied grants a single restoration attempt. Interrupted transitions can confirm
         // the baseline but cannot attribute even identical temporary bytes to this attempt.
@@ -73,7 +73,7 @@ internal sealed partial class RetailAttemptLease
                 guard.canStage = true;
                 return guard;
             }
-            catch { guard.Dispose(); throw; }
+            catch { guard.lease.Dispose(); throw; }
         }
 
         /// <summary>Reopen only the registered inventory on the original profile. Never infer changes from current bytes.</summary>
@@ -83,11 +83,13 @@ internal sealed partial class RetailAttemptLease
             try
             {
                 check();
-                guard.digest = guard.RegisteredDigest();
+                guard.digest = guard.RegisteredDigest(resuming: true);
                 _ = guard.Load();
+                guard.RevokeMedia();
                 return guard;
             }
-            catch { guard.Dispose(); throw; }
+            // A failed import must never republish an unverified registration during disposal.
+            catch { guard.lease.Dispose(); throw; }
         }
 
         private string BackupPath(MediaFile role) => Path.Combine(root, role + ".bak");
@@ -120,9 +122,12 @@ internal sealed partial class RetailAttemptLease
             return MediaFileStamp.Read(file, path);
         }
 
-        private object Registration(string sha) => new { schemaVersion = 2, state = "media-recovery", attemptId = AttemptId, inventorySha256 = sha };
+        private object Registration(string sha, WorkshopMediaPermit? permit = null) => permit == null
+            ? new { schemaVersion = 2, state = "media-recovery", attemptId = AttemptId, inventorySha256 = sha }
+            : new { schemaVersion = 2, state = "media-recovery", attemptId = AttemptId, inventorySha256 = sha,
+                mediaPermit = JsonSerializer.SerializeToElement(permit, RetailPlayerJson.Options) };
 
-        private string RegisteredDigest()
+        private string RegisteredDigest(bool resuming = false)
         {
             ObjectDisposedException.ThrowIf(!lease.writer.CanWrite, this);
             using var file = lease.OpenRegistration();
@@ -131,10 +136,14 @@ internal sealed partial class RetailAttemptLease
                 throw new InvalidDataException("Missing or ambiguous media obligation.");
             byte[] bytes = new byte[file.Length];
             file.ReadExactly(bytes);
-            using var record = JsonDocument.Parse(bytes);
+            using var record = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            // Only crash recovery can import a previously armed permit. It must revoke it before returning.
+            if (resuming && record.RootElement.TryGetProperty("mediaPermit", out var nested))
+                armed = nested.Deserialize<WorkshopMediaPermit>(RetailPlayerJson.Options);
             if (!record.RootElement.TryGetProperty("inventorySha256", out var property) ||
                 property.GetString() is not { Length: 64 } sha || !sha.All(char.IsAsciiHexDigit) ||
-                !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(Registration(sha))))
+                (armed != null && !armed.IsBoundTo(AttemptId, sha)) ||
+                !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(Registration(sha, armed))))
                 throw new InvalidDataException("Media obligation does not match this attempt.");
             return sha;
         }
@@ -289,6 +298,7 @@ internal sealed partial class RetailAttemptLease
         /// <summary>Restore independent rows even on conflict. A failed check always leaves recovery registered.</summary>
         internal void Reconcile(Func<string, MediaSurfaceChecks> checkOtherSurfaces)
         {
+            if (armed != null) throw new InvalidOperationException("Revoke the media permit before recovery.");
             canStage = false;
             List<MediaFile> conflicts = [];
             foreach (var role in Enum.GetValues<MediaFile>())
@@ -385,6 +395,10 @@ internal sealed partial class RetailAttemptLease
             else MediaFileStamp.ReplaceContents(row.Path, row.Temporary, source!, row.Original, Restored);
         }
 
-        public void Dispose() => lease.Dispose();
+        public void Dispose()
+        {
+            try { if (lease.writer.CanWrite) RevokeMedia(); }
+            finally { lease.Dispose(); }
+        }
     }
 }

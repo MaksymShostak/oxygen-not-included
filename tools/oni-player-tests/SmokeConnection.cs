@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
 using System.Security.Principal;
@@ -57,8 +58,23 @@ namespace OniPlayerTests
             if (length <= 0 || length > MaximumFrameBytes) throw new InvalidDataException("Invalid QA frame length.");
             byte[] body = reader.ReadBytes(length);
             if (body.Length != length) throw new EndOfStreamException();
-            return JObject.Parse(utf8.GetString(body));
+            return ParseRecord(utf8.GetString(body));
         });
+
+        /// <summary>The retail JSON library silently replaces duplicate properties during JObject construction.</summary>
+        internal static JObject ParseRecord(string json)
+        {
+            using var reader = new JsonTextReader(new StringReader(json)) { MaxDepth = 64 };
+            var names = new Stack<HashSet<string>>();
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonToken.StartObject) names.Push(new HashSet<string>());
+                else if (reader.TokenType == JsonToken.EndObject) names.Pop();
+                else if (reader.TokenType == JsonToken.PropertyName && !names.Peek().Add((string)reader.Value!))
+                    throw new InvalidDataException("Duplicate authorization or protocol property.");
+            }
+            return JObject.Parse(json);
+        }
 
         public void Dispose() => pipe.Dispose();
     }

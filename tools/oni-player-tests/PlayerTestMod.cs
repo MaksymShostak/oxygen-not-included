@@ -29,7 +29,7 @@ namespace OniPlayerTests
                     return;
                 }
             }
-            catch (Exception ex) when (ex is TimeoutException || ex is IOException ||
+            catch (Exception ex) when (ex is TimeoutException || ex is IOException || ex is InvalidDataException ||
                 ex is UnauthorizedAccessException || ex is NotSupportedException || ex is ArgumentException ||
                 ex is InvalidOperationException || ex is Newtonsoft.Json.JsonException || ex is System.ComponentModel.Win32Exception ||
                 ex is FormatException || ex is OverflowException || ex is InvalidCastException || ex is NotImplementedException)
@@ -41,7 +41,9 @@ namespace OniPlayerTests
 
             var observer = new GameObject("ONI Player Tests");
             UnityEngine.Object.DontDestroyOnLoad(observer);
-            if (permit.Scenario == "moono-pickups")
+            if (permit.Scenario == "workshop-media")
+                observer.AddComponent<WorkshopMediaIdentity>().Begin(connection, loadedMods, permit);
+            else if (permit.Scenario == "moono-pickups")
                 observer.AddComponent<MoonoPickupTrial>().Begin(connection, loadedMods, permit);
             else
                 observer.AddComponent<RetailSmoke>().Begin(connection, loadedMods, permit);

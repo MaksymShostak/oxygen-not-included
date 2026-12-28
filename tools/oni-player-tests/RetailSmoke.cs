@@ -473,6 +473,15 @@ namespace OniPlayerTests
 
         private JObject Identity(bool checkCloud)
         {
+            var reply = Envelope("identity");
+            ObserveIdentity(reply, mods, permit, checkCloud);
+            if (permit.ConstructionPlan != null) reply["constructionStartup"] = constructionStartup = ConstructionFixture.Settings(ProductAssembly());
+            return reply;
+        }
+
+        /// <summary>Report the same native observations for QA and media, with stronger module attribution for media.</summary>
+        internal static void ObserveIdentity(JObject reply, IReadOnlyList<KMod.Mod> mods, RunPermit permit, bool checkCloud)
+        {
             var active = mods.Where(m => m.IsEnabledForActiveDlc()).ToArray();
             using var process = Process.GetCurrentProcess();
             var modules = new JArray();
@@ -483,12 +492,17 @@ namespace OniPlayerTests
                 {
                     var name = assembly.GetName().Name;
                     if (name != "DeliveryTemperatureLimit" && name != "OniPlayerTests") continue;
-                    modules.Add(new JObject { ["id"] = mod.staticID, ["name"] = name,
+                    var module = new JObject { ["id"] = mod.staticID, ["name"] = name,
                         ["moduleId"] = assembly.ManifestModule.ModuleVersionId.ToString("D"),
-                        ["path"] = assembly.Location, ["sha256"] = Hash(assembly.Location) });
+                        ["path"] = assembly.Location, ["sha256"] = Hash(assembly.Location) };
+                    if (permit.MediaFixture != null)
+                    {
+                        module["local"] = mod.IsLocal;
+                        module["executing"] = ReferenceEquals(assembly, typeof(PlayerTestMod).Assembly);
+                    }
+                    modules.Add(module);
                 }
             }
-            var reply = Envelope("identity");
             reply["processId"] = process.Id;
             reply["privateHistoryProtocol"] = 1;
             // ChangeList is a const. Direct access would report the companion compiler's build after a game update.
@@ -503,14 +517,12 @@ namespace OniPlayerTests
             var args = Environment.GetCommandLineArgs();
             reply["batchSwitch"] = args.Contains("-batchmode", StringComparer.OrdinalIgnoreCase);
             reply["noGraphicsSwitch"] = args.Contains("-nographics", StringComparer.OrdinalIgnoreCase);
-            if (permit.PlayerMode != "windowed") reply["graphicsDevice"] = SystemInfo.graphicsDeviceType.ToString();
+            if (permit.PlayerMode != "windowed" || permit.MediaFixture != null) reply["graphicsDevice"] = SystemInfo.graphicsDeviceType.ToString();
             reply["displayMode"] = Screen.fullScreenMode.ToString();
             reply["activeDlc"] = JArray.FromObject(DlcManager.GetActiveDLCIds());
             reply["steamCloudEnabled"] = checkCloud ? SteamCloudEnabled() : JValue.CreateNull();
             reply["activeMods"] = JArray.FromObject(active.Select(m => m.staticID).ToArray());
             reply["modules"] = modules;
-            if (permit.ConstructionPlan != null) reply["constructionStartup"] = constructionStartup = ConstructionFixture.Settings(ProductAssembly());
-            return reply;
         }
 
         private void LoadFixture()

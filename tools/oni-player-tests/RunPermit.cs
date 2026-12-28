@@ -16,6 +16,8 @@ namespace OniPlayerTests
         internal string Scope { get; }
         internal string Scenario { get; }
         internal string PlayerMode { get; }
+        internal string? MediaFixture { get; }
+        internal string? MediaInventory { get; }
         internal JObject? StorageBinPlan { get; }
         internal JObject? ConstructionPlan { get; }
         internal JObject? SavePlan { get; }
@@ -24,8 +26,14 @@ namespace OniPlayerTests
         internal System.DateTime DeadlineUtc { get; }
 
         private RunPermit(string attempt, string nonce, string scope, string scenario, int pid, long startedMs,
-            System.DateTime deadline, JObject? binPlan, JObject? constructionPlan, JObject? savePlan, string playerMode)
-        { Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario; HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline; StorageBinPlan = binPlan; ConstructionPlan = constructionPlan; SavePlan = savePlan; PlayerMode = playerMode; }
+            System.DateTime deadline, JObject? binPlan, JObject? constructionPlan, JObject? savePlan, string playerMode,
+            string? mediaFixture = null, string? mediaInventory = null)
+        {
+            Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario;
+            HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline;
+            StorageBinPlan = binPlan; ConstructionPlan = constructionPlan; SavePlan = savePlan; PlayerMode = playerMode;
+            MediaFixture = mediaFixture; MediaInventory = mediaInventory;
+        }
 
         internal static RunPermit? Read(string accountLocalData)
         {
@@ -37,8 +45,11 @@ namespace OniPlayerTests
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (file.Length <= 0 || file.Length > 4096) return null;
             using var reader = new StreamReader(file);
-            var auth = JObject.Parse(reader.ReadToEnd());
-            if ((int?)auth["schemaVersion"] != 1 || (string?)auth["state"] != "armed")
+            var auth = SmokeConnection.ParseRecord(reader.ReadToEnd());
+            if (auth["schemaVersion"]?.Type == JTokenType.Integer && (int?)auth["schemaVersion"] == 2)
+                return ReadMedia(auth);
+            if ((int?)auth["schemaVersion"] != 1 || (string?)auth["state"] != "armed" || auth["mediaPermit"] != null ||
+                auth["mediaProtocol"] != null)
                 return null;
             int? session = (int?)auth["sessionId"];
             using var player = Process.GetCurrentProcess();
@@ -110,12 +121,56 @@ namespace OniPlayerTests
             bool validScope = scenario == moono ? scope == "moono-home" : scope == "isolated" || scope == sharedScope;
             if (!Guid.TryParseExact(id, "N", out _) || nonce.Length != 64 || !nonce.All(Uri.IsHexDigit) ||
                 !validScope || pid <= 0 || deadline <= System.DateTime.UtcNow) return null;
-            if (!InSession(pid, session.Value)) return null;
+            if (!MatchesHost(pid, session.Value, (long?)auth["hostStartedMs"])) return null;
+            return new RunPermit(id, nonce, scope, scenario, pid, (long)auth["hostStartedMs"]!, deadline, binPlan, buildPlan, savePlan, mode);
+        }
+
+        private static bool MatchesHost(int pid, int session, long? expectedStart)
+        {
+            if (!InSession(pid, session)) return false;
             using var owner = Process.GetProcessById(pid);
             long startMs = new DateTimeOffset(owner.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
-            if (owner.HasExited || (long?)auth["hostStartedMs"] != startMs) return null;
-            return new RunPermit(id, nonce, scope, scenario, pid, startMs, deadline, binPlan, buildPlan, savePlan, mode);
+            return !owner.HasExited && expectedStart == startMs;
         }
+
+        /// <summary>Schema two is inert unless an exact, live media permit belongs to this recovery revision.</summary>
+        private static RunPermit? ReadMedia(JObject record)
+        {
+            if (record.Count != 5 || (string?)record["state"] != "media-recovery" ||
+                !(record["mediaPermit"] is JObject media) || media.Count != 14 || (string?)media["state"] != "armed" ||
+                (string?)media["scenario"] != "workshop-media" || (string?)media["scene"] != "blueprints-delivery" ||
+                (string?)media["profileScope"] != "shared-profile-workshop-media" || (string?)media["playerMode"] != "windowed" ||
+                media["mediaProtocol"]?.Type != JTokenType.Integer || (int?)media["mediaProtocol"] != 1 ||
+                media["hostProcessId"]?.Type != JTokenType.Integer || media["hostStartedMs"]?.Type != JTokenType.Integer ||
+                media["sessionId"]?.Type != JTokenType.Integer || media["deadlineUtc"]?.Type != JTokenType.Date ||
+                record["attemptId"]?.Type != JTokenType.String || record["inventorySha256"]?.Type != JTokenType.String ||
+                !JToken.DeepEquals(record["attemptId"], media["attemptId"]) ||
+                !JToken.DeepEquals(record["inventorySha256"], media["inventorySha256"])) return null;
+            string id = (string)record["attemptId"]!;
+            var deadline = (System.DateTime)media["deadlineUtc"]!;
+            bool Hash(string key) => media[key]?.Type == JTokenType.String &&
+                (string?)media[key] is string value && value.Length == 64 && value.All(Uri.IsHexDigit) &&
+                value == (key == "inventorySha256" ? value.ToUpperInvariant() : value.ToLowerInvariant());
+            if (!Guid.TryParseExact(id, "N", out var guid) || guid.ToString("N") != id ||
+                !Hash("inventorySha256") || !Hash("fixtureSha256") || !Hash("nonce") ||
+                deadline.Kind != DateTimeKind.Utc || deadline <= System.DateTime.UtcNow) return null;
+            using var player = Process.GetCurrentProcess();
+            int session = (int)media["sessionId"]!, pid = (int)media["hostProcessId"]!;
+            long start = (long)media["hostStartedMs"]!;
+            if (session < 0 || !InSession(player.Id, session) || pid <= 0 || !MatchesHost(pid, session, start)) return null;
+            return new RunPermit(id, (string)media["nonce"]!, (string)media["profileScope"]!, (string)media["scenario"]!,
+                pid, start, deadline, null, null, null, "windowed", (string)media["fixtureSha256"]!, (string)media["inventorySha256"]!);
+        }
+
+        internal bool MatchesMediaRequest(JObject request) => MediaFixture != null && System.DateTime.UtcNow < DeadlineUtc &&
+            JToken.DeepEquals(request, MediaEnvelope("media-identify", 1));
+
+        internal JObject MediaEnvelope(string kind, int step) => new JObject
+        {
+            ["schemaVersion"] = 1, ["kind"] = kind, ["step"] = step, ["mediaProtocol"] = 1,
+            ["attemptId"] = Attempt, ["nonce"] = Nonce, ["scenario"] = Scenario, ["scene"] = "blueprints-delivery",
+            ["profileScope"] = Scope, ["playerMode"] = PlayerMode, ["fixtureSha256"] = MediaFixture
+        };
 
         // The Windows retail Mono Process.SessionId getter returns zero for every process.
         // Ask Windows about both PIDs so a different desktop session still cannot arm the companion.
