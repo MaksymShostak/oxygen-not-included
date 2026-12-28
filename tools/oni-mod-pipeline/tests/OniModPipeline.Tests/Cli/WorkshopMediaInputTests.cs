@@ -65,6 +65,7 @@ public sealed class WorkshopMediaInputTests
         var wrong = new string('0', 64);
         var saveHash = Hash(save);
         var companionHash = Hash(dll);
+        await Assert.That(Directory.Exists(candidate.Layout.RecordedAcceptanceDirectory)).IsFalse();
         var result = await InvokeWithoutProfileAsync(
             ["capture-workshop-media", "inspect-inputs",
              "--candidate", candidate.Root, "--candidate-digest", trial == "candidate" ? wrong : provenance.ReleaseContentDigest,
@@ -72,6 +73,7 @@ public sealed class WorkshopMediaInputTests
              "--release-fixture-manifest", policy, "--game-directory", temp.Path,
              "--companion-directory", bundle, "--companion-sha256", trial == "companion" ? wrong : companionHash]);
 
+        await Assert.That(Directory.Exists(candidate.Layout.RecordedAcceptanceDirectory)).IsFalse();
         await Assert.That(File.Exists(candidate.Layout.InstallationReceiptPath)).IsFalse();
         await Assert.That(File.Exists(candidate.Layout.AcceptanceTestResultsPath)).IsFalse();
         await Assert.That(Hash(save)).IsEqualTo(saveHash);
