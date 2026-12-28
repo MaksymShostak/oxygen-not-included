@@ -138,7 +138,7 @@ namespace OniPlayerTests
             {
                 if (SaveReloadFixture.Hash(path) != permit.MediaFixture || SaveLoader.LoadHeader(path, out _).isAutoSave)
                     throw new InvalidDataException("Only a verified manual Blueprints copy can be loaded.");
-                var history = PrivateSaveHistory.Install(permit.Attempt, false);
+                var history = PrivateSaveHistory.Install(permit.Attempt, false, media: true);
                 guard = MediaSaveGuard.Install(permit.Attempt, copy, history);
             }
             catch { copy.Dispose(); throw; }

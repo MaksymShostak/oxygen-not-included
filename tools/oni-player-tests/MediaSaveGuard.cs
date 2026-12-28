@@ -111,10 +111,10 @@ namespace OniPlayerTests
         {
             var guard = active!;
             if (!guard.Exact(SaveLoader.GetActiveSaveFilePath())) return;
-            if (guard.loader is object) guard.Refuse();
+            if (guard.loader is object) { guard.Refuse(); return; }
             guard.loader = __instance;
             guard.game = Game.Instance;
-            guard.history.BindActiveFixture(guard.path);
+            if (!guard.history.BindActiveFixture(guard.path, __instance)) guard.Refuse();
         }
 
         private static void Read(SaveLoader __instance, bool __runOriginal, bool __result)
@@ -131,6 +131,9 @@ namespace OniPlayerTests
             if (!ReferenceEquals(guard.loader, __instance)) return;
             guard.proof.Complete(__runOriginal && __result && guard.Exact(__0) && guard.Exact(SaveLoader.GetActiveSaveFilePath()));
             if (!guard.proof.Loaded) guard.Refuse();
+            // The observer may already be disconnected when the native load supplies the save actor.
+            else if (__instance == null || !ReferenceEquals(__instance, SaveLoader.Instance) ||
+                !guard.history.BindActiveFixture(guard.path, __instance)) guard.Refuse();
         }
 
         // Returning false interrupts the native body before folder creation, pruning, file open or fallback.
@@ -177,7 +180,7 @@ namespace OniPlayerTests
                 throw new InvalidOperationException("The media colony was not loaded from the protected private copy.");
             game = Game.Instance;
             clock = GameClock.Instance;
-            history.BindActiveFixture(path);
+            if (!history.BindActiveFixture(path, loader)) throw new InvalidOperationException("The private history scene changed.");
         }
 
         // The native helper falls back to a profile location if the active path is absent.

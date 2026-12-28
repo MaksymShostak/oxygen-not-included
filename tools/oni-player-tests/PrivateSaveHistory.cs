@@ -10,6 +10,53 @@ using HarmonyLib;
 
 namespace OniPlayerTests
 {
+    /// <summary>QA follows successive fixtures. A media attempt owns only the actors bound by its loader.</summary>
+    internal sealed class HistoryOwnership
+    {
+        private readonly bool media;
+        private object? ownedLoader, ownedGame, ownedSave;
+
+        public HistoryOwnership(bool media) => this.media = media;
+
+        // The save may appear after OnSpawn. Never replace an actor or forget it during teardown.
+        internal bool Bind(object? game, object? save, object? loader)
+        {
+            if (media)
+            {
+                if (loader == null || (ownedLoader != null && !ReferenceEquals(ownedLoader, loader)) ||
+                    (ownedGame != null && game != null && !ReferenceEquals(ownedGame, game)) ||
+                    (ownedSave != null && save != null && !ReferenceEquals(ownedSave, save))) return false;
+                ownedLoader ??= loader;
+                if (game == null) return save == null;
+                ownedGame ??= game;
+                ownedSave ??= save;
+            }
+            else
+            {
+                ownedGame = game;
+                ownedSave = save;
+            }
+            return true;
+        }
+
+        internal bool OwnedHistory(bool exactPath, bool pathUnassigned, object? game, object? save, object? loader)
+        {
+            bool sameGame = game != null && ReferenceEquals(game, ownedGame);
+            bool sameSave = save != null && ReferenceEquals(save, ownedSave);
+            // Selection can change before either departing actor disappears. A live replacement vetoes a match.
+            if (media)
+            {
+                if ((sameGame || sameSave) && (game == null || sameGame) && (save == null || sameSave)) return true;
+                if (loader == null || !ReferenceEquals(loader, ownedLoader)) return false;
+                // Native history can precede the Load postfix. Only the spawning loader can supply missing actors.
+                if (exactPath && game != null && Bind(game, save, loader)) return true;
+                throw new InvalidOperationException("The media loader has ambiguous history actors.");
+            }
+            if (exactPath) return Bind(game, save, loader);
+            return pathUnassigned && (game != null ? sameGame : sameSave);
+        }
+    }
+
     /// <summary>Protect the normal retirement-summary and timelapse roots for every owned colony in this process, including teardown.</summary>
     internal sealed class PrivateSaveHistory
     {
@@ -21,12 +68,12 @@ namespace OniPlayerTests
         private readonly string root, directory, checkpoint;
         private readonly int mainThread;
         private readonly bool hasSavePlan;
-        private Game? ownedGame;
-        private SaveGame? ownedSave;
+        private readonly HistoryOwnership ownership;
         private int reads;
 
-        private PrivateSaveHistory(string attempt, bool hasSavePlan)
+        private PrivateSaveHistory(string attempt, bool hasSavePlan, bool media)
         {
+            ownership = new HistoryOwnership(media);
             directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MaksymShostak", "OniPlayerTests", "attempts", attempt);
             this.checkpoint = Path.Combine(directory, "checkpoint.sav");
             if (!Guid.TryParseExact(attempt, "N", out _)) throw new InvalidOperationException("Invalid private history attempt.");
@@ -40,9 +87,9 @@ namespace OniPlayerTests
 
         internal static bool Required(string profileScope, bool hasSavePlan) => profileScope != "isolated" || hasSavePlan;
 
-        internal static PrivateSaveHistory Install(string attempt, bool hasSavePlan)
+        internal static PrivateSaveHistory Install(string attempt, bool hasSavePlan, bool media = false)
         {
-            var guard = new PrivateSaveHistory(attempt, hasSavePlan);
+            var guard = new PrivateSaveHistory(attempt, hasSavePlan, media);
             var targets = new[] { Summary, TimelapsePath };
             if (targets.Any(t => t == null || Harmony.GetPatchInfo(t)?.Transpilers.Count > 0) || Interlocked.CompareExchange(ref current, guard, null) != null)
                 throw new InvalidOperationException("Another history writer transformation prevents a verified private route.");
@@ -71,13 +118,14 @@ namespace OniPlayerTests
             (hasSavePlan && (Same(selected, checkpoint) || Same(selected, Path.Combine(directory, "sentinel.sav"))));
 
         // Loading and teardown may temporarily clear the save pointer. Bind identity while the actual path is still known.
-        internal void BindActiveFixture(string selected)
+        internal bool BindActiveFixture(string selected, SaveLoader? loader = null)
         {
-            if (Game.Instance != null && !string.IsNullOrWhiteSpace(selected) && OwnsPath(selected))
-            {
-                ownedGame = Game.Instance;
-                ownedSave = SaveGame.Instance;
-            }
+            var game = Game.Instance;
+            var save = SaveGame.Instance;
+            if (string.IsNullOrWhiteSpace(selected) || !OwnsPath(selected)) return false;
+            if (loader != null && (game == null || !ReferenceEquals(loader, SaveLoader.Instance)))
+                return ownership.Bind(null, null, loader);
+            return game != null && ownership.Bind(game, save == null ? null : save, loader);
         }
         private static bool Leaf(string value) => !string.IsNullOrWhiteSpace(value) && value != "." && value != ".." && value == value.TrimEnd(' ', '.') &&
             !Path.IsPathRooted(value) && Path.GetFileName(value) == value && value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
@@ -119,18 +167,15 @@ namespace OniPlayerTests
             string selected = SaveLoader.GetActiveSaveFilePath();
             var game = Game.Instance;
             var save = SaveGame.Instance;
+            var loader = SaveLoader.Instance;
             bool exactPath = !string.IsNullOrWhiteSpace(selected) && scope.OwnsPath(selected);
-            if (!OwnedHistory(exactPath, string.IsNullOrWhiteSpace(selected), game != null, game != null && ReferenceEquals(scope.ownedGame, game),
-                save != null && ReferenceEquals(scope.ownedSave, save))) return Util.RootFolder();
-            if (exactPath) { scope.ownedGame = game; scope.ownedSave = save; }
+            // Normalize destroyed Unity actors before comparing managed references.
+            if (!scope.ownership.OwnedHistory(exactPath, string.IsNullOrWhiteSpace(selected),
+                game == null ? null : game, save == null ? null : save, loader == null ? null : loader)) return Util.RootFolder();
             VerifyNames();
             SaveReloadFixture.RequireOrdinaryPath(scope.root);
             Interlocked.Increment(ref scope.reads);
             return scope.root;
         }
-
-        // World generation clears the selected filename. An unassigned path alone never identifies an owned game.
-        internal static bool OwnedHistory(bool exactPath, bool pathUnassigned, bool gamePresent, bool previousGame, bool previousSave) =>
-            exactPath || (pathUnassigned && (gamePresent ? previousGame : previousSave));
     }
 }
