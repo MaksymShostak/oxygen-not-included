@@ -32,10 +32,23 @@ public sealed class SmokePipeTests
             attemptId = "current", nonce = "challenge" });
         var header = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(header, body.Length);
-        await client.WriteAsync(header, permit.Token);
-        await client.WriteAsync(body, permit.Token);
-        hold.Check();
-        var reply = await server.ReceiveAsync("current", "challenge", "media-held", hold.Token);
+        async Task FinishReplyAsync(ValueTask headerWrite)
+        {
+            await headerWrite;
+            await client.WriteAsync(body, permit.Token);
+        }
+        async Task<JsonElement> CheckAndReceiveAsync()
+        {
+            hold.Check();
+            return await server.ReceiveAsync("current", "challenge", "media-held", hold.Token);
+        }
+
+        // With zero input quota the header write can wait for a reader. Probe the queued
+        // header first, then join both sides under the permit even if the probe throws.
+        var headerWrite = client.WriteAsync(header, permit.Token);
+        var read = CheckAndReceiveAsync();
+        await Task.WhenAll(read, FinishReplyAsync(headerWrite));
+        var reply = await read;
         await Assert.That(reply.GetProperty("kind").GetString()).IsEqualTo("media-held");
         if (trial == "disconnect")
         {
