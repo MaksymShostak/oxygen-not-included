@@ -8,6 +8,9 @@ namespace MaksymShostak.OniModPipeline.Cli;
 [SupportedOSPlatform("windows")]
 internal static class WorkshopRehearsalOperator
 {
+    // WorkshopMediaRehearsal.Receive pins this exact Assembly-CSharp.dll, including its module ID.
+    private const string SupportedGameSha256 = "cba727d58fbf6deb267bae45fa79f00f1138c24b594902308da1ee90794ef9e5";
+
     internal static async Task CaptureAsync(WorkshopRehearsalPlan plan, WorkshopMediaProfile profile,
         WorkshopRehearsalHost host, WorkshopMediaDisplay display, WorkshopSaveInventory saves,
         WorkshopMediaOutput output, TextWriter progress, Func<Task<WorkshopMediaInputs>> reread,
@@ -19,6 +22,11 @@ internal static class WorkshopRehearsalOperator
         if (inputs.Candidate != plan.Inputs.Candidate || inputs.Sources.Fixture != plan.Inputs.Sources.Fixture ||
             inputs.Delivery != plan.Inputs.Delivery || inputs.CompanionSha256 != plan.Inputs.CompanionSha256 ||
             !inputs.CompanionFiles.SequenceEqual(plan.Inputs.CompanionFiles)) throw new InvalidDataException();
+        if (inputs.Candidate.BuildReferenceSha256 != SupportedGameSha256)
+        {
+            remedy("Use a candidate and installed game build supported by the media companion.");
+            throw new InvalidDataException();
+        }
         host.RequireTools(plan.Selection.Recorder);
         RequireFreeProbes(profile.Paths, remedy);
         remedy("Close ONI in every session and check the profile lease and private backup storage.");

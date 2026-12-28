@@ -267,6 +267,7 @@ public sealed class WorkshopMediaInputTests
     [Arguments("valid", "")]
     [Arguments("no-consent", "--shared-profile-workshop-media")]
     [Arguments("capture-no-consent", "--shared-profile-workshop-media")]
+    [Arguments("unsupported-runtime", "game build supported by the media companion")]
     [Arguments("prior", "receipt")]
     [Arguments("unsafe", "destination")]
     [Arguments("alias", "canonical")]
@@ -429,6 +430,7 @@ public sealed class WorkshopMediaInputTests
         {
             "no-consent" => [],
             "capture-no-consent" => ["--capture"],
+            "unsupported-runtime" => ["--shared-profile-workshop-media", "--capture"],
             _ => ["--shared-profile-workshop-media"]
         };
         string destination = trial == "unsafe" ? Path.Combine(saves, "new") : output.GetPath("new");
