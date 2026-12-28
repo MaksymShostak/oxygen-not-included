@@ -84,6 +84,9 @@ public sealed class WorkshopMediaActivationTests
     [Arguments("[\"EXPANSION1_ID\"]", "[]")]
     [Arguments("[\"EXPANSION1_ID\",\"\"]", "[\"\"]")]
     [Arguments("[\"\",\"EXPANSION1_ID\"]", "[\"\"]")]
+    [Arguments("[\r\n    \"EXPANSION1_ID\"\r\n  ]", "[]")]
+    [Arguments("[\r\n    \"EXPANSION1_ID\",\r\n    \"\\u0041\"\r\n  ]", "[\r\n    \"\\u0041\"\r\n  ]")]
+    [Arguments("[\r\n    \"\",\r\n    \"EXPANSION1_ID\"\r\n  ]", "[\r\n    \"\"\r\n  ]")]
     public async Task IsolatesAlreadyEnabledPairFromSeventeenOtherMods(string choices, string expected)
     {
         const string product = """
@@ -106,6 +109,8 @@ public sealed class WorkshopMediaActivationTests
         var plan = WorkshopMediaActivation.Create(source);
         await Assert.That(plan.Changed).IsTrue();
         await Assert.That(Encoding.UTF8.GetString(plan.After)).IsEqualTo(Loadout(pair, expected));
+        await Assert.That(Encoding.UTF8.GetString(source)).IsEqualTo(Loadout(pair, choices));
+        await Assert.That(Encoding.UTF8.GetString(plan.Before)).IsEqualTo(Loadout(pair, choices));
         foreach (var invalid in new[] { product, companion, pair + "," + product })
             await Assert.That(() => WorkshopMediaActivation.Create(Encoding.UTF8.GetBytes(Loadout(invalid, choices))))
                 .Throws<InvalidDataException>();

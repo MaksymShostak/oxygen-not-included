@@ -76,7 +76,9 @@ internal static class WorkshopProfileDeltas
                 privateSavePath.Split('\\').Any(part => part.EndsWith(' ') || part.EndsWith('.')))) return false;
             var before = ReadPreferences(original);
             var after = ReadPreferences(observed);
-            return (after.Save == before.Save || after.Save == privateSavePath) && before.Fields.SequenceEqual(after.Fields);
+            return before.Save != null && after.Save != null &&
+                (after.Save.Value == before.Save.Value || after.Save.Value == privateSavePath) &&
+                before.Fields.SequenceEqual(after.Fields);
         }
         // Do not expose parser excerpts, filenames or preference values to a diagnostic sink.
         catch (Exception error) when (error is YamlException or ArgumentException or InvalidDataException or
@@ -86,15 +88,86 @@ internal static class WorkshopProfileDeltas
         }
     }
 
-    /// <summary>Recognize the original active save without reporting or following its private value.</summary>
-    internal static void RequireActiveSave(ReadOnlyMemory<byte> bytes, string attempts)
+    /// <summary>Recognize a safe original selection or its absence without following a private path.</summary>
+    internal static void RequireActiveSave(ReadOnlyMemory<byte> bytes, string attempts) =>
+        ReadBaseline(bytes, attempts);
+
+    private static Preferences ReadBaseline(ReadOnlyMemory<byte> bytes, string attempts)
+    {
+        var profile = ParseSnapshot(bytes);
+        if (profile.Save != null && !OutsideAttempts(profile.Save.Value, attempts)) throw new InvalidDataException();
+        return profile;
+    }
+
+    private static Preferences ParseSnapshot(ReadOnlyMemory<byte> bytes)
     {
         try
         {
-            if (!OutsideAttempts(ReadPreferences(bytes).Save, attempts)) throw new InvalidDataException();
+            return ReadPreferences(bytes);
         }
-        catch (YamlException) { throw new InvalidDataException("Unrecognized active save preference."); }
+        catch (Exception error) when (error is YamlException or ArgumentException or InvalidOperationException or OverflowException)
+        {
+            throw new InvalidDataException("Unrecognized active save preference.");
+        }
     }
+
+    /// <summary>Propose bytes only. The lease owner must pin the verified copy before staging them.</summary>
+    internal static byte[] PlanPrivateSave(ReadOnlyMemory<byte> bytes, RetailProfilePaths paths, string attemptId)
+    {
+        if (!Guid.TryParseExact(attemptId, "N", out var guid) || guid.ToString("N") != attemptId)
+            throw new InvalidDataException();
+        string attempts = Path.Combine(paths.LeaseRoot, "attempts");
+        string target = Path.Combine(attempts, attemptId, "colony.sav");
+        if (!Path.IsPathFullyQualified(target) || target.Any(UnsafeCharacter) ||
+            (OperatingSystem.IsWindows() && (!char.IsAsciiLetter(target[0]) || target[1] != ':' || target.Contains('/'))))
+            throw new InvalidDataException();
+        foreach (string part in target[Path.GetPathRoot(target)!.Length..].Split(Path.DirectorySeparatorChar))
+            if (part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ') || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new InvalidDataException();
+
+        var before = ReadBaseline(bytes, attempts);
+        // Match the native plain drive path so an ordinary player rewrite preserves the staged bytes.
+        bool plain = OperatingSystem.IsWindows() && before.Strings.Style == MappingStyle.Block &&
+            before.Save is null or { Style: ScalarStyle.Plain } &&
+            target.All(c => char.IsLetterOrDigit(c) || c is ':' or '\\' or ' ' or '.' or '-' or '_');
+        string scalar = plain ? target : "'" + target.Replace("'", "''", StringComparison.Ordinal) + "'";
+        string text = before.Text;
+        string newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        if (text.ReplaceLineEndings(newline) != text) throw new InvalidDataException();
+        string edited;
+        if (before.Save is { } save)
+        {
+            if (save.Start.Line != save.End.Line) throw new InvalidDataException();
+            edited = text[..(int)save.Start.Index] + scalar + text[(int)save.End.Index..];
+        }
+        else if (before.LastKey is { } key && before.LastValue is { } value)
+        {
+            int start = (int)key.Start.Index;
+            string indent = text[(text.LastIndexOf('\n', start) + 1)..start];
+            if (before.Strings.Style != MappingStyle.Block || indent.Length == 0 || indent.Any(c => c != ' ') ||
+                key.Start.Line != value.End.Line) throw new InvalidDataException();
+            int end = (int)value.End.Index;
+            while (end < text.Length && text[end] == ' ') end++;
+            if (end < text.Length && !text.AsSpan(end).StartsWith(newline, StringComparison.Ordinal))
+                throw new InvalidDataException();
+            edited = text.Insert(end, $"{newline}{indent}{SaveKey}: {scalar}");
+        }
+        else
+        {
+            int start = (int)before.Strings.Start.Index;
+            if (!text.AsSpan(start).StartsWith("{}", StringComparison.Ordinal)) throw new InvalidDataException();
+            edited = text.Insert(start + 1, $"{SaveKey}: {scalar}");
+        }
+
+        byte[] proposed = StrictUtf8.GetBytes(bytes.Span.StartsWith(Encoding.UTF8.Preamble) ? "\uFEFF" + edited : edited);
+        var after = ParseSnapshot(proposed);
+        if (after.Save?.Value != target || !before.Fields.SequenceEqual(
+            before.Save == null ? after.Fields.Where(field => field.Key != SaveKey) : after.Fields))
+            throw new InvalidDataException();
+        return proposed;
+    }
+
+    private static bool UnsafeCharacter(char c) => char.IsControl(c) || c is '\u2028' or '\u2029';
 
     // Keep this lexical. Windows full-path helpers can probe the filesystem to expand short names.
     private static bool OutsideAttempts(string save, string attempts)
@@ -143,9 +216,12 @@ internal static class WorkshopProfileDeltas
     private readonly record struct Field(string Table, string Key, bool PlainKey, string Value, bool PlainValue);
 
     // Consume YamlDotNet events before anchor resolution or implicit scalar conversion can erase distinctions.
-    private static (string Save, List<Field> Fields) ReadPreferences(ReadOnlyMemory<byte> bytes)
+    private sealed record Preferences(string Text, MappingStart Strings, Scalar? LastKey, Scalar? LastValue,
+        Scalar? Save, List<Field> Fields);
+
+    private static Preferences ReadPreferences(ReadOnlyMemory<byte> bytes)
     {
-        string text = StrictUtf8.GetString(bytes.Span);
+        string text = StrictUtf8.GetString(WithoutBom(bytes).Span);
         if (text.Contains('\0')) throw new InvalidDataException();
         using var input = new StringReader(text);
         var parser = new Parser(new Scanner(input, false));
@@ -154,26 +230,32 @@ internal static class WorkshopProfileDeltas
         ReadMapping(parser);
         var tables = new HashSet<string>(StringComparer.Ordinal);
         var fields = new List<Field>();
-        string? save = null;
+        MappingStart? strings = null;
+        Scalar? save = null, lastKey = null, lastValue = null;
         while (!parser.TryConsume<MappingEnd>(out _))
         {
             var table = ReadScalar(parser);
             if (table.Style != ScalarStyle.Plain || table.Value is not ("strings" or "ints" or "floats") ||
                 !tables.Add(table.Value)) throw new InvalidDataException();
-            ReadMapping(parser);
+            var mapping = ReadMapping(parser);
+            if (table.Value == "strings") strings = mapping;
             fields.Add(new(table.Value, "", true, "", true));
             var keys = new HashSet<string>(StringComparer.Ordinal);
             while (!parser.TryConsume<MappingEnd>(out _))
             {
                 var key = ReadScalar(parser);
                 var value = ReadScalar(parser);
-                if (key.Value is "" or "<<" || !keys.Add(key.Value)) throw new InvalidDataException();
                 bool plainKey = key.Style == ScalarStyle.Plain;
+                if (string.IsNullOrWhiteSpace(key.Value) || key.Value == "<<" || key.Value.Any(UnsafeCharacter) ||
+                    (plainKey && key.Value is "~" or "null" or "Null" or "NULL") || !keys.Add(key.Value))
+                    throw new InvalidDataException();
+                if (table.Value == "strings") (lastKey, lastValue) = (key, value);
                 if (key.Value == SaveKey)
                 {
-                    if (table.Value != "strings" || !value.Value.EndsWith(".sav", StringComparison.OrdinalIgnoreCase))
+                    if (table.Value != "strings" || value.Value.Any(UnsafeCharacter) ||
+                        !value.Value.EndsWith(".sav", StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException();
-                    save = value.Value;
+                    save = value;
                     fields.Add(new(table.Value, key.Value, plainKey, "", false));
                 }
                 else fields.Add(new(table.Value, key.Value, plainKey, value.Value, value.Style == ScalarStyle.Plain));
@@ -181,14 +263,15 @@ internal static class WorkshopProfileDeltas
         }
         parser.Consume<DocumentEnd>();
         parser.Consume<StreamEnd>();
-        if (save == null || tables.Count != 3) throw new InvalidDataException();
-        return (save, fields);
+        if (strings == null || tables.Count != 3) throw new InvalidDataException();
+        return new(text, strings, lastKey, lastValue, save, fields);
     }
 
-    private static void ReadMapping(IParser parser)
+    private static MappingStart ReadMapping(IParser parser)
     {
         var mapping = parser.Consume<MappingStart>();
         if (!mapping.Anchor.IsEmpty || !mapping.Tag.IsEmpty) throw new InvalidDataException();
+        return mapping;
     }
 
     private static Scalar ReadScalar(IParser parser)

@@ -245,6 +245,7 @@ public sealed class WorkshopMediaInputTests
     [Arguments("alias", "canonical")]
     [Arguments("inactive", "Steam")]
     [Arguments("pointer", "active save")]
+    [Arguments("absent-pointer", "")]
     [Arguments("prior-pointer", "active save")]
     [Arguments("alias-pointer", "active save")]
     [Arguments("device-pointer", "active save")]
@@ -356,6 +357,7 @@ public sealed class WorkshopMediaInputTests
         string oldSave = Path.Combine(paths.LeaseRoot, "attempts", oldId, "colony.sav");
         string selected = trial switch
         {
+            "pointer" => "invalid.txt",
             "prior-pointer" or "tilde-prefix-pointer" => oldSave,
             "redirected-pointer" or "late-redirect" => physicalSave,
             "alias-pointer" => Path.Combine(paths.LeaseRoot, "other", "..", "ATTEMPTS.", ".", oldId, "colony.sav").Replace('\\', '/'),
@@ -371,7 +373,7 @@ public sealed class WorkshopMediaInputTests
             _ => save
         };
         await File.WriteAllTextAsync(paths.ProtectedFile(MediaFile.Preferences),
-            $"strings:\n  {(trial == "pointer" ? "Unknown" : "SaveFilenameKey/")}: '{selected}'\nints: {{}}\nfloats: {{}}\n");
+            $"strings:\n  {(trial == "absent-pointer" ? "Unknown" : "SaveFilenameKey/")}: '{selected}'\nints: {{}}\nfloats: {{}}\n");
         int profiles = 0, desktops = 0;
         string recorder = Directory.CreateDirectory(temp.GetPath("recorder")).FullName;
         if (trial == "recorder")

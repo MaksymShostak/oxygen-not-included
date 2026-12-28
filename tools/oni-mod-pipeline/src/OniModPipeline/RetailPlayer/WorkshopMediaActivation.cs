@@ -128,13 +128,20 @@ internal sealed class WorkshopMediaActivation
         {
             start = end = Offset(source, choices) + JsonMarshal.GetRawUtf8Value(choices).Length - 1;
         }
+        else if (seen.Count == 1)
+        {
+            // The player writes an empty selection as [], even after a multiline list.
+            int array = Offset(source, choices);
+            start = array + 1;
+            end = array + JsonMarshal.GetRawUtf8Value(choices).Length - 1;
+        }
         else
         {
             start = Offset(source, choices[position]);
             end = start + JsonMarshal.GetRawUtf8Value(choices[position]).Length;
             if (position > 0)
                 start = Offset(source, choices[position - 1]) + JsonMarshal.GetRawUtf8Value(choices[position - 1]).Length;
-            else if (seen.Count > 1)
+            else
                 end = Offset(source, choices[1]);
         }
         output.Write(source[copied..start]);

@@ -17,6 +17,111 @@ public sealed class WorkshopProfileDeltasTests
 
     private static byte[] Bytes(string value) => Encoding.UTF8.GetBytes(value);
 
+    private const string Attempt = "11111111222233334444abcdefabcdef";
+    private static readonly RetailProfilePaths Paths = new("", "",
+        OperatingSystem.IsWindows() ? @"C:\Users\O'Brien #1\AppData\Local" : "/trial/O'Brien #1");
+    private static string Attempts => Path.Combine(Paths.LeaseRoot, "attempts");
+    private static string Selected => Path.Combine(Attempts, Attempt, "colony.sav");
+    private static string Quoted => "'" + Selected.Replace("'", "''", StringComparison.Ordinal) + "'";
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task NativeWindowsSelectionIsPlainAndUsesCrlf(bool present)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Drive-rooted profile paths are Windows-specific.");
+        var paths = Paths with { AppData = @"C:\Users\Sample User\AppData\Local" };
+        const string prefix = "strings:\r\n  unrelated: old.sav\r\n";
+        const string suffix = "ints:\r\n  count: 1\r\nfloats:\r\n  rate: 1.0\r\n";
+        string source = prefix + (present ? "  SaveFilenameKey/: C:\\Saves\\old.sav\r\n" : "") + suffix;
+        var proposed = WorkshopProfileDeltas.PlanPrivateSave(Bytes(source), paths, Attempt);
+        string target = $@"C:\Users\Sample User\AppData\Local\MaksymShostak\OniPlayerTests\attempts\{Attempt}\colony.sav";
+        await Assert.That(Encoding.UTF8.GetString(proposed)).IsEqualTo(prefix + $"  SaveFilenameKey/: {target}\r\n" + suffix);
+    }
+
+    [Test]
+    [Arguments("strings: {name: old.sav, SaveFilenameKey/: old.sav}", "strings: {name: old.sav, SaveFilenameKey/: VALUE}")]
+    [Arguments("strings:\n  'SaveFilenameKey/': 'old.sav'", "strings:\n  'SaveFilenameKey/': VALUE")]
+    public async Task SafelyQuotesFlowOrQuotedSelections(string original, string expected)
+    {
+        const string suffix = "\nints: {}\nfloats: {}";
+        var proposed = WorkshopProfileDeltas.PlanPrivateSave(Bytes(original + suffix), Paths, Attempt);
+        await Assert.That(Encoding.UTF8.GetString(proposed)).IsEqualTo(expected.Replace("VALUE", Quoted, StringComparison.Ordinal) + suffix);
+    }
+
+    [Test]
+    [Arguments("\n", "old.sav")]
+    [Arguments("\r\n", @"'D:\Saves\Colony One.sav'")]
+    [Arguments("\r\n", "\"D:/Saves/Colony One.sav\"")]
+    [Arguments("\n", null)]
+    [Arguments("\r\n", null)]
+    public async Task PlansOnlyTheActiveStringAndPreservesNativeBytes(string newline, string? current)
+    {
+        string prefix = "\uFEFFints:\n  difficulty: 2\nstrings:\n  title: '雪 SaveFilenameKey/: old.sav'\n";
+        const string other = "  SaveFilenameKey/other: old.sav\n";
+        const string suffix = "floats:\n  volume: 0.1000\n";
+        string Layout(string? value) => (prefix + (current == null ? other : "") +
+            (value == null ? "" : $"  SaveFilenameKey/: {value}\n") +
+            (current == null ? "" : other) + suffix).ReplaceLineEndings(newline);
+        string source = Layout(current);
+        byte[] bytes = Bytes(source);
+        WorkshopProfileDeltas.RequireActiveSave(bytes, Attempts);
+        var proposed = WorkshopProfileDeltas.PlanPrivateSave(bytes, Paths, Attempt);
+        await Assert.That(Encoding.UTF8.GetString(proposed)).IsEqualTo(Layout(Quoted));
+        await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(source);
+        await Assert.That(WorkshopProfileDeltas.MatchesPlayerPreferences(bytes, proposed, Selected)).IsEqualTo(current != null);
+    }
+
+    [Test]
+    [Arguments("strings: {}", "strings: {SaveFilenameKey/: VALUE}")]
+    [Arguments("strings:\n    last: 't'", "strings:\n    last: 't'\n    SaveFilenameKey/: VALUE")]
+    public async Task InsertsIntoFinalMapWithoutAddingTerminalNewline(string original, string expected)
+    {
+        const string prefix = "ints: {}\nfloats: {}\n";
+        var proposed = WorkshopProfileDeltas.PlanPrivateSave(Bytes(prefix + original), Paths, Attempt);
+        await Assert.That(Encoding.UTF8.GetString(proposed)).IsEqualTo(prefix + expected.Replace("VALUE", Quoted, StringComparison.Ordinal));
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("null")]
+    [Arguments("7")]
+    [Arguments("old.sav\n  'SaveFilenameKey/': other.sav")]
+    [Arguments("old.sav\n  other: [x]")]
+    [Arguments("\"old\\nname.sav\"")]
+    [Arguments("attempts/old/colony.sav")]
+    [Arguments("STALE")]
+    public async Task RefusesAmbiguousOrSpentSelection(string value)
+    {
+        if (value == "STALE") value = Quoted.Replace(Attempt, new string('a', 32), StringComparison.Ordinal);
+        string source = Preferences.Replace("old.sav", value, StringComparison.Ordinal);
+        var bytes = Bytes(source);
+        await Assert.That(() => WorkshopProfileDeltas.RequireActiveSave(bytes, Attempts)).Throws<InvalidDataException>();
+        await Assert.That(() => WorkshopProfileDeltas.PlanPrivateSave(bytes, Paths, Attempt)).Throws<InvalidDataException>();
+        await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(source);
+    }
+
+    [Test]
+    [Arguments("../colony.sav")]
+    [Arguments("11111111222233334444ABCDEFABCDEF")]
+    [Arguments("11111111-2222-3333-4444-abcdefabcdef")]
+    public async Task OnlyCanonicalAttemptsCanBeSelected(string attempt)
+    {
+        await Assert.That(() => WorkshopProfileDeltas.PlanPrivateSave(Bytes(Preferences), Paths, attempt))
+            .Throws<InvalidDataException>();
+    }
+
+    [Test]
+    [Arguments("relative")]
+    [Arguments("..\n  key: value")]
+    [Arguments("..")]
+    public async Task RejectsUnsafeRoots(string part)
+    {
+        var paths = Paths with { AppData = part == "relative" ? part : Path.Combine(Paths.AppData, part) };
+        await Assert.That(() => WorkshopProfileDeltas.PlanPrivateSave(Bytes(Preferences), paths, Attempt))
+            .Throws<InvalidDataException>();
+    }
+
     [Test]
     public async Task RegistryAcceptsWhitespaceAndEquivalentStringEscapes()
     {
@@ -87,6 +192,7 @@ public sealed class WorkshopProfileDeltasTests
     [Arguments("name: '5'", "name: !!str '5'")]
     [Arguments("name: '5'", "name: &value '5'\n  other: *value")]
     [Arguments("name: '5'", "name: [5]")]
+    [Arguments("name: '5'", "null: '5'")]
     [Arguments("level: 1", "SaveFilenameKey/: 1")]
     [Arguments("SaveFilenameKey/", "last")]
     [Arguments("old.sav", "null")]
@@ -101,6 +207,8 @@ public sealed class WorkshopProfileDeltasTests
     {
         var data = Bytes(Preferences.Replace(oldText, newText, StringComparison.Ordinal));
         await Assert.That(WorkshopProfileDeltas.MatchesPlayerPreferences(data, data, Save)).IsFalse();
+        if (newText != "last")
+            await Assert.That(() => WorkshopProfileDeltas.PlanPrivateSave(data, Paths, Attempt)).Throws<InvalidDataException>();
     }
 
     [Test]
