@@ -144,12 +144,10 @@ internal sealed class WorkshopMediaLocalPair
             {
                 token.ThrowIfCancellationRequested();
                 string name = file.RelativePath;
-                if (!next.Remove(name, out var updated) || Path.IsPathRooted(name) || name.Split('/', '\\').Any(part =>
-                    part is "" or "." or ".." || part.EndsWith(' ') || part.EndsWith('.') || part.Contains(':') ||
-                    part.EndsWith(".sav", StringComparison.OrdinalIgnoreCase)) ||
-                    name.Equals(ModInstaller.OwnershipMarkerFileName, StringComparison.OrdinalIgnoreCase))
+                if (!next.Remove(name, out var updated))
                     throw new InvalidDataException("Only identical, safe Local runtime path sets are eligible.");
-                string destination = Path.GetFullPath(name, root);
+                string destination = Resolve(paths, role, name);
+                if (Path.GetFullPath(name, root) != destination) throw new InvalidDataException("Unexpected Local root.");
                 var stamp = Inspect(destination);
                 if (stamp.Sha256 != file.Sha256.ToUpperInvariant() || Inspect(file.SourcePath!).Sha256 != stamp.Sha256)
                     throw new InvalidDataException("The original runtime bytes changed.");
@@ -176,6 +174,25 @@ internal sealed class WorkshopMediaLocalPair
     internal void RequireOriginal() => RequirePair(selected: false);
     internal void RequireSelected() => RequirePair(selected: true);
 
+    internal static string Resolve(RetailProfilePaths paths, MediaLocalRole role, string name)
+    {
+        if (role == MediaLocalRole.OwnershipMarker && name == ModInstaller.OwnershipMarkerFileName)
+            return Path.Combine(paths.ProductDirectory, ModInstaller.OwnershipMarkerFileName);
+        if (role is not (MediaLocalRole.Product or MediaLocalRole.Companion) ||
+            (role == MediaLocalRole.Companion && name is not ("OniPlayerTests.dll" or "mod.yaml" or "mod_info.yaml")) ||
+            Path.IsPathRooted(name) || name.Split('/').Any(part =>
+                part is "" or "." or ".." || part.EndsWith(' ') || part.EndsWith('.') ||
+                part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                part.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals(ModInstaller.OwnershipMarkerFileName, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Unexpected Local runtime path.");
+        string root = role == MediaLocalRole.Product ? paths.ProductDirectory : paths.CompanionDirectory;
+        string path = Path.GetFullPath(name, root);
+        if (Path.GetRelativePath(root, path).Replace('\\', '/') != name)
+            throw new InvalidDataException("Noncanonical Local runtime path.");
+        return path;
+    }
+
     private static bool Contains(string root, string path) =>
         path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
@@ -198,20 +215,25 @@ internal sealed class WorkshopMediaLocalPair
 
     private void RequirePair(bool selected)
     {
-        RequireDirectories(Directories);
         if (Inspect(ReceiptPath) != Receipt) throw new InvalidDataException("Formal installation receipt changed.");
-        var files = new HashSet<string>(StringComparer.Ordinal);
-        var directories = Directories.Select(directory => directory.Path).ToHashSet(StringComparer.Ordinal);
-        foreach (var leaf in Leaves)
-            if (!files.Add(leaf.Path)) throw new InvalidDataException("Duplicate Local path.");
-        Visit(paths.ProductDirectory);
-        Visit(paths.CompanionDirectory);
-        if (files.Count != 0 || directories.Count != 0)
-            throw new InvalidDataException("Local pair inventory is incomplete.");
+        RequireTree(paths, Directories, Leaves.Select(leaf => leaf.Path));
         foreach (var leaf in Leaves)
             if (Inspect(leaf.Path) != (selected ? leaf.Selected : leaf.Original))
                 throw new InvalidDataException("A Local file changed identity or contents.");
         RequireDirectories(Directories);
+    }
+
+    internal static void RequireTree(RetailProfilePaths paths, IEnumerable<DirectoryStamp> stamps, IEnumerable<string> leaves)
+    {
+        RequireDirectories(stamps);
+        var files = new HashSet<string>(StringComparer.Ordinal);
+        var directories = stamps.Select(directory => directory.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (string path in leaves)
+            if (!files.Add(path)) throw new InvalidDataException("Duplicate Local path.");
+        Visit(paths.ProductDirectory);
+        Visit(paths.CompanionDirectory);
+        if (files.Count != 0 || directories.Count != 0)
+            throw new InvalidDataException("Local pair inventory is incomplete.");
 
         void Visit(string directory)
         {

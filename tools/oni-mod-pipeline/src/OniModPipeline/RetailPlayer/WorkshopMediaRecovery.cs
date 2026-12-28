@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -23,7 +24,8 @@ internal sealed partial class RetailAttemptLease
         private enum Phase { Baseline, PendingStage, Applied, Restoring, Restored }
         private sealed record Row(MediaFile Role, string Path, MediaFileStamp? Original,
             MediaFileStamp? Backup, MediaFileStamp? Temporary, Phase State = Phase.Baseline);
-        private sealed record Inventory(string AttemptId, RetailProfilePaths Profile, Row[] Files);
+        private sealed record Inventory(string AttemptId, RetailProfilePaths Profile, Row[] Files,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LocalPair? Local = null);
 
         private readonly RetailAttemptLease lease;
         private readonly Action requireClosed;
@@ -67,7 +69,7 @@ internal sealed partial class RetailAttemptLease
                 guard.RequireIdleWriter();
                 check();
                 Directory.CreateDirectory(guard.root);
-                var rows = Enum.GetValues<MediaFile>().Select(guard.Capture).ToArray();
+                var rows = new Inventory(guard.AttemptId, profile, Enum.GetValues<MediaFile>().Select(guard.Capture).ToArray());
                 guard.Verify(rows, staged: false);
                 guard.Publish(rows);
                 guard.canStage = true;
@@ -166,9 +168,9 @@ internal sealed partial class RetailAttemptLease
         }
 
         // Immutable revisions allow a crash on either side of the atomic registration rename.
-        private void Publish(Row[] rows)
+        private void Publish(Inventory rows)
         {
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Inventory(AttemptId, paths, rows));
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(rows);
             string next = MediaFileStamp.Hash(bytes);
             string path = Path.Combine(root, next + ".json");
             using var source = new MemoryStream(bytes);
@@ -182,7 +184,7 @@ internal sealed partial class RetailAttemptLease
             _ = Load();
         }
 
-        private Row[] Load()
+        private Inventory Load()
         {
             if (RegisteredDigest() != digest) throw new InvalidDataException("Media obligation changed.");
             return ReadInventory(digest);
@@ -195,7 +197,7 @@ internal sealed partial class RetailAttemptLease
             return File.OpenRead(path);
         }
 
-        private Row[] ReadInventory(string sha)
+        private Inventory ReadInventory(string sha)
         {
             using var file = OpenInventory(sha);
             if (MediaFileStamp.Read(file, file.Name).Sha256 != sha) throw new InvalidDataException("Media inventory changed.");
@@ -216,12 +218,14 @@ internal sealed partial class RetailAttemptLease
                     (row.Original != null && row.Temporary != null && row.Original.Identity != row.Temporary.Identity))
                     throw new InvalidDataException("Unexpected media file binding.");
             }
-            return inventory.Files;
+            if (inventory.Local != null) ValidateLocal(inventory.Local);
+            return inventory;
         }
 
-        private void Verify(Row[] rows, bool staged)
+        private void Verify(Inventory rows, bool staged)
         {
-            foreach (var row in rows)
+            if (rows.Local != null) VerifyLocal(rows.Local, staged);
+            foreach (var row in rows.Files)
             {
                 if ((staged && row.State is not (Phase.Baseline or Phase.Applied)) ||
                     MediaFileStamp.Inspect(BackupPath(row.Role)) != row.Backup ||
@@ -238,7 +242,7 @@ internal sealed partial class RetailAttemptLease
         {
             var rows = Load();
             if (!canStage || !Enum.IsDefined(role)) throw new InvalidOperationException();
-            var row = rows[(int)role];
+            var row = rows.Files[(int)role];
             if (row.Temporary != null || row.Original?.Sha256 != (before == null ? null : MediaFileStamp.Hash(before)))
                 throw new InvalidDataException("Expected baseline does not match.");
             requireClosed();
@@ -274,11 +278,11 @@ internal sealed partial class RetailAttemptLease
             Verify(Load(), staged: true);
         }
 
-        private void Checkpoint(Row[] rows, Row next)
+        private void Checkpoint(Inventory rows, Row next)
         {
-            Row[] revision = [.. rows];
+            Row[] revision = [.. rows.Files];
             revision[(int)next.Role] = next;
-            Publish(revision);
+            Publish(rows with { Files = revision });
         }
 
         /// <summary>Deny writes and deletion from validation until the caller finishes its transition.</summary>
@@ -301,18 +305,19 @@ internal sealed partial class RetailAttemptLease
         {
             if (armed != null) throw new InvalidOperationException("Revoke the media permit before recovery.");
             canStage = false;
-            List<MediaFile> conflicts = [];
+            List<string> conflicts = [];
             foreach (var role in Enum.GetValues<MediaFile>())
             {
                 requireClosed();
                 // A failed row can still have committed its Restoring checkpoint.
                 var rows = Load();
-                try { Restore(rows, rows[(int)role]); }
-                catch (Exception problem) when (problem is InvalidDataException or IOException or UnauthorizedAccessException or Win32Exception)
+                try { Restore(rows, rows.Files[(int)role]); }
+                catch (Exception problem) when (IsConflict(problem))
                 {
-                    conflicts.Add(role);
+                    conflicts.Add(role.ToString());
                 }
             }
+            RestoreLocal(conflicts);
             if (conflicts.Count != 0) throw new InvalidDataException("Inspect protected files: " + string.Join(", ", conflicts));
             requireClosed();
             if (checkOtherSurfaces(AttemptId) != new MediaSurfaceChecks(AttemptId, true, true, true, true))
@@ -321,14 +326,18 @@ internal sealed partial class RetailAttemptLease
             PublishIdle(Load());
         }
 
+        private static bool IsConflict(Exception problem) =>
+            problem is InvalidDataException or IOException or UnauthorizedAccessException or Win32Exception;
+
         /// <summary>Keep verified bytes immutable through the switch. Absence can only be checked at the boundary.</summary>
-        private void PublishIdle(Row[] rows)
+        private void PublishIdle(Inventory rows)
         {
             List<FileStream> held = [];
             List<string> absent = [];
             try
             {
-                foreach (var row in rows)
+                using var directories = PinLocal(rows.Local, held, staged: false);
+                foreach (var row in rows.Files)
                 {
                     Protect(BackupPath(row.Role), row.Backup);
                     Protect(row.Path, row.Original);
@@ -345,6 +354,7 @@ internal sealed partial class RetailAttemptLease
                     foreach (var file in held) RequireBoundPath(file);
                     RequireBoundPath(lease.writer);
                     if (RegisteredDigest() != digest) throw new InvalidDataException("Media obligation changed.");
+                    if (rows.Local != null) VerifyLocal(rows.Local, staged: false);
                     foreach (string path in absent) RequireAbsent(path);
                 });
             }
@@ -375,7 +385,7 @@ internal sealed partial class RetailAttemptLease
             _ = MediaFileStamp.RequireIdentity(file, file.Name);
         }
 
-        private void Restore(Row[] rows, Row row)
+        private void Restore(Inventory rows, Row row)
         {
             // Consume permission before observing the target. A later retry cannot reclaim an
             // intervening edit, even if it matches the previously applied bytes and identity.

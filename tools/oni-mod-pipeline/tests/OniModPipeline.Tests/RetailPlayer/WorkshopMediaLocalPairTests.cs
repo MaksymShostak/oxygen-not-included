@@ -1,15 +1,34 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Text.Json;
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 using MaksymShostak.OniModPipeline.ModInstallation;
 using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
 using MaksymShostak.OniModPipeline.Tests.ReleaseCandidates;
+using Recovery = MaksymShostak.OniModPipeline.RetailPlayer.RetailAttemptLease.MediaRecovery;
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
 public sealed class WorkshopMediaLocalPairTests
 {
+    [Test]
+    [Arguments("../colony.sav")]
+    [Arguments("nested/backup.SAV")]
+    [Arguments("nested.SAV/file")]
+    [Arguments("nested/../file")]
+    [Arguments("nested\\file")]
+    [Arguments("nested//file")]
+    [Arguments("mod.yaml:stream")]
+    [Arguments(".oni-mod-pipeline-owner.json")]
+    public async Task JournalRuntimeNamesMustBeCanonical(string name)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Windows path semantics required.");
+        using var temp = new TemporaryDirectory();
+        var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
+        await Assert.That(() => WorkshopMediaLocalPair.Resolve(paths, MediaLocalRole.Product, name)).Throws<InvalidDataException>();
+    }
+
     [Test]
     [Arguments("exact")]
     [Arguments("upgrade")]
@@ -33,7 +52,24 @@ public sealed class WorkshopMediaLocalPairTests
     [Arguments("save-root")]
     [Arguments("receipt-bytes")]
     [Arguments("changed-path-set")]
-    public async Task ExistingPairRequiresBothCompleteOriginals(string trial)
+    public Task ExistingPairRequiresBothCompleteOriginals(string trial) => ExercisePair(trial);
+
+    [Test]
+    [Arguments("exact")]
+    [Arguments("upgrade")]
+    [Arguments("interrupted")]
+    [Arguments("after-first")]
+    [Arguments("drift")]
+    [Arguments("registry")]
+    [Arguments("replacement")]
+    [Arguments("edited")]
+    [Arguments("missing-backup")]
+    [Arguments("added-save")]
+    [Arguments("directory")]
+    public Task RegisteredLocalPairSurvivesRestart(string scenario) =>
+        ExercisePair(scenario == "exact" ? "exact" : "upgrade", scenario);
+
+    private static async Task ExercisePair(string trial, string? scenario = null)
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Local media planning requires Windows file identities.");
         using var temp = new TemporaryDirectory();
@@ -133,6 +169,11 @@ public sealed class WorkshopMediaLocalPairTests
 
         var plan = await Plan();
         plan.RequireOriginal();
+        if (scenario != null)
+        {
+            await ExerciseRecovery(paths, plan, scenario);
+            return;
+        }
         if (trial.StartsWith("replace-", StringComparison.Ordinal))
         {
             plan.RequireSelected();
@@ -176,6 +217,118 @@ public sealed class WorkshopMediaLocalPairTests
         File.Move(stable, temp.GetPath("held"));
         File.Copy(temp.GetPath("held"), stable);
         await Assert.That(() => plan.RequireSelected()).Throws<InvalidDataException>();
+    }
+
+    private static async Task ExerciseRecovery(RetailProfilePaths paths, WorkshopMediaLocalPair plan, string scenario)
+    {
+        string registry = paths.ProtectedFile(MediaFile.Registry);
+        File.WriteAllBytes(registry, [1]);
+        string registration = Path.Combine(paths.LeaseRoot, "active-attempt.json");
+        string save = Path.Combine(paths.ProductDirectory, "foreign.SAV");
+        string attempt;
+        string? root = null;
+        bool observed = false;
+        void Check()
+        {
+            if (root == null || (observed && scenario != "after-first") || plan.Changes.IsEmpty) return;
+            using var record = JsonDocument.Parse(File.ReadAllBytes(registration));
+            string revision = record.RootElement.GetProperty("inventorySha256").GetString()!;
+            using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, revision + ".json")));
+            if (!inventory.RootElement.TryGetProperty("Local", out var local)) return;
+            var states = local.GetProperty("Leaves").EnumerateArray().Select(row => row.GetProperty("State").GetInt32()).ToArray();
+            if (observed && states.Contains(2)) throw new OperationCanceledException();
+            if (observed || !states.Contains(1)) return;
+            plan.RequireOriginal();
+            var hashes = Directory.GetFiles(root, "Local-*.bak").Select(path => MediaFileStamp.Inspect(path)!.Sha256);
+            if (!hashes.Order().SequenceEqual(plan.Changes.Select(change => change.Original.Sha256).Order()))
+                throw new InvalidDataException("A backup was missing at first write.");
+            observed = true;
+            if (scenario == "drift") File.WriteAllBytes(registry, [3]);
+            if (scenario == "interrupted") throw new OperationCanceledException();
+        }
+        using (var owner = Recovery.Begin(paths, Check))
+        {
+            attempt = owner.AttemptId;
+            root = Path.Combine(paths.LeaseRoot, "attempts", attempt, "media");
+            string hash = new('a', 64);
+            void Arm() => owner.ArmMedia(new("blueprints-delivery", hash, 764961, 4), new("copy", 4, hash),
+                DateTime.UtcNow.AddMinutes(2));
+            using var exact = plan.Changes.IsEmpty ? File.OpenRead(plan.Leaves[0].Path) : null;
+            if (scenario is "interrupted" or "after-first" or "drift")
+            {
+                if (scenario == "drift")
+                    await Assert.That(() => owner.StageLocalPair(plan)).Throws<InvalidDataException>();
+                else
+                    await Assert.That(() => owner.StageLocalPair(plan)).Throws<OperationCanceledException>();
+                await Assert.That(Arm).Throws<InvalidDataException>();
+                if (scenario == "after-first")
+                {
+                    await Assert.That(MediaFileStamp.Inspect(plan.Changes[0].Path)).IsEqualTo(plan.Changes[0].Selected);
+                    foreach (var leaf in plan.Changes.Skip(1))
+                        await Assert.That(MediaFileStamp.Inspect(leaf.Path)).IsEqualTo(leaf.Original);
+                }
+                else plan.RequireOriginal();
+            }
+            else
+            {
+                owner.StageLocalPair(plan);
+                plan.RequireSelected();
+                owner.Stage(MediaFile.Registry, [1], [2]);
+                var backups = Directory.GetFiles(root, "Local-*.bak");
+                await Assert.That(backups.Length).IsEqualTo(plan.Changes.Length);
+                Arm();
+                foreach (string file in backups.Concat(plan.Leaves.Select(leaf => leaf.Path)).Append(plan.ReceiptPath))
+                    await Assert.That(() => { using var writer = File.OpenWrite(file); }).Throws<IOException>();
+                owner.RevokeMedia();
+                if (scenario == "missing-backup") File.Delete(backups[0]);
+                if (scenario == "registry") File.WriteAllBytes(registry, [3]);
+                if (scenario == "edited") File.WriteAllBytes(plan.Changes[0].Path, [8]);
+                if (scenario == "added-save") File.WriteAllBytes(save, [7]);
+                if (scenario == "replacement")
+                {
+                    string path = plan.Changes[0].Path;
+                    File.Move(path, path + ".held");
+                    File.Copy(path + ".held", path);
+                    File.Move(path + ".held", Path.Combine(paths.Profile, "held"));
+                }
+                if (scenario == "directory")
+                {
+                    string held = Path.Combine(paths.Profile, "held");
+                    Directory.Move(paths.CompanionDirectory, held);
+                    Directory.CreateDirectory(paths.CompanionDirectory);
+                    foreach (string file in Directory.GetFiles(held))
+                        File.Move(file, Path.Combine(paths.CompanionDirectory, Path.GetFileName(file)));
+                }
+            }
+            await Assert.That(observed).IsEqualTo(!plan.Changes.IsEmpty);
+        }
+        using var recovery = Recovery.Resume(paths, attempt, static () => { });
+        await Assert.That(() => recovery.StageLocalPair(plan)).Throws<InvalidOperationException>();
+        void Finish() => recovery.Reconcile(id => new(id, true, true, true, true));
+        if (scenario is "upgrade" or "exact" or "interrupted" or "after-first")
+        {
+            Finish();
+            plan.RequireOriginal();
+        }
+        else
+        {
+            await Assert.That(Finish).Throws<InvalidDataException>();
+            await Assert.That(File.ReadAllText(registration)).Contains("media-recovery");
+            if (scenario == "edited")
+            {
+                var leaf = plan.Changes[0];
+                await Assert.That(File.ReadAllBytes(leaf.Path).Single()).IsEqualTo((byte)8);
+                File.WriteAllBytes(leaf.Path, leaf.ReadSelectedBytes());
+                await Assert.That(MediaFileStamp.Inspect(leaf.Path)).IsEqualTo(leaf.Selected);
+            }
+            await Assert.That(Finish).Throws<InvalidDataException>();
+            if (scenario == "added-save") await Assert.That(File.ReadAllBytes(save).Single()).IsEqualTo((byte)7);
+            if (scenario == "registry") plan.RequireOriginal();
+            if (scenario is "directory" or "replacement" or "missing-backup" or "edited")
+                await Assert.That(plan.Changes.Count(leaf => MediaFileStamp.Inspect(leaf.Path) == leaf.Original)).IsEqualTo(2);
+        }
+        await Assert.That(File.ReadAllBytes(registry).Single()).IsEqualTo((byte)(scenario is "registry" or "drift" ? 3 : 1));
+        await Assert.That(MediaFileStamp.Inspect(plan.ReceiptPath)).IsEqualTo(plan.Receipt);
     }
 
     private static Task<ModInstaller.CandidateInstallSource> ReadAsync(string path) =>

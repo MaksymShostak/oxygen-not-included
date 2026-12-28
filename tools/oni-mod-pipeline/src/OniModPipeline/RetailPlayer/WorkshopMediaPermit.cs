@@ -83,6 +83,7 @@ internal sealed partial class RetailAttemptLease
         private CancellationTokenSource? expiryWait;
         private bool disposing;
         private readonly List<FileStream> heldRecoveryFiles = [];
+        private LocalDirectories? heldLocalDirectories;
         private DateTime armedUtc;
         private bool listening;
 
@@ -107,9 +108,10 @@ internal sealed partial class RetailAttemptLease
             canStage = false;
             try
             {
-                // The player can write the profile. Only its recovery revision and backups stay immutable.
+                // The player may write profile files. Local modules, receipt and recovery evidence stay pinned.
                 heldRecoveryFiles.Add(OpenInventory(digest));
-                foreach (var row in rows)
+                heldLocalDirectories = PinLocal(rows.Local, heldRecoveryFiles, staged: true);
+                foreach (var row in rows.Files)
                     if (row.Backup != null) heldRecoveryFiles.Add(OpenVerifiedBackup(row));
                 lease.PublishRecord(Registration(digest, permit), () =>
                 {
@@ -131,13 +133,14 @@ internal sealed partial class RetailAttemptLease
         }
 
         /// <summary>Recheck the current registration, pinned locations and unpinnable absences at each authorization boundary.</summary>
-        private Row[] RequireRecoveryFiles()
+        private Inventory RequireRecoveryFiles()
         {
             if (heldRecoveryFiles.Count == 0) throw new InvalidDataException("Media recovery files were released.");
             RequireBoundPath(lease.writer);
             foreach (var file in heldRecoveryFiles) RequireBoundPath(file);
             var rows = Load();
-            foreach (var row in rows)
+            if (rows.Local != null) RequireLocalTree(rows.Local);
+            foreach (var row in rows.Files)
                 if (row.Backup == null) RequireAbsent(BackupPath(row.Role));
             return rows;
         }
@@ -186,6 +189,8 @@ internal sealed partial class RetailAttemptLease
         {
             foreach (var file in heldRecoveryFiles) file.Dispose();
             heldRecoveryFiles.Clear();
+            heldLocalDirectories?.Dispose();
+            heldLocalDirectories = null;
         }
 
         /// <summary>After a failed revoke, end custody at the peer's UTC cutoff without changing recovery evidence.</summary>
