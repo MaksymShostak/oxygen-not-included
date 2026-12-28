@@ -39,6 +39,42 @@ internal static class WorkshopProfileDeltas
     private static ReadOnlyMemory<byte> WithoutBom(ReadOnlyMemory<byte> bytes) =>
         bytes.Span.StartsWith(Encoding.UTF8.Preamble) ? bytes[Encoding.UTF8.Preamble.Length..] : bytes;
 
+    internal static void RequireRestoredChoices(FileStream backup, FileStream merged)
+    {
+        using var before = ReadRegistry(backup);
+        using var after = ReadRegistry(merged);
+        var originals = before.RootElement.GetProperty("mods").EnumerateArray().ToDictionary(Label);
+        foreach (var mod in after.RootElement.GetProperty("mods").EnumerateArray())
+        {
+            var choices = mod.GetProperty("enabledForDlc");
+            if (originals.Remove(Label(mod), out var prior))
+            {
+                if (prior.GetProperty("staticID").GetString() != mod.GetProperty("staticID").GetString() ||
+                    !SameTokens(prior.GetProperty("enabledForDlc"), choices))
+                    throw new InvalidDataException();
+            }
+            else if (choices.GetArrayLength() != 0) throw new InvalidDataException();
+        }
+        // Only Steam can remove registrations during synchronization.
+        if (originals.Keys.Any(key => key.Platform != 1)) throw new InvalidDataException();
+
+        static (int Platform, string Id) Label(JsonElement mod)
+        {
+            var label = mod.GetProperty("label");
+            return (label.GetProperty("distribution_platform").GetInt32(), label.GetProperty("id").GetString()!);
+        }
+
+        static JsonDocument ReadRegistry(FileStream file)
+        {
+            file.Position = 0;
+            byte[] bytes = new byte[file.Length];
+            file.ReadExactly(bytes);
+            // Validate version, loading state, unique labels, DLC lists and both Local registrations.
+            _ = WorkshopMediaActivation.Create(bytes);
+            return JsonDocument.Parse(WithoutBom(bytes));
+        }
+    }
+
     private static bool SameTokens(JsonElement left, JsonElement right)
     {
         if (left.ValueKind != right.ValueKind) return false;

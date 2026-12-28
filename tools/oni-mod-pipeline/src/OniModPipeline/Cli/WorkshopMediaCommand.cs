@@ -160,15 +160,24 @@ internal static class WorkshopMediaCommand
         var command = new Command("reconcile-blueprints", "Recover one registered rehearsal without launching ONI.");
         var consent = new Option<bool>("--shared-profile-workshop-media") { Required = true, Arity = ArgumentArity.Zero };
         var attempt = new Option<string>("--reconcile-attempt") { Required = true };
+        var restored = new Option<string>("--restored-registry-sha256")
+            { Description = "Verify an already restored mods.json against this SHA-256 and the original mod choices." };
         var settled = new Option<bool>("--confirm-no-pending-steam-launch-and-recorder-finished")
             { Required = true, Arity = ArgumentArity.Zero };
         command.Options.Add(consent);
         command.Options.Add(attempt);
+        command.Options.Add(restored);
         command.Options.Add(settled);
         command.SetAction(result =>
         {
             var console = result.InvocationConfiguration;
             var id = result.GetValue(attempt);
+            var sha = result.GetValue(restored);
+            if (sha != null && (sha.Length != 64 || !sha.All(char.IsAsciiHexDigit)))
+            {
+                console.Error.WriteLine("Supply 64 hexadecimal digits for --restored-registry-sha256.");
+                return (int)PipelineExitCode.InvalidInput;
+            }
             if (!OperatingSystem.IsWindows() || !result.GetValue(consent) || !result.GetValue(settled) ||
                 !Guid.TryParseExact(id, "N", out var guid) || guid.ToString("N") != id)
             {
@@ -179,7 +188,7 @@ internal static class WorkshopMediaCommand
             try
             {
                 WorkshopRehearsalOperator.Resume((resolveProfile ?? WorkshopMediaProfile.Current)(),
-                    host ?? WorkshopRehearsalHost.Current(), id, console.Output);
+                    host ?? WorkshopRehearsalHost.Current(), id, console.Output, sha);
                 return (int)PipelineExitCode.Success;
             }
             catch (Exception error)

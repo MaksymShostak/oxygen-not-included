@@ -11,6 +11,9 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Test]
     [Arguments("absent")]
     [Arguments("restart")]
+    [Arguments("merged")]
+    [Arguments("wrong-hash")]
+    [Arguments("lost-choice")]
     [Arguments("interrupted")]
     [Arguments("occupied")]
     [Arguments("stale-source")]
@@ -161,6 +164,29 @@ public sealed partial class WorkshopMediaLocalPairTests
         }
         if (scenario != "absent")
         {
+            if (scenario is "merged" or "wrong-hash" or "lost-choice")
+            {
+                using (var strict = Recovery.Resume(paths, id, static () => { }))
+                {
+                    File.WriteAllText(registry, "unrecognized player rewrite");
+                    await Assert.That(() => strict.ReconcileRehearsal(profile, display)).Throws<InvalidDataException>();
+                }
+                string merged = System.Text.Encoding.UTF8.GetString(plan.Activation.Before).Replace("\"mods\":[", """
+                    "mods":[{"label":{"distribution_platform":1,"id":"42"},"status":1,"staticID":"New","enabledForDlc":[]},
+                    """, StringComparison.Ordinal);
+                if (scenario == "lost-choice") merged = merged.Replace("[\"\"]", "[]", StringComparison.Ordinal);
+                File.WriteAllText(registry, merged);
+                var target = MediaFileStamp.Inspect(registry)!;
+                using var recovery = Recovery.Resume(paths, id, static () => { },
+                    scenario == "wrong-hash" ? new string('0', 64) : target.Sha256);
+                void Recover() => recovery.ReconcileRehearsal(profile, display);
+                if (scenario == "merged") Recover();
+                else await Assert.That(Recover).Throws<InvalidDataException>();
+                await Assert.That(File.ReadAllText(registration)).Contains(scenario == "merged" ? "idle" : "media-recovery");
+                await Assert.That(MediaFileStamp.Inspect(registry)).IsEqualTo(target);
+                pair.RequireOriginal();
+                return;
+            }
             if (scenario is "source" or "copy") Replace(scenario == "source" ? source : copy);
             if (scenario is "history" or "multiple") Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "Timelapses"));
             if (scenario == "multiple") File.WriteAllText(registry, "unrelated");

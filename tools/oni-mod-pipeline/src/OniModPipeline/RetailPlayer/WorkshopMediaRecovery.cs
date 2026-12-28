@@ -35,6 +35,7 @@ internal sealed partial class RetailAttemptLease
         private readonly string root;
         private string digest = "";
         private bool canStage;
+        private MediaFileStamp? restoredRegistry;
         internal string AttemptId { get; }
 
         private MediaRecovery(RetailProfilePaths profile, string attempt, Action check)
@@ -86,14 +87,23 @@ internal sealed partial class RetailAttemptLease
         }
 
         /// <summary>Reopen only the registered inventory on the original profile. Never infer changes from current bytes.</summary>
-        internal static MediaRecovery Resume(RetailProfilePaths profile, string attempt, Action check)
+        internal static MediaRecovery Resume(RetailProfilePaths profile, string attempt, Action check,
+            string? restoredRegistrySha256 = null)
         {
             var guard = new MediaRecovery(profile, attempt, check);
             try
             {
                 check();
                 guard.digest = guard.RegisteredDigest(resuming: true);
-                _ = guard.Load();
+                var rows = guard.Load();
+                if (restoredRegistrySha256 != null)
+                {
+                    if (guard.armed != null || rows.Rehearsal == null ||
+                        rows.Files[(int)MediaFile.Registry].Original is not { } original ||
+                        restoredRegistrySha256.Length != 64 || !restoredRegistrySha256.All(char.IsAsciiHexDigit))
+                        throw new InvalidDataException("Expected a disarmed rehearsal and restored registry digest.");
+                    guard.restoredRegistry = original with { Sha256 = restoredRegistrySha256.ToUpperInvariant() };
+                }
                 guard.RevokeMedia();
                 return guard;
             }
@@ -365,7 +375,7 @@ internal sealed partial class RetailAttemptLease
                 foreach (var row in rows.Files)
                 {
                     Protect(BackupPath(row.Role), row.Backup);
-                    Protect(row.Path, row.Original);
+                    Protect(row.Path, RestoreTarget(row));
                 }
                 requireClosed();
                 ObjectDisposedException.ThrowIf(!lease.writer.CanWrite, this);
@@ -411,6 +421,9 @@ internal sealed partial class RetailAttemptLease
             _ = MediaFileStamp.RequireIdentity(file, file.Name);
         }
 
+        private MediaFileStamp? RestoreTarget(Row row) =>
+            row.Role == MediaFile.Registry && restoredRegistry != null ? restoredRegistry : row.Original;
+
         private void Restore(Inventory rows, Row row)
         {
             // Consume permission before observing the target. A later retry cannot reclaim an
@@ -420,6 +433,14 @@ internal sealed partial class RetailAttemptLease
             void Restored() => Checkpoint(rows, row with { State = Phase.Restored });
             using var source = row.Original == null ? null : OpenVerifiedBackup(row);
             if (source == null && MediaFileStamp.Inspect(BackupPath(row.Role)) != null) throw new InvalidDataException();
+            if (row.Role == MediaFile.Registry && restoredRegistry != null)
+            {
+                // Verification only. Never fall through to replacing even a still-staged registry.
+                using var merged = OpenVerified(row.Path, restoredRegistry);
+                WorkshopProfileDeltas.RequireRestoredChoices(source!, merged);
+                if (row.State is not (Phase.Baseline or Phase.Restored)) Restored();
+                return;
+            }
             var current = MediaFileStamp.Inspect(row.Path);
             if (current == row.Original)
             {
