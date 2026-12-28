@@ -45,6 +45,32 @@ $root = [IO.Path]::GetFullPath($EvidenceDirectory)
 if ([IO.Directory]::Exists($root)) { throw 'Select a fresh fixture directory.' }
 $folder = [IO.Directory]::CreateDirectory([IO.Path]::Combine($root, 'MaksymShostak', 'OniPlayerTests'))
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $CompanionAssembly).Path)
+# Exercise the compiled collector's raw DLL decision before any file paths or hashes are read.
+$inventoryType = $assembly.GetType('OniPlayerTests.MediaModuleInventory', $true)
+$productDll = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(
+    [Reflection.AssemblyName]::new('DeliveryTemperatureLimit'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
+$otherReporter = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assembly.Location))
+if ([object]::ReferenceEquals($assembly, $otherReporter) -or $assembly.FullName -cne $otherReporter.FullName) {
+    throw 'The substitute reporter must be a distinct instance of the same assembly.'
+}
+foreach ($trial in 'pair', 'extra-product', 'extra-companion', 'duplicate-dll', 'duplicate-mod', 'missing-mod',
+    'missing-dll', 'wrong-product', 'wrong-reporter', 'nonlocal-product', 'nonlocal-companion') {
+    $inventory = [Activator]::CreateInstance($inventoryType, $true)
+    $productDlls = @($productDll)
+    $companionDlls = @($assembly)
+    switch ($trial) {
+        'extra-product' { $productDlls += [string].Assembly }
+        'extra-companion' { $companionDlls += [string].Assembly }
+        'duplicate-dll' { $productDlls += $productDll }
+        'missing-dll' { $productDlls = @() }
+        'wrong-product' { $productDlls = @($assembly) }
+        'wrong-reporter' { $companionDlls = @($otherReporter) }
+    }
+    $inventory.Observe('MaksymShostak.DeliveryTemperatureLimit', $trial -ne 'nonlocal-product', $productDlls)
+    if ($trial -eq 'duplicate-mod') { $inventory.Observe('MaksymShostak.DeliveryTemperatureLimit', $true, $productDlls) }
+    if ($trial -ne 'missing-mod') { $inventory.Observe('MaksymShostak.OniPlayerTests', $trial -ne 'nonlocal-companion', $companionDlls) }
+    if ($inventory.Eligible -ne ($trial -eq 'pair')) { throw "Unexpected media module decision for $trial." }
+}
 $shutdownType = $assembly.GetType('OniPlayerTests.MediaShutdown', $true)
 foreach ($trial in 'completed', 'veto', 'pending', 'faulted', 'cancelled', 'expired', 'late', 'unsolicited') {
     $shutdown = [Activator]::CreateInstance($shutdownType, $true)

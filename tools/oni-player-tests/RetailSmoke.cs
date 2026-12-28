@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -11,6 +12,28 @@ using UnityEngine;
 
 namespace OniPlayerTests
 {
+    /// <summary>Require one Local product and the reporting Local companion, each with only its own DLL.</summary>
+    internal sealed class MediaModuleInventory
+    {
+        private bool product, companion;
+        public bool Invalid { get; private set; }
+        public bool Eligible => !Invalid && product && companion;
+
+        /// <summary>Observe every active mod before QA name filtering can hide additional assemblies.</summary>
+        public void Observe(string id, bool local, Assembly[]? dlls)
+        {
+            if (!local || dlls == null || dlls.Length != 1 || dlls[0] == null)
+                Invalid = true;
+            else if (!product && id == "MaksymShostak.DeliveryTemperatureLimit" && dlls[0].GetName().Name == "DeliveryTemperatureLimit")
+                product = true;
+            else if (!companion && id == "MaksymShostak.OniPlayerTests" && dlls[0].GetName().Name == "OniPlayerTests" &&
+                ReferenceEquals(dlls[0], typeof(MediaModuleInventory).Assembly))
+                companion = true;
+            else
+                Invalid = true;
+        }
+    }
+
     /// <summary>Loads one identified QA copy through ONI's load screen and samples two native simulation ticks.</summary>
     internal sealed class RetailSmoke : MonoBehaviour
     {
@@ -485,17 +508,26 @@ namespace OniPlayerTests
             var active = mods.Where(m => m.IsEnabledForActiveDlc()).ToArray();
             using var process = Process.GetCurrentProcess();
             var modules = new JArray();
+            var media = permit.MediaFixture == null ? null : new MediaModuleInventory();
             foreach (var mod in active)
             {
-                if (mod.loaded_mod_data?.dlls == null) continue;
-                foreach (var assembly in mod.loaded_mod_data.dlls)
+                IEnumerable<Assembly>? dlls = mod.loaded_mod_data?.dlls;
+                if (media != null)
+                {
+                    var snapshot = dlls?.ToArray();
+                    media.Observe(mod.staticID, mod.IsLocal, snapshot);
+                    if (media.Invalid) throw new InvalidDataException("Unexpected loaded media module.");
+                    dlls = snapshot;
+                }
+                if (dlls == null) continue;
+                foreach (var assembly in dlls)
                 {
                     var name = assembly.GetName().Name;
                     if (name != "DeliveryTemperatureLimit" && name != "OniPlayerTests") continue;
                     var module = new JObject { ["id"] = mod.staticID, ["name"] = name,
                         ["moduleId"] = assembly.ManifestModule.ModuleVersionId.ToString("D"),
                         ["path"] = assembly.Location, ["sha256"] = Hash(assembly.Location) };
-                    if (permit.MediaFixture != null)
+                    if (media != null)
                     {
                         module["local"] = mod.IsLocal;
                         module["executing"] = ReferenceEquals(assembly, typeof(PlayerTestMod).Assembly);
@@ -503,6 +535,7 @@ namespace OniPlayerTests
                     modules.Add(module);
                 }
             }
+            if (media != null && !media.Eligible) throw new InvalidDataException("Incomplete media module inventory.");
             reply["processId"] = process.Id;
             reply["privateHistoryProtocol"] = 1;
             // ChangeList is a const. Direct access would report the companion compiler's build after a game update.
