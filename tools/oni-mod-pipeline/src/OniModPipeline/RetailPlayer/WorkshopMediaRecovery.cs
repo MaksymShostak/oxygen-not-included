@@ -113,9 +113,10 @@ internal sealed partial class RetailAttemptLease
             return new(role, path, original, WritePrivate(backup, input), null);
         }
 
-        private static MediaFileStamp WritePrivate(string path, Stream source)
+        private static MediaFileStamp WritePrivate(string path, Stream source, Action? beforeCreate = null)
         {
             SmokeWorkspace.CheckPath(path);
+            beforeCreate?.Invoke();
             using var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             source.CopyTo(file);
             file.Flush(true);
@@ -361,17 +362,17 @@ internal sealed partial class RetailAttemptLease
                     absent.Add(path);
                 }
             }
+        }
 
-            static void RequireAbsent(string path)
-            {
-                if (MediaFileStamp.Inspect(path) != null) throw new InvalidDataException("Unexpected protected file or backup.");
-            }
+        private static void RequireAbsent(string path)
+        {
+            if (MediaFileStamp.Inspect(path) != null) throw new InvalidDataException("Unexpected protected file or backup.");
+        }
 
-            static void RequireBoundPath(FileStream file)
-            {
-                SmokeWorkspace.CheckPath(file.Name);
-                _ = MediaFileStamp.RequireIdentity(file, file.Name);
-            }
+        private static void RequireBoundPath(FileStream file)
+        {
+            SmokeWorkspace.CheckPath(file.Name);
+            _ = MediaFileStamp.RequireIdentity(file, file.Name);
         }
 
         private void Restore(Row[] rows, Row row)
