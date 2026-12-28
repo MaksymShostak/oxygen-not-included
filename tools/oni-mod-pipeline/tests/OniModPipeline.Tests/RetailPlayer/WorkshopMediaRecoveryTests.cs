@@ -250,6 +250,103 @@ public sealed class WorkshopMediaRecoveryTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task MediaCommands_OnlyIdlePeersCanQuitAfterInterruptedCapture(bool view)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+        foreach (string interruption in new[] { "none", "window-check", "write", "caller", "lost", "malformed", "revoked" })
+        {
+            using var caller = new CancellationTokenSource();
+            using var lost = new CancellationTokenSource();
+            using var revoked = new CancellationTokenSource();
+            using var lifetime = new WorkshopPermitLifetime(caller.Token, revoked.Token, TimeSpan.FromMinutes(2));
+            await using var capture = new WorkshopCaptureLifetime(lifetime.Work, lost.Token, () => true,
+                permit.DeadlineUtc, TimeSpan.FromMinutes(2));
+            var scene = new WorkshopMediaScene(permit);
+            JsonElement Reply(object request, bool viewing)
+            {
+                var frame = JsonSerializer.SerializeToNode(request)!.AsObject();
+                frame["kind"] = viewing ? "media-view" : "media-held";
+                frame["step"] = viewing ? 6 : 4;
+                frame["generation"] = 1;
+                frame["world"] = 0;
+                frame["game"] = -42;
+                frame["timeBits"] = BitConverter.DoubleToInt64Bits(12.75);
+                frame["frame"] = viewing ? 106 : 100;
+                frame["paused"] = true;
+                frame["modal"] = false;
+                if (viewing)
+                {
+                    frame["render"] = 56;
+                    frame["view"] = JsonSerializer.SerializeToNode(WorkshopBinEvidenceTests.View(false));
+                }
+                return JsonSerializer.SerializeToElement(frame);
+            }
+            if (view) scene.AcceptHeld(Reply(scene.Load(), false));
+            var sent = new List<object>();
+            var commands = new Recovery.CaptureCommands(owner, permit, lifetime, capture,
+                () => { if (interruption == "window-check") caller.Cancel(); }, () => { }, (message, _) =>
+                {
+                    sent.Add(message);
+                    return interruption == "write" ? Task.FromException(new IOException()) : Task.CompletedTask;
+                });
+            async Task Dispatch() => await commands.Dispatch(view ? scene.Prepare : scene.Load);
+            if (interruption == "window-check")
+            {
+                await Assert.That(Dispatch).Throws<OperationCanceledException>();
+                await Assert.That(sent.Count).IsEqualTo(0);
+                await Assert.That(scene.CanQuit).IsEqualTo(view);
+                if (view) await Assert.That(JsonSerializer.SerializeToNode(scene.Quit())!["step"]!.GetValue<int>()).IsEqualTo(5);
+                continue;
+            }
+            if (interruption == "write")
+            {
+                await Assert.That(Dispatch).Throws<IOException>();
+                await Assert.That(scene.CanQuit).IsFalse();
+                await Assert.That(Dispatch).Throws<InvalidOperationException>();
+                await Assert.That(sent.Count).IsEqualTo(1);
+                continue;
+            }
+            await Dispatch();
+            await Assert.That(scene.CanQuit).IsFalse();
+            var reply = Reply(sent.Single(), view);
+            if (interruption == "caller") caller.Cancel();
+            if (interruption == "lost") lost.Cancel();
+            if (interruption == "revoked") revoked.Cancel();
+            if (interruption == "malformed") reply = JsonSerializer.SerializeToElement(new { });
+            bool Settle() => commands.Settle(() =>
+            {
+                if (view) scene.AcceptView(reply, 1280, 720);
+                else scene.AcceptHeld(reply);
+                return true;
+            });
+            if (interruption == "malformed")
+            {
+                await Assert.That(Settle).Throws<InvalidDataException>();
+                await Assert.That(scene.CanQuit).IsFalse();
+                await Assert.That(Dispatch).Throws<InvalidOperationException>();
+                await Assert.That(sent.Count).IsEqualTo(1);
+                continue;
+            }
+            if (interruption == "none") await Assert.That(Settle()).IsTrue();
+            else await Assert.That(Settle).Throws<OperationCanceledException>();
+            if (interruption == "revoked")
+            {
+                await Assert.That(scene.CanQuit).IsFalse();
+                await Assert.That(Dispatch).Throws<OperationCanceledException>();
+                await Assert.That(sent.Count).IsEqualTo(1);
+                continue;
+            }
+            await Assert.That(scene.CanQuit).IsTrue();
+            await Assert.That(JsonSerializer.SerializeToNode(scene.Quit())!["step"]!.GetValue<int>()).IsEqualTo(view ? 7 : 5);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task MediaPermit_FinalCheckCannotDamageBackupsOrIntroduceAbsentOnes(bool introduceBackup)
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");

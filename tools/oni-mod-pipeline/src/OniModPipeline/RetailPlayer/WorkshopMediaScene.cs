@@ -36,11 +36,13 @@ internal sealed class WorkshopMediaScene(WorkshopMediaPermit permit)
             throw new InvalidOperationException("The workshop scene authorization is spent or out of order.");
     }
 
-    internal object Load()
+    internal object Load(Action? beforeDispatch = null)
     {
+        var command = Envelope("media-load", 3);
+        beforeDispatch?.Invoke();
         Consume(Phase.Ready);
         phase = Phase.Loading;
-        return Envelope("media-load", 3);
+        return command;
     }
 
     internal void AcceptHeld(JsonElement frame)
@@ -50,16 +52,17 @@ internal sealed class WorkshopMediaScene(WorkshopMediaPermit permit)
         phase = Phase.Held;
     }
 
-    internal object Prepare() => RequestView(false);
-    internal object Confirm() => RequestView(true);
+    internal object Prepare(Action? beforeDispatch = null) => RequestView(false, beforeDispatch);
+    internal object Confirm(Action? beforeDispatch = null) => RequestView(true, beforeDispatch);
 
-    private object RequestView(bool confirm)
+    private object RequestView(bool confirm, Action? beforeDispatch)
     {
+        var command = JsonSerializer.SerializeToNode(Envelope(confirm ? "media-confirm" : "media-prepare", step))!;
+        command["shot"] = step < 9 ? "before" : "after";
+        beforeDispatch?.Invoke();
         Consume(Phase.Held);
         if (confirm ? step is not (7 or 11) : step is not (5 or 9))
             throw new InvalidOperationException("Unexpected workshop capture transition.");
-        var command = JsonSerializer.SerializeToNode(Envelope(confirm ? "media-confirm" : "media-prepare", step))!;
-        command["shot"] = step < 9 ? "before" : "after";
         phase = Phase.Viewing;
         return command;
     }

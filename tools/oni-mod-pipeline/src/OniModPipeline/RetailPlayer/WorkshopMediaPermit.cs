@@ -212,6 +212,45 @@ internal sealed partial class RetailAttemptLease
             }
         }
 
+        private T WithPermit<T>(WorkshopMediaPermit permit, CancellationToken allowed, Func<T> start)
+        {
+            lock (permitGate)
+            {
+                allowed.ThrowIfCancellationRequested();
+                if (authorization == null || armed != permit || DateTime.UtcNow >= permit.DeadlineUtc)
+                    throw new InvalidDataException("Media authorization ended.");
+                RequireRecoveryFiles();
+                allowed.ThrowIfCancellationRequested();
+                if (DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
+                return start();
+            }
+        }
+
+        internal sealed class CaptureCommands(MediaRecovery owner, WorkshopMediaPermit permit,
+            WorkshopPermitLifetime lifetime, WorkshopCaptureLifetime capture, Action requireCurrent,
+            Action requirePlayerAndSaves, Func<object, CancellationToken, Task> send)
+        {
+            internal Task Dispatch(Func<Action, object> command) => owner.WithPermit(permit, lifetime.Work, () =>
+            {
+                requirePlayerAndSaves();
+                capture.Check();
+                requireCurrent();
+                // Keep the idle phase through the last check. From send entry the write is indeterminate.
+                var message = command(capture.Check);
+                return send(message, capture.Token);
+            });
+
+            internal T Settle<T>(Func<T> accept) => owner.WithPermit(permit, lifetime.Exit, () =>
+            {
+                // A complete reply advances the peer's quit step even if capture was cancelled in flight.
+                var result = accept();
+                capture.Check();
+                requireCurrent();
+                capture.Check();
+                return result;
+            });
+        }
+
         /// <summary>Listen before launch. Pin both saves through peer exit. Never remove even a partial copy.</summary>
         internal async Task<WorkshopStillResult> RehearseMediaAsync(WorkshopMediaInputs inputs,
             string recorderDirectory, string attemptDirectory, CancellationToken token)
@@ -238,19 +277,8 @@ internal sealed partial class RetailAttemptLease
                 using var lifetime = new WorkshopPermitLifetime(token, revoked, remaining);
                 lifetime.Work.ThrowIfCancellationRequested();
                 // Serialize the start of each effect with revocation. In-flight pipe I/O also observes cancellation.
-                T Authorized<T>(Func<T> start, bool exiting = false)
-                {
-                    lock (permitGate)
-                    {
-                        var allowed = exiting ? lifetime.Exit : lifetime.Work;
-                        allowed.ThrowIfCancellationRequested();
-                        if (authorization == null || armed != permit || DateTime.UtcNow >= permit.DeadlineUtc)
-                            throw new InvalidDataException("Media authorization ended.");
-                        RequireRecoveryFiles();
-                        allowed.ThrowIfCancellationRequested();
-                        return start();
-                    }
-                }
+                T Authorized<T>(Func<T> start, bool exiting = false) =>
+                    WithPermit(permit, exiting ? lifetime.Exit : lifetime.Work, start);
                 var fixture = inputs.Sources.Fixture;
                 SmokeWorkspace.CheckPath(fixture.Path);
                 using var source = File.OpenRead(fixture.Path);
@@ -291,24 +319,23 @@ internal sealed partial class RetailAttemptLease
                     Path.Combine(root, "Player.log"), false, paths.ProductDirectory, inputs.Candidate.ProductSha256,
                     paths.CompanionDirectory, inputs.CompanionSha256);
                 var scene = Authorized(() => permit.VerifyIdentity(frame, expected, player.Id));
-                Task SendCommand(WorkshopCaptureLifetime? capture, Func<object>? command = null) => Authorized(() =>
+                void RequirePlayerAndSaves()
                 {
-                    var allowed = capture?.Token ?? lifetime.Exit;
-                    allowed.ThrowIfCancellationRequested();
                     if (player.HasExited || DateTime.UtcNow >= permit.DeadlineUtc ||
                         MediaFileStamp.RequireIdentity(source, fixture.Path) != original.Identity ||
                         MediaFileStamp.RequireIdentity(copy, copyPath) != created.Identity)
                         throw new InvalidDataException("Media authorization ended.");
-                    capture?.Check();
-                    var message = capture == null ? scene.Quit() : command!();
-                    capture?.Check();
-                    allowed.ThrowIfCancellationRequested();
-                    if (DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
-                    return pipe.SendAsync(message, allowed);
-                }, exiting: capture == null);
+                }
                 async Task<WorkshopMediaScene.Take?> QuitAsync()
                 {
-                    await SendCommand(null).ConfigureAwait(false);
+                    await Authorized(() =>
+                    {
+                        RequirePlayerAndSaves();
+                        var message = scene.Quit();
+                        lifetime.Exit.ThrowIfCancellationRequested();
+                        if (DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
+                        return pipe.SendAsync(message, lifetime.Exit);
+                    }, exiting: true).ConfigureAwait(false);
                     var detached = await Authorized(() => pipe.ReceiveAsync(AttemptId, permit.Nonce,
                         "media-detached", lifetime.Exit), exiting: true).ConfigureAwait(false);
                     await Authorized(() =>
@@ -337,30 +364,17 @@ internal sealed partial class RetailAttemptLease
                     using var window = Authorized(() => new WorkshopMediaWindow(player));
                     await using var capture = new WorkshopCaptureLifetime(lifetime.Work, window.Lost,
                         pipe.IsPeerConnected, permit.DeadlineUtc, remaining - Stopwatch.GetElapsedTime(started));
-                    await SendCommand(capture, () =>
-                    {
-                        window.RequireCurrent();
-                        return scene.Load();
-                    }).ConfigureAwait(false);
+                    var commands = new CaptureCommands(this, permit, lifetime, capture, window.RequireCurrent,
+                        RequirePlayerAndSaves, pipe.SendAsync);
+                    await commands.Dispatch(scene.Load).ConfigureAwait(false);
                     var held = await Receive("media-held", capture.Token).ConfigureAwait(false);
-                    scene.AcceptHeld(held);
-                    capture.Check();
+                    commands.Settle(() => { scene.AcceptHeld(held); return scene; });
 
-                    async Task<WorkshopBinEvidence> ViewAsync(Func<object> command)
+                    async Task<WorkshopBinEvidence> ViewAsync(Func<Action, object> command)
                     {
-                        await SendCommand(capture, () =>
-                        {
-                            window.RequireCurrent();
-                            return command();
-                        }).ConfigureAwait(false);
+                        await commands.Dispatch(command).ConfigureAwait(false);
                         var view = await Receive("media-view", capture.Token).ConfigureAwait(false);
-                        return Authorized(() =>
-                        {
-                            var evidence = scene.AcceptView(view, window.Width, window.Height);
-                            window.RequireCurrent();
-                            capture.Check();
-                            return evidence;
-                        });
+                        return commands.Settle(() => scene.AcceptView(view, window.Width, window.Height));
                     }
 
                     var before = await ViewAsync(scene.Prepare).ConfigureAwait(false);
