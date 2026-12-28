@@ -286,6 +286,7 @@ public sealed class WorkshopMediaInputTests
     [Arguments("relative-tilde-pointer", "active save")]
     [Arguments("return-to-attempts-pointer", "active save")]
     [Arguments("relative-pointer", "")]
+    [Arguments("desktop-timeout", "desktop")]
     [Arguments("changed-session", "desktop")]
     [Arguments("recorder", "FFmpeg")]
     [Arguments("cloud-without-link", "cloud store")]
@@ -417,6 +418,7 @@ public sealed class WorkshopMediaInputTests
             return new(paths, system, _ => trial != "inactive");
         }, new WorkshopRehearsalHost(() =>
         {
+            if (trial == "desktop-timeout") throw new OperationCanceledException("personal.sav");
             if (++desktops > 1 && trial == "changed-session") throw new InvalidOperationException();
             if (desktops == 2 && trial == "late-redirect") Directory.Move(pending, attempts);
             if (desktops == 2 && trial == "replaced-fixture")
@@ -459,7 +461,8 @@ public sealed class WorkshopMediaInputTests
         using var released = File.Open(save, FileMode.Open, FileAccess.Read, FileShare.None);
         if (refusal.Length > 0)
         {
-            await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.InvalidInput);
+            var expected = trial == "desktop-timeout" ? PipelineExitCode.EnvironmentUnavailable : PipelineExitCode.InvalidInput;
+            await Assert.That(result.ExitCode).IsEqualTo((int)expected);
             await Assert.That(result.StandardError).Contains(refusal);
             if (trial is "changed-session" or "replaced-fixture") await Assert.That(result.StandardOutput).Contains("Scanning");
             if (trial == "replaced-fixture") await Assert.That(File.Exists(external.GetPath("original.sav"))).IsTrue();

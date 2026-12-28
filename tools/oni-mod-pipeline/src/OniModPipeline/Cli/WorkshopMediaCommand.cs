@@ -100,6 +100,7 @@ internal static class WorkshopMediaCommand
                 return (int)PipelineExitCode.InvalidInput;
             }
 
+            bool executing = false;
             string remedy = "Supply canonical absolute local paths for all Blueprints inputs and the destination.";
             try
             {
@@ -127,15 +128,21 @@ internal static class WorkshopMediaCommand
                         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
                         return WorkshopRehearsalOperator.CaptureAsync(
                             snapshot, account, desktop, display, saves, output, console.Output,
-                            () => sources.ReadAsync(result, token), message => remedy = message, token);
+                            () => sources.ReadAsync(result, token), message => remedy = message,
+                            () => executing = true, token);
                     } : null).ConfigureAwait(false);
                 if (!live) plan.Report(console.Output);
                 return (int)PipelineExitCode.Success;
             }
-            catch (Exception)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
             {
                 console.Error.WriteLine(remedy);
-                return (int)PipelineExitCode.InvalidInput;
+                return !executing && (IsInputError(error) || error is System.Security.SecurityException)
+                    ? (int)PipelineExitCode.InvalidInput : (int)PipelineExitCode.EnvironmentUnavailable;
             }
         });
         return command;

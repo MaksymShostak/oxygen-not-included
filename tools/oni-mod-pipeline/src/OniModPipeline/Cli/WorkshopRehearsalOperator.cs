@@ -14,7 +14,7 @@ internal static class WorkshopRehearsalOperator
     internal static async Task CaptureAsync(WorkshopRehearsalPlan plan, WorkshopMediaProfile profile,
         WorkshopRehearsalHost host, WorkshopMediaDisplay display, WorkshopSaveInventory saves,
         WorkshopMediaOutput output, TextWriter progress, Func<Task<WorkshopMediaInputs>> reread,
-        Action<string> remedy, CancellationToken token)
+        Action<string> remedy, Action beginExecution, CancellationToken token)
     {
         plan.Report(progress, capture: true);
         remedy("Recheck the candidate, fixture, game, companion and recorder after the save scan.");
@@ -31,6 +31,7 @@ internal static class WorkshopRehearsalOperator
         RequireFreeProbes(profile.Paths, remedy);
         remedy("Close ONI in every session and check the profile lease and private backup storage.");
         token.ThrowIfCancellationRequested();
+        beginExecution();
         using var owner = RetailAttemptLease.MediaRecovery.BeginRehearsal(profile.Paths, RequireClosed);
         WorkshopStillResult result;
         try
