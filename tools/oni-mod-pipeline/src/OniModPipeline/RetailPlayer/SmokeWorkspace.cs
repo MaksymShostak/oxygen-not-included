@@ -67,7 +67,7 @@ internal sealed class SmokeWorkspace
         var privateRoot = Path.Combine(appData, "MaksymShostak", "OniPlayerTests", "attempts");
         PrivateDirectory = Path.Combine(privateRoot, attempt);
         var results = Path.GetFullPath(resultRoot);
-        PlayerExecutable = Path.Combine(Path.GetFullPath(gameDirectory), "OxygenNotIncluded.exe");
+        PlayerExecutable = PlayerPath(gameDirectory);
         if (isolatedProfile != null)
         {
             CheckPath(Path.GetFullPath(isolatedProfile));
@@ -99,17 +99,23 @@ internal sealed class SmokeWorkspace
             throw new IOException("The attempt already exists.");
     }
 
-    /// <summary>Stage only previously absent QA trees. Verify existing trees without replacing their files.</summary>
-    internal async Task PrepareAsync(string expectedCompanionSha256, CancellationToken token)
-    {
-        if (!File.Exists(PlayerExecutable)) throw new FileNotFoundException("Retail Windows player unavailable.", PlayerExecutable);
-        await VerifyGameAsync(token);
+    internal static string PlayerPath(string gameDirectory) =>
+        Path.Combine(Path.GetFullPath(gameDirectory), "OxygenNotIncluded.exe");
 
-        // Read every source and reconcile existing targets before changing the QA profile.
+    /// <summary>Verify the selected player and companion sources without resolving or staging a profile.</summary>
+    internal static async Task<(string DllSha256, IReadOnlyList<ModInstaller.RuntimeFileIdentity> Inventory)> ReadPlayerSourcesAsync(
+        string playerExecutable, string gameHash, string companionBundle, string expectedCompanionSha256, CancellationToken token)
+    {
+        CheckPath(playerExecutable);
+        if (!File.Exists(playerExecutable)) throw new FileNotFoundException("Retail Windows player unavailable.", playerExecutable);
+        await VerifyGameAsync(playerExecutable, gameHash, token);
+
+        CheckPath(companionBundle);
         var metadata = new OniMetadataReader().Read(companionBundle, "mod.yaml", "mod_info.yaml");
         if (!metadata.IsSuccess || metadata.Value!.StaticId != CompanionId || metadata.Value.ApiVersion != 2)
             throw new InvalidDataException("The selected companion bundle does not declare the expected QA mod and API.");
         var companion = new List<ModInstaller.RuntimeFileIdentity>();
+        var hasher = new ContentHasher();
         foreach (string name in CompanionFiles)
         {
             var source = ContainedPathResolver.ResolveExistingFile(companionBundle, name);
@@ -117,16 +123,23 @@ internal sealed class SmokeWorkspace
             var file = await hasher.HashFileAsync(source.Value!, token);
             companion.Add(new(name, file.ByteLength, file.Sha256, file.Path));
         }
-        CompanionHash = companion[0].Sha256;
-        if (!string.Equals(CompanionHash, expectedCompanionSha256, StringComparison.OrdinalIgnoreCase) ||
+        if (!string.Equals(companion[0].Sha256, expectedCompanionSha256, StringComparison.OrdinalIgnoreCase) ||
             System.Reflection.AssemblyName.GetAssemblyName(companion[0].SourcePath!).Name != "OniPlayerTests")
             throw new InvalidDataException("The QA companion DLL differs from the independently selected build.");
-        companionInventory = companion;
+        return (companion[0].Sha256, companion);
+    }
+
+    /// <summary>Stage only previously absent QA trees. Verify existing trees without replacing their files.</summary>
+    internal async Task PrepareAsync(string expectedCompanionSha256, CancellationToken token)
+    {
+        // Read every source and reconcile existing targets before changing the QA profile.
+        (CompanionHash, companionInventory) = await ReadPlayerSourcesAsync(
+            PlayerExecutable, GameHash, companionBundle, expectedCompanionSha256, token);
         CheckPath(ProductDirectory);
         CheckPath(CompanionDirectory);
         if (Directory.Exists(ProductDirectory) || Scope != "isolated")
             await VerifyProductAsync(token);
-        if (Directory.Exists(CompanionDirectory)) await VerifyTreeAsync(CompanionDirectory, companion, null, token);
+        if (Directory.Exists(CompanionDirectory)) await VerifyCompanionAsync(token);
 
         Directory.CreateDirectory(PrivateDirectory);
         Directory.CreateDirectory(ResultDirectory);
@@ -147,7 +160,7 @@ internal sealed class SmokeWorkspace
         if (Scope == "isolated" && !Directory.Exists(ProductDirectory))
             await StageNewTreeAsync(ProductDirectory, inputs.Candidate.RuntimeFiles, token);
         if (!Directory.Exists(CompanionDirectory))
-            await StageNewTreeAsync(CompanionDirectory, companion, token);
+            await StageNewTreeAsync(CompanionDirectory, companionInventory, token);
         await VerifyProductAsync(token);
         await VerifyCompanionAsync(token);
     }
@@ -155,11 +168,13 @@ internal sealed class SmokeWorkspace
     internal Task VerifyCompanionAsync(CancellationToken token) =>
         VerifyTreeAsync(CompanionDirectory, companionInventory, null, token);
 
-    internal async Task VerifyGameAsync(CancellationToken token)
+    internal Task VerifyGameAsync(CancellationToken token) => VerifyGameAsync(PlayerExecutable, GameHash, token);
+
+    private static async Task VerifyGameAsync(string playerExecutable, string gameHash, CancellationToken token)
     {
-        string managed = Path.Combine(Path.GetDirectoryName(PlayerExecutable)!, "OxygenNotIncluded_Data", "Managed", "Assembly-CSharp.dll");
+        string managed = Path.Combine(Path.GetDirectoryName(playerExecutable)!, "OxygenNotIncluded_Data", "Managed", "Assembly-CSharp.dll");
         CheckPath(managed);
-        if ((await hasher.HashFileAsync(managed, token)).Sha256 != GameHash)
+        if ((await new ContentHasher().HashFileAsync(managed, token)).Sha256 != gameHash)
             throw new InvalidDataException("The installed game assembly differs from the selected runtime SHA-256.");
     }
 

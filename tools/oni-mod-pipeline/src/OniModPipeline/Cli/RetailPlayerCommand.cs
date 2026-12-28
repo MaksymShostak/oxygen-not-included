@@ -466,7 +466,7 @@ internal static class RetailPlayerCommand
         return smoke;
     }
 
-    private static bool IsInputError(Exception error) => error is IOException or InvalidDataException
+    internal static bool IsInputError(Exception error) => error is IOException or InvalidDataException
         or ArgumentException or UnauthorizedAccessException or NotSupportedException or JsonException;
 
     private static Command CreateConstructionComparison()
@@ -505,7 +505,8 @@ internal static class RetailPlayerCommand
         return command;
     }
 
-    private sealed class InputOptions
+    /// <summary>Bind the same explicit candidate and save identities for QA and media inspection.</summary>
+    internal sealed class InputOptions
     {
         private readonly Option<string> candidate = new("--candidate") { Required = true, Description = "Exact release candidate directory." };
         private readonly Option<string> candidateDigest = new("--candidate-digest") { Required = true, Description = "Expected release-content SHA-256." };
