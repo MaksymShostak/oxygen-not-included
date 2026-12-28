@@ -156,7 +156,7 @@ namespace OniPlayerTests
             var detached = Observation(true);
             controls!.Dispose();
             if (!controls.Detached) throw new InvalidOperationException("The media observers did not detach.");
-            // Same Unity update, with Klei's native pause intact. Never wait through a frame without observers.
+            // The media guard still observes pause and modal transitions after load controls detach.
             // The host must receive this final reply AND observe the quit callback and normal process exit.
             RequireHeld();
             if (!shutdown.Request(channel.SendAsync(detached))) throw new InvalidOperationException("Repeated media quit.");
@@ -229,7 +229,7 @@ namespace OniPlayerTests
             speed = SpeedControlScreen.Instance;
             world = cluster.activeWorldId;
             timeBits = BitConverter.DoubleToInt64Bits(GameClock.Instance.GetTimeAsDouble());
-            controls.WatchHeldTransitions(guard.Refuse);
+            guard.WatchPause(speed);
             RequireHeld();
             phase = Phase.Held;
             request = channel.ExchangeAsync(Observation(false));

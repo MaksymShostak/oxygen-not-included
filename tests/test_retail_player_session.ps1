@@ -114,6 +114,42 @@ if ($displayType::IsWindowed('Windowed', 'Null', $false) -or $displayType::IsWin
     throw 'Headless or batch graphics were accepted as a windowed media player.'
 }
 $proofType = $assembly.GetType('OniPlayerTests.MediaLoadProof', $true)
+# Deliver the final reply and go straight to native quit, with no Update or clock change.
+# Both transient pairs restore the sampled state before the final pause proof is read.
+foreach ($trial in 'unchanged', 'release-reacquire', 'modal-open-close', 'replacement-owner') {
+    $proof = [Activator]::CreateInstance($proofType, $true)
+    $shutdown = [Activator]::CreateInstance($shutdownType, $true)
+    $owner = [object]::new()
+    $proof.Read($true)
+    $proof.Complete($true)
+    $proof.ObserveTransition() # Native load pause before the hold starts.
+    $proof.WatchPause($owner)
+    if (!$proof.HoldsPause($owner) -or !$shutdown.Request([Threading.Tasks.Task]::CompletedTask)) {
+        throw "Failed to establish the held scene for $trial."
+    }
+    $count = 1
+    $modal = $false
+    switch ($trial) {
+        'release-reacquire' {
+            $proof.ObserveTransition()
+            $count--
+            $proof.ObserveTransition()
+            $count++
+        }
+        'modal-open-close' {
+            $proof.ObserveTransition()
+            $modal = $true
+            $proof.ObserveTransition()
+            $modal = $false
+        }
+        'replacement-owner' { $owner = [object]::new() }
+    }
+    $now = [DateTime]::UtcNow
+    if ($count -ne 1 -or $modal -or !$shutdown.TryComplete($now.AddSeconds(1), [Func[DateTime]] { $now })) {
+        throw "Invalid native quit control for $trial."
+    }
+    if ($proof.HoldsPause($owner) -ne ($trial -eq 'unchanged')) { throw "Unexpected quit pause proof for $trial." }
+}
 foreach ($trial in 'held', 'rejected-read', 'missing-read', 'repeated-read', 'fallback', 'transient-drift', 'late-save') {
     $proof = [Activator]::CreateInstance($proofType, $true)
     if ($trial -ne 'missing-read') { $proof.Read($trial -ne 'rejected-read') }

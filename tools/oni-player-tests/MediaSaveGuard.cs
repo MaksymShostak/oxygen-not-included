@@ -12,10 +12,24 @@ namespace OniPlayerTests
     {
         private enum State { Waiting, Read, Loaded, Refused }
         private State state;
+        private object? pauseOwner;
         public bool Loaded => state == State.Loaded;
         public void Read(bool ok) => state = ok && state == State.Waiting ? State.Read : State.Refused;
         public void Complete(bool ok) => state = ok && state == State.Read ? State.Loaded : State.Refused;
         public void Refuse() => state = State.Refused;
+
+        // Load and notice handling may change the pause before the hold. Once held, even a
+        // balanced transition between Unity callbacks permanently invalidates the load proof.
+        public void WatchPause(object owner)
+        {
+            if (!Loaded || pauseOwner != null || owner == null) Refuse();
+            else pauseOwner = owner;
+        }
+        public void ObserveTransition()
+        {
+            if (pauseOwner != null) Refuse();
+        }
+        public bool HoldsPause(object owner) => Loaded && pauseOwner != null && ReferenceEquals(pauseOwner, owner);
     }
 
     /// <summary>
@@ -36,6 +50,8 @@ namespace OniPlayerTests
         private bool failed;
         private readonly Harmony harmony;
         private readonly MethodInfo[] methods;
+        private readonly MethodInfo[] transitions = FixtureLoadControls.PauseTransitions;
+        private static readonly MethodInfo TransitionPrefix = AccessTools.DeclaredMethod(typeof(MediaSaveGuard), nameof(ObserveTransition));
 
         private MediaSaveGuard(string attempt, FileStream copy, PrivateSaveHistory history)
         {
@@ -55,7 +71,8 @@ namespace OniPlayerTests
                 AccessTools.DeclaredMethod(typeof(GameClock), "AddTime", new[] { typeof(float) }),
                 AccessTools.DeclaredMethod(typeof(SaveLoader), "SetActiveSaveFilePath", new[] { typeof(string) })
             };
-            if (methods.Any(m => m == null || Harmony.GetPatchInfo(m)?.Owners.Any() == true))
+            if (methods.Any(m => m == null || Harmony.GetPatchInfo(m)?.Owners.Any() == true) ||
+                transitions.Any(m => m == null))
                 throw new InvalidOperationException("The native media save path is unavailable.");
             // Hold exclusively to process exit, including any late native callbacks after observer destruction.
             string file = Path.Combine(Path.GetDirectoryName(path)!, "media", "scene-outcome");
@@ -78,6 +95,8 @@ namespace OniPlayerTests
             h.Patch(m[6], prefix: Hook(nameof(BlockAutoSave)));
             h.Patch(m[7], prefix: Hook(nameof(ObserveTime)));
             h.Patch(m[8], prefix: Hook(nameof(ObserveSelection)));
+            foreach (var target in guard.transitions)
+                h.Patch(target, prefix: new HarmonyMethod(TransitionPrefix));
             guard.RequireInstalled();
             return guard;
         }
@@ -85,9 +104,16 @@ namespace OniPlayerTests
         internal void RequireInstalled()
         {
             if (failed || !copyPin.CanRead || !history.Installed ||
-                methods.Any(m => Harmony.GetPatchInfo(m)?.Owners.SingleOrDefault() != harmony.Id))
+                methods.Any(m => Harmony.GetPatchInfo(m)?.Owners.SingleOrDefault() != harmony.Id) ||
+                transitions.Any(m => Harmony.GetPatchInfo(m)?.Prefixes.Any(p =>
+                    p.owner == harmony.Id && p.PatchMethod == TransitionPrefix) != true))
                 throw new InvalidOperationException("Media protection was refused or changed.");
         }
+
+        // A void prefix only records loss. Never interrupt a native pause or modal operation with outcome I/O.
+        private static void ObserveTransition() => active!.proof.ObserveTransition();
+
+        internal void WatchPause(SpeedControlScreen owner) => proof.WatchPause(owner);
 
         internal void Refuse()
         {
@@ -101,7 +127,7 @@ namespace OniPlayerTests
         internal void ObserveQuit()
         {
             RequireInstalled();
-            if (!proof.Loaded) throw new InvalidOperationException("The private scene was refused.");
+            if (!proof.HoldsPause(SpeedControlScreen.Instance)) throw new InvalidOperationException("The private scene was refused.");
             outcome.WriteByte(1);
             outcome.Flush(true);
         }

@@ -40,7 +40,6 @@ namespace OniPlayerTests
         private Notice? pending;
         private KScreen? changingModal;
         private bool acknowledged, disabled;
-        private System.Action? heldTransition;
         private int pauseMessages;
         internal bool Detached { get; private set; }
 
@@ -89,8 +88,8 @@ namespace OniPlayerTests
         }
 
         internal bool OwnsLoadPause(SpeedControlScreen speed) => !disabled && speed == speedOwner && pauses.Owns(PauseCount(speed));
-        // A nested modal can open and close between Unity updates and return the pause count to one.
-        internal void WatchHeldTransitions(System.Action refuse) => heldTransition = refuse;
+        // The media guard observes these same native transitions under its own Harmony owner through quit.
+        internal static MethodInfo[] PauseTransitions => new[] { Pause, Unpause, ModalShow, ModalMenuShow };
         private static int PauseCount(SpeedControlScreen speed) => Count?.GetValue(speed) is int count ? count : -1;
 
         private sealed class Notice
@@ -229,7 +228,6 @@ namespace OniPlayerTests
         // Observing a modal never grants permission to acknowledge it.
         private static void BeforeModalChange(KScreen __instance, out KScreen? __state)
         {
-            active?.heldTransition?.Invoke();
             __state = active?.changingModal;
             if (active != null) active.changingModal = __instance;
         }
@@ -259,7 +257,6 @@ namespace OniPlayerTests
         private static Change? BeforeChange(SpeedControlScreen speed, MethodInfo method)
         {
             var self = active;
-            self?.heldTransition?.Invoke();
             if (self == null || self.disabled) return null;
             try
             {
