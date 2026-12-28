@@ -241,10 +241,9 @@ public sealed class WorkshopMediaRecoveryTests
         string armed = File.ReadAllText(p.Record);
         using (File.Open(p.Record, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            if (path == "dispose") await Assert.That(owner.Dispose).Throws<IOException>();
-            else if (path == "finally")
-                await Assert.That(() => owner.RehearseMediaAsync(inputs, new CancellationToken(true))).Throws<IOException>();
-            else await Assert.That(owner.RevokeMedia).Throws<IOException>();
+            if (path == "finally")
+                await ExpectBlockedRegistrationRenameAsync(() => owner.RehearseMediaAsync(inputs, new CancellationToken(true)));
+            else ExpectBlockedRegistrationRename(path == "dispose" ? owner.Dispose : owner.RevokeMedia);
             await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(armed);
             await Assert.That(SharingDenied(backup, FileAccess.Write)).IsTrue();
             await Assert.That(SharingDenied(inventory, FileAccess.Write)).IsTrue();
@@ -303,7 +302,7 @@ public sealed class WorkshopMediaRecoveryTests
         string backup = Path.Combine(p.Root(owner.AttemptId), "Registry.bak");
         using (File.OpenRead(p.Record))
         {
-            await Assert.That(owner.Dispose).Throws<IOException>();
+            ExpectBlockedRegistrationRename(owner.Dispose);
             await Assert.That(SharingDenied(backup, FileAccess.Write)).IsTrue();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (SharingDenied(p.Lease, FileAccess.Write)) await Task.Delay(50, timeout.Token);
@@ -324,9 +323,9 @@ public sealed class WorkshopMediaRecoveryTests
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
-        await Assert.That(SharingDenied(Path.Combine(p.Root(id), "Registry.bak"), FileAccess.Write)).IsTrue();
         if (!weak.TryGetTarget(out var owner)) throw new InvalidOperationException("Lost custody of an armed permit.");
-        owner.Dispose();
+        using (owner)
+            await Assert.That(SharingDenied(Path.Combine(p.Root(id), "Registry.bak"), FileAccess.Write)).IsTrue();
         await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
         await Assert.That(SharingDenied(p.Lease, FileAccess.Write)).IsFalse();
 
@@ -334,13 +333,41 @@ public sealed class WorkshopMediaRecoveryTests
         static (WeakReference<Recovery>, string, string) FailDisposal(Profile profile)
         {
             var guard = Recovery.Begin(profile.Paths, profile.CheckClosed);
-            string inert = File.ReadAllText(profile.Record);
-            guard.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
-            using var blocker = File.OpenRead(profile.Record);
-            try { guard.Dispose(); }
-            catch (IOException) { return (new(guard), guard.AttemptId, inert); }
-            throw new InvalidOperationException("Expected a blocked registration rename.");
+            bool transferred = false;
+            try
+            {
+                string inert = File.ReadAllText(profile.Record);
+                guard.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+                using (File.OpenRead(profile.Record)) ExpectBlockedRegistrationRename(guard.Dispose);
+                var result = (new WeakReference<Recovery>(guard), guard.AttemptId, inert);
+                transferred = true;
+                return result;
+            }
+            finally
+            {
+                if (!transferred) guard.Dispose();
+            }
         }
+    }
+
+    // Windows can deny replacement of the open destination with either Win32 error.
+    private const int AccessDenied = unchecked((int)0x80070005);
+    private const int SharingViolation = unchecked((int)0x80070020);
+
+    private static void ExpectBlockedRegistrationRename(Action operation)
+    {
+        try { operation(); }
+        catch (UnauthorizedAccessException ex) when (ex.HResult == AccessDenied) { return; }
+        catch (IOException ex) when (ex.HResult == SharingViolation) { return; }
+        throw new InvalidOperationException("Expected a blocked registration rename.");
+    }
+
+    private static async Task ExpectBlockedRegistrationRenameAsync(Func<Task> operation)
+    {
+        try { await operation(); }
+        catch (UnauthorizedAccessException ex) when (ex.HResult == AccessDenied) { return; }
+        catch (IOException ex) when (ex.HResult == SharingViolation) { return; }
+        throw new InvalidOperationException("Expected a blocked registration rename.");
     }
 
     [Test]
