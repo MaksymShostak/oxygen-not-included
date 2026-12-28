@@ -74,8 +74,12 @@ internal sealed partial class RetailAttemptLease
             saves.RequireHeld(paths, selection.CloudStore, plan.SaveDigest);
             Verify(rows, staged: false);
             plan.Pair.RequireOriginal();
-            SmokeWorkspace.ReadPlayerSourcesAsync(inputs.Player, inputs.Candidate.BuildReferenceSha256,
-                inputs.CompanionBundle, inputs.CompanionSha256, CancellationToken.None).GetAwaiter().GetResult();
+            var pair = WorkshopMediaLocalPair.ReadAsync(paths, selection.Prior, inputs, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            if (pair.Receipt != plan.Pair.Receipt || !pair.Directories.SequenceEqual(plan.Pair.Directories) ||
+                !pair.Leaves.Select(leaf => (leaf.Path, leaf.Original, leaf.Selected))
+                    .SequenceEqual(plan.Pair.Leaves.Select(leaf => (leaf.Path, leaf.Original, leaf.Selected))))
+                throw new InvalidDataException("Rehearsal Local pair changed.");
             RetailStartup.Verify(Path.GetDirectoryName(inputs.Player)!, paths.KleiRoot);
             var activation = WorkshopMediaActivation.Create(File.ReadAllBytes(BackupPath(MediaFile.Registry)));
             if (!activation.Before.AsSpan().SequenceEqual(plan.Activation.Before) ||
@@ -115,12 +119,12 @@ internal sealed partial class RetailAttemptLease
             canStage = true;
             try
             {
-                StageLocalPair(plan.Pair);
+                StageLocalPair(pair);
                 RequireCurrent();
                 if (activation.Changed) Stage(MediaFile.Registry, activation.Before, activation.After);
                 RequireCurrent();
                 Stage(MediaFile.Preferences, prefs, selected);
-                plan.Pair.RequireSelected();
+                pair.RequireSelected();
                 RequireCurrent();
                 requirePrepared = () =>
                 {

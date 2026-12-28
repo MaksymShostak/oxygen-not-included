@@ -16,6 +16,8 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Arguments("stale-source")]
     [Arguments("stale-registry")]
     [Arguments("stale-game")]
+    [Arguments("stale-product")]
+    [Arguments("stale-companion")]
     [Arguments("save-before-arm")]
     [Arguments("history-before-idle")]
     [Arguments("history")]
@@ -96,6 +98,9 @@ public sealed partial class WorkshopMediaLocalPairTests
         if (scenario == "stale-source") Replace(source);
         if (scenario == "stale-registry") Replace(registry);
         if (scenario == "stale-game") File.WriteAllText(Path.Combine(managed, "Assembly-CSharp.dll"), "updated game");
+        if (scenario == "stale-product")
+            File.AppendAllText(Path.Combine(inputs.Sources.Candidate.Layout.WorkshopContentDirectory, "mod.yaml"), "\n");
+        if (scenario == "stale-companion") File.AppendAllText(Path.Combine(inputs.CompanionBundle, "mod.yaml"), "\n");
         using (var owner = Recovery.BeginRehearsal(paths, Check))
         using (var saves = WorkshopSaveInventory.Capture(paths, null, default))
         {
@@ -104,7 +109,7 @@ public sealed partial class WorkshopMediaLocalPairTests
             if (scenario == "occupied") File.WriteAllText(copy, "save");
             void Prepare() => owner.PrepareRehearsal(plan, profile, display, saves);
             void Arm() => owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(2));
-            if (scenario is "occupied" or "stale-source" or "stale-registry" or "stale-game")
+            if (scenario is "occupied" or "stale-source" or "stale-registry" or "stale-game" or "stale-product" or "stale-companion")
             {
                 if (scenario == "occupied") await Assert.That(Prepare).Throws<IOException>();
                 else await Assert.That(Prepare).Throws<InvalidDataException>();
