@@ -248,6 +248,10 @@ public sealed class WorkshopMediaInputTests
     [Arguments("changed-session", "desktop")]
     [Arguments("recorder", "FFmpeg")]
     [Arguments("cloud-without-link", "cloud store")]
+    [Arguments("linked-fixture", "QA source")]
+    [Arguments("replaced-fixture", "QA source")]
+    [Arguments("attempt-fixture", "QA source")]
+    [Arguments("attempt-neighbor", "")]
     [Arguments("wrong-prior-digest", "receipt")]
     public async Task Rehearsal_OnlyPlansAgainstTheVerifiedPriorPair(string trial, string refusal)
     {
@@ -258,6 +262,19 @@ public sealed class WorkshopMediaInputTests
         using var output = new TemporaryDirectory();
         var inputs = await PrepareSourcesAsync(temp, candidate, provenance, "valid");
         var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
+        using var external = new TemporaryDirectory();
+        string alternate = external.GetPath("alternate.sav");
+        if (trial == "linked-fixture")
+            await Assert.That(CreateHardLink(alternate, inputs.Save, IntPtr.Zero)).IsTrue();
+        if (trial == "replaced-fixture") File.Copy(inputs.Save, alternate);
+        if (trial is "attempt-fixture" or "attempt-neighbor")
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(paths.LeaseRoot,
+                trial == "attempt-fixture" ? "attempts" : "attempts-old", Guid.NewGuid().ToString("N"))).FullName;
+            string copy = Path.Combine(directory, "colony.sav");
+            File.Copy(inputs.Save, copy);
+            inputs.Arguments[Array.IndexOf(inputs.Arguments, "--fixture") + 1] = copy;
+        }
         var system = new GameInstallationCandidateSource(HostOperatingSystem.Windows, temp.Path, paths.Documents, [temp.Path]);
         await File.WriteAllBytesAsync(temp.GetPath("steam.exe"), []);
         await File.WriteAllTextAsync(temp.GetPath("steamapps", "libraryfolders.vdf"),
@@ -313,6 +330,8 @@ public sealed class WorkshopMediaInputTests
         }, new WorkshopRehearsalHost(() =>
         {
             if (++desktops > 1 && trial == "changed-session") throw new InvalidOperationException();
+            if (desktops == 2 && trial == "replaced-fixture")
+                File.Replace(alternate, inputs.Save, external.GetPath("original.sav"));
         }, closed => new(closed, () => []), path =>
         {
             if (trial == "recorder") WorkshopStillRecorder.RequireTools(path);
@@ -338,7 +357,8 @@ public sealed class WorkshopMediaInputTests
         {
             await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.InvalidInput);
             await Assert.That(result.StandardError).Contains(refusal);
-            if (trial == "changed-session") await Assert.That(result.StandardOutput).Contains("Scanning");
+            if (trial is "changed-session" or "replaced-fixture") await Assert.That(result.StandardOutput).Contains("Scanning");
+            if (trial == "replaced-fixture") await Assert.That(File.Exists(external.GetPath("original.sav"))).IsTrue();
             return;
         }
         await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.StandardError);
@@ -348,6 +368,9 @@ public sealed class WorkshopMediaInputTests
         await Assert.That(result.StandardOutput).Contains("Save and history SHA-256");
         await Assert.That(result.StandardOutput).Contains(destination);
     }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool CreateHardLink(string link, string existing, IntPtr security);
 
     private static async Task<CommandInvocation> InvokeWithoutProfileAsync(string[] arguments)
     {

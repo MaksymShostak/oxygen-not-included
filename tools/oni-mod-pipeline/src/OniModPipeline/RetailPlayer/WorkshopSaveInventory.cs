@@ -13,7 +13,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal sealed class WorkshopSaveInventory : IDisposable
 {
     private static readonly string[] Roots = ["save_files", "cloud_save_files", "RetiredColonies", "Timelapses"];
-    private readonly string klei;
+    private readonly RetailProfilePaths paths;
     private readonly string? cloudTarget;
     private readonly List<IDisposable> held = [];
     private bool disposed;
@@ -22,14 +22,15 @@ internal sealed class WorkshopSaveInventory : IDisposable
 
     private WorkshopSaveInventory(RetailProfilePaths paths, string? approvedCloudTarget)
     {
-        klei = paths.KleiRoot;
+        this.paths = paths;
         cloudTarget = approvedCloudTarget;
     }
 
     /// <summary>
     /// Acquire read-only save handles. Pass the independently approved absolute physical NTFS path
     /// for an existing cloud symlink, never a target discovered from the link itself. Null permits
-    /// only an absent or ordinary cloud root. No other redirects are accepted.
+    /// only an absent or ordinary cloud root. Recovery and Unity logs must remain outside
+    /// the inventory, even when resuming with a previously valid digest.
     /// </summary>
     internal static WorkshopSaveInventory Capture(RetailProfilePaths paths, string? approvedCloudTarget, CancellationToken token)
     {
@@ -86,7 +87,14 @@ internal sealed class WorkshopSaveInventory : IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            return new ScanSession(klei, cloudTarget, acquire ? held : temporary, temporary, token).Read();
+            if (cloudTarget != null)
+                foreach (string root in new[] { paths.KleiRoot, paths.LeaseRoot, paths.PersistentData })
+                {
+                    SmokeWorkspace.CheckPath(root);
+                    if (SmokeWorkspace.Within(cloudTarget, root) || SmokeWorkspace.Within(root, cloudTarget))
+                        throw Conflict();
+                }
+            return new ScanSession(paths.KleiRoot, cloudTarget, acquire ? held : temporary, temporary, token).Read();
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or ArgumentException or NotSupportedException or System.Security.SecurityException
@@ -183,9 +191,6 @@ internal sealed class WorkshopSaveInventory : IDisposable
         private void BindCloud(string link, string target)
         {
             // No general link resolution. The caller supplies the physical directory independently.
-            if (target.StartsWith(klei + '\\', StringComparison.OrdinalIgnoreCase) ||
-                klei.StartsWith(target + '\\', StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(target, klei, StringComparison.OrdinalIgnoreCase)) throw Conflict();
             string identity = PinDirectory(link, true, protection);
             rows.Add("link:" + link, identity);
             BindChain(target);

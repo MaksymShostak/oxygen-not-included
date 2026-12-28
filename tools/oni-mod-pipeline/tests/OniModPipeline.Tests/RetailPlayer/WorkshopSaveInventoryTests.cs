@@ -123,6 +123,48 @@ public sealed class WorkshopSaveInventoryTests
     }
 
     [Test]
+    [Arguments("lease")]
+    [Arguments("attempts")]
+    [Arguments("lease-parent")]
+    [Arguments("logs")]
+    [Arguments("logs-child")]
+    [Arguments("logs-parent")]
+    public async Task MatchingCloudSymlinkCannotShareMutableStorageEvenOnResume(string location)
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = Setup(temp);
+        string target = Directory.CreateDirectory(location switch
+        {
+            "lease" => paths.LeaseRoot,
+            "attempts" => Path.Combine(paths.LeaseRoot, "attempts"),
+            "lease-parent" => Path.GetDirectoryName(paths.LeaseRoot)!,
+            "logs" => paths.PersistentData,
+            "logs-child" => Path.Combine(paths.PersistentData, "storage"),
+            "logs-parent" => Path.GetDirectoryName(paths.PersistentData)!,
+            _ => throw new ArgumentOutOfRangeException(nameof(location))
+        }).FullName;
+        CreateCloudLink(Path.Combine(paths.KleiRoot, "cloud_save_files"), target);
+        // Keep the identical namespace and digest, shifting only the account's mutable roots.
+        var separate = paths with { AppData = temp.GetPath("other-local"), Profile = temp.GetPath("other-profile") };
+        string digest;
+        using (var baseline = WorkshopSaveInventory.Capture(separate, target, default))
+            digest = baseline.BaselineSha256;
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Capture(paths, target, default); })
+            .Throws<InvalidDataException>();
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Resume(paths, target, digest, default); })
+            .Throws<InvalidDataException>();
+    }
+
+    private static void CreateCloudLink(string cloud, string target)
+    {
+        try { Directory.CreateSymbolicLink(cloud, target); }
+        catch (Exception error) when (error is UnauthorizedAccessException || (error is IOException && (error.HResult & 0xFFFF) == 1314))
+        {
+            Skip.Test("Creating a test directory symlink requires Windows permission.");
+        }
+    }
+
+    [Test]
     public async Task AbsoluteCloudSymlinkRequiresMatchingTargetAndOriginalLinkObject()
     {
         using var temp = new TemporaryDirectory();
@@ -130,11 +172,7 @@ public sealed class WorkshopSaveInventoryTests
         string target = Directory.CreateDirectory(temp.GetPath("storage")).FullName;
         string other = Directory.CreateDirectory(temp.GetPath("other")).FullName;
         string cloud = Path.Combine(paths.KleiRoot, "cloud_save_files");
-        try { Directory.CreateSymbolicLink(cloud, target); }
-        catch (Exception error) when (error is UnauthorizedAccessException || (error is IOException && (error.HResult & 0xFFFF) == 1314))
-        {
-            Skip.Test("Creating a test directory symlink requires Windows permission.");
-        }
+        CreateCloudLink(cloud, target);
         string file = Path.Combine(target, "preview.bin");
         File.WriteAllText(file, "a");
         foreach (string? unexpected in new string?[] { null, "storage", other })

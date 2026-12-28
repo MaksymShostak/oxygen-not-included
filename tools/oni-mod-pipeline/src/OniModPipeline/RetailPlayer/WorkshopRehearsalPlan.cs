@@ -46,6 +46,13 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         var paths = profile.Paths;
         var game = Path.GetDirectoryName(inputs.Player)!;
         output.WriteLine("Read-only Blueprints preflight. Keep this report private.");
+        remedy("Select the original single-link QA source outside private attempt storage.");
+        var fixture = inputs.Sources.Fixture;
+        if (SmokeWorkspace.Within(fixture.Path, Path.Combine(paths.LeaseRoot, "attempts")))
+            throw new InvalidDataException();
+        var original = MediaFileStamp.Inspect(fixture.Path);
+        if (original == null || !original.Sha256.Equals(fixture.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException();
         remedy("Verify the selected game's unique Steam registration.");
         var steam = Path.Combine(RetailLaunch.RegisteredSteamRoot(inputs.Player, profile.Installations), "steam.exe");
         RequireQuietProfile();
@@ -89,6 +96,8 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         remedy("Verify that the destination is still free.");
         destination.RequireFresh();
         RequireQuietProfile();
+        remedy("Verify that the original QA source stayed unchanged throughout preflight.");
+        if (MediaFileStamp.Inspect(fixture.Path) != original) throw new InvalidDataException();
         token.ThrowIfCancellationRequested();
         return new(paths, inputs, selection, steam, pair, activation, files, sample, snapshot.Bytes,
             snapshot.Sha256, inventory.BaselineSha256);
