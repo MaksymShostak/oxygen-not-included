@@ -193,8 +193,12 @@ namespace OniPlayerTests
                 if (!enabled || quitting) yield break;
                 try
                 {
-                    RequireHeld();
-                    if (view == null) continue;
+                    if (view == null)
+                    {
+                        RequireHeld();
+                        continue;
+                    }
+                    // Both Advance and Observe check the same hold before touching the view.
                     if (rendering && preparing && view.Advance()) continue;
                     var facts = view.Observe();
                     if (!rendering) continue;
