@@ -1,0 +1,316 @@
+using Microsoft.Win32.SafeHandles;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using static MaksymShostak.OniModPipeline.RetailPlayer.WorkshopWindowLifetime;
+
+namespace MaksymShostak.OniModPipeline.RetailPlayer;
+
+/// <summary>
+/// Windows-only guard for one held scene. The caller retains the authenticated Process, links Lost to the
+/// recorder, checks RequireCurrent at launch and acceptance, then disposes before requesting player exit.
+/// </summary>
+internal sealed class WorkshopMediaWindow : IDisposable
+{
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(2);
+    private const uint CheckMessage = 0x8001; // private thread queue, WM_APP + 1
+    private readonly Thread worker;
+    private readonly WorkshopWindowLifetime lifetime;
+    private readonly Peer player;
+    private readonly object gate = new();
+    private volatile TaskCompletionSource<Client>? pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private uint thread;
+    private Exception? failure;
+    private bool detachFailed;
+    private bool disposed;
+
+    internal ulong Handle { get; }
+    internal int Width { get; }
+    internal int Height { get; }
+    internal CancellationToken Lost { get; }
+
+    /// <summary>Bind only after hooks, queue round trip and a second matching snapshot. Never owns the caller's Process.</summary>
+    internal WorkshopMediaWindow(Process authenticatedPlayer)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        using var host = Process.GetCurrentProcess();
+        WorkshopDesktop.RequireVisible(host.SessionId);
+        if (authenticatedPlayer.Id <= 0 || authenticatedPlayer.Id == host.Id ||
+            authenticatedPlayer.SessionId != host.SessionId || authenticatedPlayer.HasExited)
+            throw new InvalidDataException("A live authenticated player in this session is required.");
+
+        player = new((uint)authenticatedPlayer.Id, authenticatedPlayer.StartTime.ToUniversalTime().ToFileTimeUtc(),
+            (uint)host.SessionId);
+        if (ReadPeer(authenticatedPlayer.SafeHandle) != player)
+            throw new InvalidDataException("Authenticated process handle does not match the player.");
+        lifetime = new(player);
+        Lost = lifetime.Lost;
+        worker = new Thread(ObservePlayer) { IsBackground = true, Name = "Workshop window observer" };
+        var ready = pending!;
+        try
+        {
+            worker.Start();
+            var client = AwaitCheck(ready);
+            if (authenticatedPlayer.HasExited) throw new InvalidDataException("The authenticated player exited.");
+            Handle = (ulong)(nuint)client.Handle;
+            Width = client.Width;
+            Height = client.Height;
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Synchronize with the observer at capture boundaries. A timeout or mismatch permanently ends the take.</summary>
+    internal void RequireCurrent()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            Lost.ThrowIfCancellationRequested();
+            var check = new TaskCompletionSource<Client>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending = check;
+            if (!PostThreadMessageW(thread, CheckMessage, 0, 0))
+            {
+                var error = new Win32Exception();
+                lifetime.Invalidate();
+                throw error;
+            }
+            AwaitCheck(check);
+        }
+    }
+
+    private Client AwaitCheck(TaskCompletionSource<Client> check)
+    {
+        try
+        {
+            var client = check.Task.WaitAsync(Deadline, Lost).GetAwaiter().GetResult();
+            Lost.ThrowIfCancellationRequested();
+            return client;
+        }
+        catch (Exception error)
+        {
+            lifetime.Invalidate();
+            throw new InvalidDataException("Player window observation failed.", Volatile.Read(ref failure) ?? error);
+        }
+    }
+
+    /// <summary>Own every hook and the pinned process handle on the same thread for their complete lifetime.</summary>
+    private void ObservePlayer()
+    {
+        var hooks = new List<nint>(5);
+        WinEvent callback = OnEvent;
+        void Listen(uint first, uint last)
+        {
+            // Zero module and WINEVENT_OUTOFCONTEXT keep all code here. PID is checked before thread creation.
+            nint hook = SetWinEventHook(first, last, 0, callback, player.ProcessId, 0, 0);
+            if (hook == 0) throw new Win32Exception();
+            hooks.Add(hook);
+        }
+
+        try
+        {
+            using var process = OpenProcess(0x00101000, false, player.ProcessId); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+            if (process.IsInvalid) throw new Win32Exception();
+            if (ReadPeer(process) != player) throw new InvalidDataException("Player identity changed.");
+            thread = GetCurrentThreadId();
+            PeekMessageW(out _, 0, 0, 0, 0);
+            Listen(0x8000, 0x8003); // window create, destroy, show and hide
+            Listen(0x8017, 0x8017); // cloaked
+            Listen(0x0010, 0x0010); // dialog start
+            Listen(0x0016, 0x0016); // minimize start
+            Listen(0x800B, 0x800B); // location change
+
+            Check(process);
+            if (!PostThreadMessageW(thread, CheckMessage, 0, 0)) throw new Win32Exception();
+            long nextScan = Environment.TickCount64 + 200;
+            while (!Lost.IsCancellationRequested)
+            {
+                // A finite batch keeps exit and periodic validation responsive under heavy event traffic.
+                bool requested = false;
+                for (int i = 0; i < 64 && PeekMessageW(out var message, 0, 0, 0, 1); i++)
+                {
+                    if (message.Code == 0x0012) throw new InvalidDataException("Window observer stopped.");
+                    requested |= message.Code == CheckMessage && message.Window == 0;
+                }
+                if (requested || rescan || Environment.TickCount64 >= nextScan)
+                {
+                    rescan = false;
+                    var client = Check(process);
+                    if (requested) pending?.TrySetResult(client);
+                    nextScan = Environment.TickCount64 + 200;
+                }
+                // Wait on process termination as well as messages. The using scope keeps this handle alive.
+                nint handle = process.DangerousGetHandle();
+                uint result = MsgWaitForMultipleObjectsEx(1, ref handle, 200, 0x04FF, 4);
+                GC.KeepAlive(process);
+                if (result == 0) throw new InvalidDataException("Player exited during the take.");
+                if (result != 1 && result != 258) throw new Win32Exception();
+            }
+        }
+        catch (Exception error) { Volatile.Write(ref failure, error); }
+        finally
+        {
+            lifetime.Invalidate();
+            foreach (var hook in hooks)
+                if (!UnhookWinEvent(hook)) detachFailed = true;
+            GC.KeepAlive(callback);
+        }
+    }
+
+    private bool rescan;
+    private nint selected;
+
+    /// <summary>Process only whole-window notifications, never letting exceptions cross a native callback.</summary>
+    private void OnEvent(nint hook, uint code, nint hwnd, int obj, int child, uint source, uint timestamp)
+    {
+        try
+        {
+            lifetime.OnEvent(code, hwnd, obj, child);
+            if (obj != 0 || child != 0 || hwnd == 0) return;
+            if (code == 0x8002 && hwnd != selected && (GetAncestor(hwnd, 2) is var root && (root == 0 || root == hwnd)))
+                lifetime.Invalidate();
+            if (code == 0x800B && hwnd == selected) rescan = true;
+        }
+        catch (Exception error)
+        {
+            Volatile.Write(ref failure, error);
+            lifetime.Invalidate();
+        }
+    }
+
+    /// <summary>Read the kernel creation time from the pinned live process and compare its session on each scan.</summary>
+    private Peer ReadPeer(SafeProcessHandle process)
+    {
+        if (GetProcessId(process) != player.ProcessId ||
+            !GetProcessTimes(process, out long started, out _, out _, out _) ||
+            !ProcessIdToSessionId(player.ProcessId, out uint session)) throw new Win32Exception();
+        if (WaitForSingleObject(process, 0) != 258) throw new InvalidDataException("Player no longer live.");
+        return new(player.ProcessId, started, session);
+    }
+
+    /// <summary>EnumWindows supplies top-level windows. Ignore foreign PIDs before inspecting any window state.</summary>
+    private Client Check(SafeProcessHandle process)
+    {
+        var visible = new List<Client>(2);
+        Exception? error = null;
+        bool Visit(nint hwnd, nint unused)
+        {
+            try
+            {
+                uint tid = GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid != player.ProcessId || !IsWindowVisible(hwnd)) return true;
+                if (tid == 0 || GetAncestor(hwnd, 2) != hwnd ||
+                    DwmGetWindowAttribute(hwnd, 14, out int cloak, sizeof(int)) != 0)
+                    throw new InvalidDataException("Cannot verify the player window.");
+                var rect = ClientPixels(hwnd);
+                visible.Add(new(hwnd, pid, tid, rect.Right, rect.Bottom, IsWindowEnabled(hwnd),
+                    IsIconic(hwnd), cloak != 0, GetWindow(hwnd, 4) != 0));
+                if (GetWindowThreadProcessId(hwnd, out uint owner) != tid || owner != pid || !IsWindowVisible(hwnd))
+                    throw new InvalidDataException("Player window changed during inspection.");
+                return visible.Count < 2;
+            }
+            catch (Exception exception) { error = exception; return false; }
+        }
+
+        if (!EnumWindows(Visit, 0) && visible.Count < 2)
+            throw new InvalidDataException("Cannot enumerate player windows.", error);
+        // A visible HWND can survive a disconnect. Recheck before acknowledging any requested or periodic scan.
+        WorkshopDesktop.RequireVisible(checked((int)player.Session));
+        var client = lifetime.Observe(ReadPeer(process), visible);
+        selected = client.Handle;
+        return client;
+    }
+
+    /// <summary>Restrict per-monitor V2 awareness to the native client measurement on this dedicated thread.</summary>
+    private static Rect ClientPixels(nint hwnd)
+    {
+        nint previous = SetThreadDpiAwarenessContext(-4);
+        if (previous == 0) throw new Win32Exception();
+        try
+        {
+            if (!GetClientRect(hwnd, out var rect)) throw new Win32Exception();
+            return rect;
+        }
+        finally
+        {
+            if (SetThreadDpiAwarenessContext(previous) == 0) throw new Win32Exception();
+        }
+    }
+
+    /// <summary>End observation, join the hook owner and report incomplete cleanup instead of assuming success.</summary>
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            lifetime.Invalidate();
+            if (worker.IsAlive && !worker.Join(Deadline))
+                throw new TimeoutException("Player window observer did not stop.");
+            disposed = true;
+        }
+        lifetime.Dispose();
+        if (detachFailed) throw new InvalidOperationException("Failed to remove a player window event hook.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Message
+    {
+        public nint Window;
+        public uint Code;
+        public nuint WParam;
+        public nint LParam;
+        public uint Time;
+        public int X, Y;
+        public uint Private;
+    }
+    private delegate bool Visitor(nint hwnd, nint parameter);
+    private delegate void WinEvent(nint hook, uint code, nint hwnd, int obj, int child, uint source, uint time);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetProcessId(SafeProcessHandle process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(SafeProcessHandle process, out long created, out long exit, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ProcessIdToSessionId(uint pid, out uint session);
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint timeout);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SetWinEventHook(uint first, uint last, nint module, WinEvent callback, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(nint hook);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostThreadMessageW(uint thread, uint code, nuint w, nint l);
+    [DllImport("user32.dll")]
+    private static extern bool PeekMessageW(out Message message, nint hwnd, uint first, uint last, uint flags);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint MsgWaitForMultipleObjectsEx(uint count, ref nint handle, uint timeout, uint wake, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(Visitor visitor, nint parameter);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern nint GetAncestor(nint hwnd, uint kind);
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint hwnd, uint kind);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetClientRect(nint hwnd, out Rect rect);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SetThreadDpiAwarenessContext(nint context);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint hwnd, uint attribute, out int value, int bytes);
+}
