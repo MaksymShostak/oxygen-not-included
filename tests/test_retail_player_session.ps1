@@ -53,7 +53,8 @@ $otherReporter = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assembly.L
 if ([object]::ReferenceEquals($assembly, $otherReporter) -or $assembly.FullName -cne $otherReporter.FullName) {
     throw 'The substitute reporter must be a distinct instance of the same assembly.'
 }
-foreach ($trial in 'pair', 'extra-product', 'extra-companion', 'duplicate-dll', 'duplicate-mod', 'missing-mod',
+foreach ($trial in 'pair', 'disabled-loaded', 'disabled-empty', 'disabled-absent', 'disabled-product',
+    'extra-product', 'extra-companion', 'duplicate-dll', 'duplicate-mod', 'missing-mod',
     'missing-dll', 'wrong-product', 'wrong-reporter', 'nonlocal-product', 'nonlocal-companion') {
     $inventory = [Activator]::CreateInstance($inventoryType, $true)
     $productDlls = @($productDll)
@@ -66,10 +67,16 @@ foreach ($trial in 'pair', 'extra-product', 'extra-companion', 'duplicate-dll', 
         'wrong-product' { $productDlls = @($assembly) }
         'wrong-reporter' { $companionDlls = @($otherReporter) }
     }
-    $inventory.Observe('MaksymShostak.DeliveryTemperatureLimit', $trial -ne 'nonlocal-product', $productDlls)
-    if ($trial -eq 'duplicate-mod') { $inventory.Observe('MaksymShostak.DeliveryTemperatureLimit', $true, $productDlls) }
-    if ($trial -ne 'missing-mod') { $inventory.Observe('MaksymShostak.OniPlayerTests', $trial -ne 'nonlocal-companion', $companionDlls) }
-    if ($inventory.Eligible -ne ($trial -eq 'pair')) { throw "Unexpected media module decision for $trial." }
+    $inventory.Observe($trial -ne 'disabled-product', 'MaksymShostak.DeliveryTemperatureLimit', $trial -ne 'nonlocal-product', $productDlls)
+    if ($trial -eq 'duplicate-mod') { $inventory.Observe($true, 'MaksymShostak.DeliveryTemperatureLimit', $true, $productDlls) }
+    if ($trial -ne 'missing-mod') { $inventory.Observe($true, 'MaksymShostak.OniPlayerTests', $trial -ne 'nonlocal-companion', $companionDlls) }
+    # A complete Local pair must remain eligible only if the inactive entry has no loaded code.
+    switch ($trial) {
+        'disabled-loaded' { $inventory.Observe($false, 'Other.Mod', $false, @([string].Assembly)) }
+        'disabled-empty' { $inventory.Observe($false, 'Other.Mod', $false, @()) }
+        'disabled-absent' { $inventory.Observe($false, 'Other.Mod', $false, $null) }
+    }
+    if ($inventory.Eligible -ne ($trial -in 'pair', 'disabled-empty', 'disabled-absent')) { throw "Unexpected media module decision for $trial." }
 }
 $shutdownType = $assembly.GetType('OniPlayerTests.MediaShutdown', $true)
 foreach ($trial in 'completed', 'veto', 'pending', 'faulted', 'cancelled', 'expired', 'late', 'unsolicited') {

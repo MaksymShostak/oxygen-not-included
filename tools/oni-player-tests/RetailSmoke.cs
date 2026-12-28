@@ -19,10 +19,15 @@ namespace OniPlayerTests
         public bool Invalid { get; private set; }
         public bool Eligible => !Invalid && product && companion;
 
-        /// <summary>Observe every active mod before QA name filtering can hide additional assemblies.</summary>
-        public void Observe(string id, bool local, Assembly[]? dlls)
+        /// <summary>Observe every supplied mod. Disabled entries may remain only without loaded assemblies.</summary>
+        public void Observe(bool enabled, string id, bool local, Assembly[]? dlls)
         {
-            if (!local || dlls == null || dlls.Length != 1 || dlls[0] == null)
+            if (!enabled)
+            {
+                // Disabling a mod after load does not unload its code.
+                if (dlls != null && dlls.Length != 0) Invalid = true;
+            }
+            else if (!local || dlls == null || dlls.Length != 1 || dlls[0] == null)
                 Invalid = true;
             else if (!product && id == "MaksymShostak.DeliveryTemperatureLimit" && dlls[0].GetName().Name == "DeliveryTemperatureLimit")
                 product = true;
@@ -505,20 +510,24 @@ namespace OniPlayerTests
         /// <summary>Report the same native observations for QA and media, with stronger module attribution for media.</summary>
         internal static void ObserveIdentity(JObject reply, IReadOnlyList<KMod.Mod> mods, RunPermit permit, bool checkCloud)
         {
-            var active = mods.Where(m => m.IsEnabledForActiveDlc()).ToArray();
             using var process = Process.GetCurrentProcess();
+            var activeIds = new JArray();
             var modules = new JArray();
             var media = permit.MediaFixture == null ? null : new MediaModuleInventory();
-            foreach (var mod in active)
+            foreach (var mod in mods)
             {
+                var enabled = mod.IsEnabledForActiveDlc();
+                if (!enabled && media == null) continue;
                 IEnumerable<Assembly>? dlls = mod.loaded_mod_data?.dlls;
                 if (media != null)
                 {
                     var snapshot = dlls?.ToArray();
-                    media.Observe(mod.staticID, mod.IsLocal, snapshot);
+                    media.Observe(enabled, mod.staticID, mod.IsLocal, snapshot);
                     if (media.Invalid) throw new InvalidDataException("Unexpected loaded media module.");
+                    if (!enabled) continue;
                     dlls = snapshot;
                 }
+                activeIds.Add(mod.staticID);
                 if (dlls == null) continue;
                 foreach (var assembly in dlls)
                 {
@@ -554,7 +563,7 @@ namespace OniPlayerTests
             reply["displayMode"] = Screen.fullScreenMode.ToString();
             reply["activeDlc"] = JArray.FromObject(DlcManager.GetActiveDLCIds());
             reply["steamCloudEnabled"] = checkCloud ? SteamCloudEnabled() : JValue.CreateNull();
-            reply["activeMods"] = JArray.FromObject(active.Select(m => m.staticID).ToArray());
+            reply["activeMods"] = activeIds;
             reply["modules"] = modules;
         }
 
