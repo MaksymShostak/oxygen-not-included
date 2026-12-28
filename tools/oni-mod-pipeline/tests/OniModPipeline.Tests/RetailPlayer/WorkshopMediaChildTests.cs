@@ -1,9 +1,26 @@
+using MaksymShostak.OniModPipeline.RetailPlayer;
 using Child = MaksymShostak.OniModPipeline.RetailPlayer.WorkshopMediaChild;
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
 public sealed class WorkshopMediaChildTests
 {
+    [Test]
+    public async Task PrivateProgressIdentifiesEveryUnconfirmedChildWithoutOtherFailureDetails()
+    {
+        var recorder = new Child.UnresolvedException("ffmpeg.exe PID 31 created 122", new IOException("private cause"));
+        var probe = new Child.UnresolvedException(new Peer().Identity, new IOException("private cause"));
+        var failure = new AggregateException(recorder, new AggregateException(new IOException("private cleanup"), probe));
+        using var progress = new StringWriter();
+        bool pending = false;
+
+        RetailAttemptLease.MediaRecovery.ReportUnresolvedChildren(failure, progress, ref pending);
+
+        await Assert.That(pending).IsTrue();
+        await Assert.That(progress.ToString()).IsEqualTo(
+            $"{recorder.Message}{progress.NewLine}{probe.Message}{progress.NewLine}");
+    }
+
     [Test]
     public async Task PipeFaultStopsTheProducerEvenWithNoOutputReady()
     {

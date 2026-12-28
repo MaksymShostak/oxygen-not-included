@@ -300,6 +300,18 @@ internal sealed partial class RetailAttemptLease
         private bool launchPending;
         private bool recorderPending;
 
+        internal static void ReportUnresolvedChildren(Exception failure, TextWriter progress, ref bool pending)
+        {
+            IEnumerable<Exception> failures = failure is AggregateException group ? group.Flatten().InnerExceptions : [failure];
+            foreach (var child in failures.OfType<WorkshopMediaChild.UnresolvedException>())
+            {
+                // Automatic reconciliation can replace the original exception. Preserve the identity first.
+                pending = true;
+                progress.WriteLine(child.Message);
+                progress.Flush();
+            }
+        }
+
         internal async Task<WorkshopStillResult> RunPlayerAsync(WorkshopMediaInputs inputs, WorkshopMediaProfile profile,
             WorkshopMediaOutput output, TextWriter progress, CancellationToken token)
         {
@@ -309,10 +321,9 @@ internal sealed partial class RetailAttemptLease
                 return await RehearseMediaAsync(inputs, context.Recorder, context.Destination, token, Launch, progress, output)
                     .ConfigureAwait(false);
             }
-            catch (Exception failure) when (failure is WorkshopMediaChild.UnresolvedException ||
-                failure is AggregateException group && group.Flatten().InnerExceptions.Any(e => e is WorkshopMediaChild.UnresolvedException))
+            catch (Exception failure)
             {
-                recorderPending = true;
+                ReportUnresolvedChildren(failure, progress, ref recorderPending);
                 throw;
             }
 
