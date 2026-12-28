@@ -95,7 +95,10 @@ internal sealed class WorkshopMediaActivation
             output.Write(source.AsSpan(copied));
             output.Position = 0;
             if (Inspect(output) != new Registrations(1, 1, 0)) throw new InvalidDataException();
-            return new(source, output.ToArray());
+            byte[] staged = output.ToArray();
+            // Recovery must be able to compare every preserved token, even when no memberships changed.
+            if (!WorkshopProfileDeltas.MatchesStagedRegistry(staged, staged)) throw new InvalidDataException();
+            return new(source, staged);
         }
         catch (Exception problem) when (problem is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         {

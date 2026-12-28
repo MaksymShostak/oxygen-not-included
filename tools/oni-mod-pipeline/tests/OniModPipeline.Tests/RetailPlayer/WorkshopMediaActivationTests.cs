@@ -33,6 +33,24 @@ public sealed class WorkshopMediaActivationTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ValidatesPreservedStringsEvenWhenActivationIsUnchanged(bool requiresEdit)
+    {
+        string source = requiresEdit ? Registry : Encoding.UTF8.GetString(
+            WorkshopMediaActivation.Create(Encoding.UTF8.GetBytes(Registry)).After);
+        const string note = "\"note\":\"\\uD800\\uDC00\"";
+        string valid = source.Insert(1, note + ",");
+        var plan = WorkshopMediaActivation.Create(Encoding.UTF8.GetBytes(valid));
+        await Assert.That(plan.Changed).IsEqualTo(requiresEdit);
+        await Assert.That(Encoding.UTF8.GetString(plan.After)).Contains(note);
+
+        string invalid = valid.Replace("\\uDC00", "", StringComparison.Ordinal);
+        await Assert.That(() => WorkshopMediaActivation.Create(Encoding.UTF8.GetBytes(invalid)))
+            .Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task InspectionCountsEnabledEntriesWithoutRequiringReadyOrCompleteRegistrations()
     {
         using var stream = new MemoryStream("""
