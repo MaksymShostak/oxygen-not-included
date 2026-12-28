@@ -227,9 +227,30 @@ internal sealed partial class RetailAttemptLease
         }
 
         internal sealed class CaptureCommands(MediaRecovery owner, WorkshopMediaPermit permit,
-            WorkshopPermitLifetime lifetime, WorkshopCaptureLifetime capture, Action requireCurrent,
+            WorkshopPermitLifetime lifetime, WorkshopCaptureLifetime capture, WorkshopMediaChild.Custody custody, Action requireCurrent,
             Action requirePlayerAndSaves, Func<object, CancellationToken, Task> send)
         {
+            internal WorkshopCaptureLifetime Capture => capture;
+            internal WorkshopMediaChild.Custody Custody => custody;
+
+            // Serialize only the synchronous commitment. A started peer must always reach its drain,
+            // even if revocation wins immediately after the gate opens.
+            private T RecorderEffect<T>(Func<T> commit) => owner.WithPermit(permit, lifetime.Work, () =>
+            {
+                requirePlayerAndSaves();
+                capture.Check();
+                requireCurrent();
+                capture.Check();
+                return commit();
+            });
+
+            internal FileStream ReserveOutput(string path) => RecorderEffect(() => WorkshopStillRecorder.Reserve(path));
+
+            internal void StartRecorder(Func<bool> start)
+            {
+                if (!RecorderEffect(start)) throw new InvalidOperationException("Workshop recorder did not start.");
+            }
+
             internal Task Dispatch(Func<Action, object> command) => owner.WithPermit(permit, lifetime.Work, () =>
             {
                 requirePlayerAndSaves();
@@ -251,6 +272,16 @@ internal sealed partial class RetailAttemptLease
             });
         }
 
+        internal Task<T> WithRevocationAsync<T>(Func<WorkshopMediaChild.Custody, Task<T>> work)
+        {
+            var custody = new WorkshopMediaChild.Custody();
+            return custody.WithCleanupAsync(() => work(custody), () =>
+            {
+                RevokeMedia();
+                return ValueTask.CompletedTask;
+            });
+        }
+
         /// <summary>Listen before launch. Pin both saves through peer exit. Never remove even a partial copy.</summary>
         internal async Task<WorkshopStillResult> RehearseMediaAsync(WorkshopMediaInputs inputs,
             string recorderDirectory, string attemptDirectory, CancellationToken token)
@@ -265,7 +296,9 @@ internal sealed partial class RetailAttemptLease
                 permit = armed;
                 revoked = authorization.Token;
             }
-            try
+            return await WithRevocationAsync(RehearseAsync).ConfigureAwait(false);
+
+            async Task<WorkshopStillResult> RehearseAsync(WorkshopMediaChild.Custody custody)
             {
                 token.ThrowIfCancellationRequested();
                 long started = Stopwatch.GetTimestamp();
@@ -358,13 +391,17 @@ internal sealed partial class RetailAttemptLease
                     if (SmokeWorkspace.Within(attemptDirectory, protectedRoot) || SmokeWorkspace.Within(protectedRoot, attemptDirectory))
                         throw new InvalidDataException("Workshop output overlaps a protected location.");
 
-                WorkshopStillRecorder.Pair pair;
-                try
+                async Task<WorkshopStillRecorder.Pair> ObserveAsync(WorkshopMediaWindow window)
                 {
-                    using var window = Authorized(() => new WorkshopMediaWindow(player));
-                    await using var capture = new WorkshopCaptureLifetime(lifetime.Work, window.Lost,
+                    var capture = new WorkshopCaptureLifetime(lifetime.Work, window.Lost,
                         pipe.IsPeerConnected, permit.DeadlineUtc, remaining - Stopwatch.GetElapsedTime(started));
-                    var commands = new CaptureCommands(this, permit, lifetime, capture, window.RequireCurrent,
+                    return await custody.WithCleanupAsync(() => RecordAsync(window, capture),
+                        capture.DisposeAsync).ConfigureAwait(false);
+                }
+
+                async Task<WorkshopStillRecorder.Pair> RecordAsync(WorkshopMediaWindow window, WorkshopCaptureLifetime capture)
+                {
+                    var commands = new CaptureCommands(this, permit, lifetime, capture, custody, window.RequireCurrent,
                         RequirePlayerAndSaves, pipe.SendAsync);
                     await commands.Dispatch(scene.Load).ConfigureAwait(false);
                     var held = await Receive("media-held", capture.Token).ConfigureAwait(false);
@@ -378,16 +415,28 @@ internal sealed partial class RetailAttemptLease
                     }
 
                     var before = await ViewAsync(scene.Prepare).ConfigureAwait(false);
-                    pair = await WorkshopStillRecorder.CaptureAsync(window, recorderDirectory, attemptDirectory,
+                    var result = await WorkshopStillRecorder.CaptureAsync(window, recorderDirectory, attemptDirectory,
                         before.Minimum, before.Maximum, async () =>
                         {
                             // The recorder has flushed, reopened and decoded before.png and still pins it.
                             await ViewAsync(scene.Confirm).ConfigureAwait(false);
                             await ViewAsync(scene.Prepare).ConfigureAwait(false);
-                        }, capture).ConfigureAwait(false);
+                        }, commands).ConfigureAwait(false);
                     await ViewAsync(scene.Confirm).ConfigureAwait(false);
                     window.RequireCurrent();
                     capture.Check();
+                    return result;
+                }
+
+                WorkshopStillRecorder.Pair pair;
+                try
+                {
+                    var window = Authorized(() => new WorkshopMediaWindow(player));
+                    pair = await custody.WithCleanupAsync(() => ObserveAsync(window), () =>
+                    {
+                        window.Dispose();
+                        return ValueTask.CompletedTask;
+                    }).ConfigureAwait(false);
                 }
                 catch (Exception captureFailure) when (scene.CanQuit && !lifetime.Exit.IsCancellationRequested &&
                     !player.HasExited && pipe.IsPeerConnected())
@@ -412,7 +461,6 @@ internal sealed partial class RetailAttemptLease
                             .Select(d => d.GetString()!).ToArray(), Stopwatch.Frequency, colony, pair);
                 });
             }
-            finally { RevokeMedia(); }
         }
     }
 }

@@ -248,6 +248,122 @@ public sealed class WorkshopMediaRecoveryTests
     }
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task RecorderEffects_OnlyCommitWhileAuthorized(bool reserve, bool cancelDuringCheck)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+        using var caller = new CancellationTokenSource();
+        using var lifetime = new WorkshopPermitLifetime(caller.Token, default, TimeSpan.FromMinutes(2));
+        await using var capture = new WorkshopCaptureLifetime(lifetime.Work, default, () => true,
+            permit.DeadlineUtc, TimeSpan.FromMinutes(2));
+        using var ready = new Barrier(2);
+        void Meet()
+        {
+            if (!ready.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+        }
+        bool invalid = false, cancel = false;
+        var commands = new Recovery.CaptureCommands(owner, permit, lifetime, capture, new(),
+            () =>
+            {
+                if (invalid) throw new InvalidDataException("lost window");
+                if (cancel) caller.Cancel();
+            }, () => { }, (_, _) =>
+            {
+                Meet();
+                // Dispatch holds the real permit gate. Revoke before returning it to the waiting recorder.
+                owner.RevokeMedia();
+                return Task.CompletedTask;
+            });
+        int starts = 0;
+        using var output = new TemporaryDirectory();
+        string path = output.GetPath("before.png");
+        void Effect()
+        {
+            if (reserve) commands.ReserveOutput(path).Dispose();
+            else commands.StartRecorder(() => { starts++; return true; });
+        }
+        invalid = true;
+        await Assert.That(Effect).Throws<InvalidDataException>();
+        await Assert.That(File.Exists(path)).IsFalse();
+        await Assert.That(starts).IsEqualTo(0);
+        invalid = false;
+        Effect();
+        await Assert.That(File.Exists(path)).IsEqualTo(reserve);
+        await Assert.That(starts).IsEqualTo(reserve ? 0 : 1);
+        path = output.GetPath("after.png");
+        if (cancelDuringCheck)
+        {
+            cancel = true;
+            await Assert.That(Effect).Throws<OperationCanceledException>();
+        }
+        else
+        {
+            var queued = Task.Run(() => { Meet(); Effect(); });
+            await commands.Dispatch(_ => new object());
+            await Assert.That(async () => await queued).Throws<InvalidDataException>();
+        }
+        await Assert.That(File.Exists(path)).IsFalse();
+        await Assert.That(starts).IsEqualTo(reserve ? 0 : 1);
+    }
+
+    [Test]
+    public async Task RecorderCustody_ObserverQuitAndBlockedRevocationRetainTheUnresolvedChild()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+        var peer = new WorkshopMediaChildTests.Peer { Error = [1, 2], RefuseStop = true };
+        var stream = new IOException("stream disposal failed");
+        var observer = new TimeoutException("observer failed");
+        var window = new IOException("window failed");
+        var quit = new IOException("quit failed");
+        using (File.Open(p.Record, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            try
+            {
+                await owner.WithRevocationAsync(async custody =>
+                {
+                    try
+                    {
+                        async Task<int> RecordAsync()
+                        {
+                            using var output = new MemoryStream();
+                            using var status = new MemoryStream();
+                            try { await WorkshopMediaChild.DrainAsync(peer, output, 1, status, 1, default, custody); }
+                            catch (WorkshopMediaChild.UnresolvedException) { throw stream; }
+                            return 1;
+                        }
+                        return await custody.WithCleanupAsync(
+                            () => custody.WithCleanupAsync(RecordAsync, () => ValueTask.FromException(observer)),
+                            () => throw window);
+                    }
+                    catch (Exception failure) { throw new AggregateException(failure, quit); }
+                });
+                Assert.Fail("Unsettled capture was accepted.");
+            }
+            catch (AggregateException failure)
+            {
+                var errors = failure.Flatten().InnerExceptions;
+                await Assert.That(errors.Count).IsEqualTo(6);
+                var child = errors.OfType<WorkshopMediaChild.UnresolvedException>().Single();
+                await Assert.That(child.Identity).IsEqualTo(peer.Identity);
+                await Assert.That(child.InnerException!.ToString()).Contains("stop refused");
+                foreach (Exception expected in new Exception[] { stream, observer, window, quit })
+                    await Assert.That(errors.Contains(expected)).IsTrue();
+                await Assert.That(errors.Any(e => e.HResult is AccessDenied or SharingViolation)).IsTrue();
+            }
+        }
+        owner.RevokeMedia();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task MediaCommands_OnlyIdlePeersCanQuitAfterInterruptedCapture(bool view)
@@ -286,7 +402,7 @@ public sealed class WorkshopMediaRecoveryTests
             }
             if (view) scene.AcceptHeld(Reply(scene.Load(), false));
             var sent = new List<object>();
-            var commands = new Recovery.CaptureCommands(owner, permit, lifetime, capture,
+            var commands = new Recovery.CaptureCommands(owner, permit, lifetime, capture, new(),
                 () => { if (interruption == "window-check") caller.Cancel(); }, () => { }, (message, _) =>
                 {
                     sent.Add(message);

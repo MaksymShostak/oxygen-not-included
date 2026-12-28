@@ -10,7 +10,7 @@ public sealed class WorkshopMediaChildTests
         var peer = new Peer { OnErrorRead = () => throw new EndOfStreamException(), ExitOnStop = true };
         using var output = new MemoryStream();
         using var status = new MemoryStream();
-        await Assert.That(async () => await Child.DrainAsync(peer, output, 1, status, 1, CancellationToken.None))
+        await Assert.That(async () => await Child.DrainAsync(peer, output, 1, status, 1, CancellationToken.None, new()))
             .Throws<EndOfStreamException>();
         await Assert.That(peer.Stops).IsEqualTo(1);
         await Assert.That(peer.Reads).IsEqualTo(2);
@@ -24,7 +24,7 @@ public sealed class WorkshopMediaChildTests
         using var status = new MemoryStream();
         try
         {
-            await Child.DrainAsync(peer, output, 3, status, 1, CancellationToken.None);
+            await Child.DrainAsync(peer, output, 3, status, 1, CancellationToken.None, new());
             Assert.Fail("Unsettled recorder was accepted.");
         }
         catch (Child.UnresolvedException failure)
@@ -46,7 +46,7 @@ public sealed class WorkshopMediaChildTests
         var peer = new Peer { Output = [8], OnErrorRead = cancellation.Cancel };
         using var output = new MemoryStream();
         using var status = new MemoryStream();
-        await Assert.That(async () => await Child.DrainAsync(peer, output, 1, status, 1, cancellation.Token))
+        await Assert.That(async () => await Child.DrainAsync(peer, output, 1, status, 1, cancellation.Token, new()))
             .Throws<Child.UnresolvedException>();
         await Assert.That(output.Length).IsEqualTo(1L);
         await Assert.That(peer.Stops).IsEqualTo(1);
@@ -59,7 +59,7 @@ public sealed class WorkshopMediaChildTests
         var peer = new Peer { Output = [8], ExitOnStop = true };
         using var output = new MemoryStream([], writable: false);
         using var status = new MemoryStream();
-        await Assert.That(async () => await Child.DrainAsync(peer, output, 1, status, 1, CancellationToken.None))
+        await Assert.That(async () => await Child.DrainAsync(peer, output, 1, status, 1, CancellationToken.None, new()))
             .Throws<NotSupportedException>();
         await Assert.That(peer.Stops).IsEqualTo(1);
         await Assert.That(peer.Reads).IsEqualTo(1);
@@ -71,14 +71,14 @@ public sealed class WorkshopMediaChildTests
         var peer = new Peer { Output = [8], Error = [9, 10], Exited = true };
         using var output = new MemoryStream();
         using var status = new MemoryStream();
-        await Child.DrainAsync(peer, output, 1, status, 2, CancellationToken.None);
+        await Child.DrainAsync(peer, output, 1, status, 2, CancellationToken.None, new());
         await Assert.That(output.ToArray()).IsEquivalentTo(new byte[] { 8 });
         await Assert.That(status.ToArray()).IsEquivalentTo(new byte[] { 9, 10 });
         await Assert.That(peer.Stops).IsEqualTo(0);
         await Assert.That(peer.Reads).IsEqualTo(4);
     }
 
-    private sealed class Peer : Child.IPeer
+    internal sealed class Peer : Child.IPeer
     {
         public string Identity => "ffprobe.exe PID 32 created 123";
         public int ExitCode => 0;

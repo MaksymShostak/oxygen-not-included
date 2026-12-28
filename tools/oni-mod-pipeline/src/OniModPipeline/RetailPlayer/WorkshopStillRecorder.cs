@@ -30,9 +30,10 @@ internal static class WorkshopStillRecorder
     /// </summary>
     internal static async Task<Pair> CaptureAsync(WorkshopMediaWindow window, string recorderDirectory,
         string attemptDirectory, Rectangle minimum, Rectangle maximum, Func<Task> editAndHold,
-        WorkshopCaptureLifetime lifetime)
+        RetailAttemptLease.MediaRecovery.CaptureCommands commands)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var lifetime = commands.Capture;
         Check();
         int width = window.Width, height = window.Height;
         var layout = new Layout(width, height, minimum, maximum);
@@ -47,10 +48,8 @@ internal static class WorkshopStillRecorder
             throw new InvalidDataException("Unqualified workshop recorder binaries.");
 
         string first = Path.Combine(root, "before.png"), second = Path.Combine(root, "after.png");
-        Check();
-        using var beforeOutput = Reserve(first);
-        Check();
-        using var afterOutput = Reserve(second);
+        using var beforeOutput = commands.ReserveOutput(first);
+        using var afterOutput = commands.ReserveOutput(second);
         var beforeStamp = await WriteAsync(beforeOutput);
         using var beforeInput = OpenPhysical(first);
         var before = await VerifyAsync(beforeInput, beforeStamp);
@@ -76,7 +75,7 @@ internal static class WorkshopStillRecorder
         async Task<MediaFileStamp> WriteAsync(FileStream output)
         {
             Check();
-            await EncodeAsync(encoder, window.Handle, output, layout.MaxPngBytes, lifetime);
+            await EncodeAsync(encoder, window.Handle, output, layout.MaxPngBytes, commands);
             Check();
             output.Flush(true);
             RequireEnd(output);
@@ -103,7 +102,7 @@ internal static class WorkshopStillRecorder
         {
             Check();
             using var output = new MemoryStream();
-            string error = await WorkshopMediaChild.RunAsync(program, arguments, output, TextLimit, TextLimit, lifetime);
+            string error = await WorkshopMediaChild.RunAsync(program, arguments, output, TextLimit, TextLimit, commands);
             Check();
             if (!string.IsNullOrWhiteSpace(error))
                 throw new InvalidDataException("Workshop still readback failed.");
@@ -265,10 +264,10 @@ internal static class WorkshopStillRecorder
     }
 
     private static async Task EncodeAsync(string encoder, ulong handle, FileStream output, long limit,
-        WorkshopCaptureLifetime lifetime)
+        RetailAttemptLease.MediaRecovery.CaptureCommands commands)
     {
         string progress = await WorkshopMediaChild.RunAsync(encoder, CaptureArguments(handle), output,
-            limit, TextLimit, lifetime);
+            limit, TextLimit, commands);
         RequireProgress(progress, output.Length);
     }
 }

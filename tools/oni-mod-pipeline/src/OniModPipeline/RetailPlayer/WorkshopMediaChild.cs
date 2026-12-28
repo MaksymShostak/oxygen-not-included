@@ -26,9 +26,43 @@ internal static class WorkshopMediaChild
         internal string Identity => identity;
     }
 
-    internal static async Task<string> RunAsync(string program, string[] arguments, Stream output,
-        long outputLimit, int diagnosticLimit, WorkshopCaptureLifetime lifetime)
+    /// <summary>One sequential rehearsal. Remember an unconfirmed exit before any stream can unwind.</summary>
+    internal sealed class Custody
     {
+        private Exception? pending;
+        internal Exception Unresolved(string identity, Exception cause) =>
+            pending = new UnresolvedException(identity, cause);
+
+        private Exception Combine(Exception previous, Exception failure) =>
+            pending = new AggregateException(previous, failure);
+
+        /// <summary>Keep ordinary finally semantics until a child needs reconciliation.</summary>
+        internal async Task<T> WithCleanupAsync<T>(Func<Task<T>> work, Func<ValueTask> cleanup)
+        {
+            try { return await work().ConfigureAwait(false); }
+            catch (Exception failure) when (pending != null)
+            {
+                // Quit can already have combined the capture and exit failures.
+                if (failure != pending && !(failure is AggregateException group && group.InnerExceptions.Contains(pending)))
+                    throw Combine(pending, failure);
+                pending = failure;
+                throw;
+            }
+            finally
+            {
+                try { await cleanup().ConfigureAwait(false); }
+                catch (Exception failure) when (pending != null)
+                {
+                    throw Combine(pending, failure);
+                }
+            }
+        }
+    }
+
+    internal static async Task<string> RunAsync(string program, string[] arguments, Stream output,
+        long outputLimit, int diagnosticLimit, RetailAttemptLease.MediaRecovery.CaptureCommands commands)
+    {
+        var lifetime = commands.Capture;
         // FFREPORT enables a file even if empty. Remove it for both encoder and readback.
         var request = new ProcessRequest(program, arguments, Path.GetDirectoryName(program)!,
             new Dictionary<string, string>());
@@ -37,9 +71,8 @@ internal static class WorkshopMediaChild
         using var diagnostics = new MemoryStream();
         using var process = new Process { StartInfo = start };
         using var peer = new WindowsPeer(process);
-        lifetime.Check();
-        if (!process.Start()) throw new InvalidOperationException("Workshop recorder did not start.");
-        await DrainAsync(peer, output, outputLimit, diagnostics, diagnosticLimit, lifetime.Token);
+        commands.StartRecorder(process.Start);
+        await DrainAsync(peer, output, outputLimit, diagnostics, diagnosticLimit, lifetime.Token, commands.Custody);
         lifetime.Check();
         return System.Text.Encoding.UTF8.GetString(diagnostics.ToArray());
     }
@@ -49,7 +82,7 @@ internal static class WorkshopMediaChild
     /// across a stop request. A stalled producer cannot hold the other pipe or cancellation hostage.
     /// </summary>
     internal static async Task DrainAsync(IPeer peer, Stream output, long outputLimit, Stream diagnostics,
-        long diagnosticLimit, CancellationToken token)
+        long diagnosticLimit, CancellationToken token, Custody custody)
     {
         try
         {
@@ -91,8 +124,8 @@ internal static class WorkshopMediaChild
             // Separate from the expired work token. Leave most of the permit reserve for normal player exit.
             bool exited;
             try { exited = peer.WaitForExit(2000); }
-            catch (Exception wait) { throw new UnresolvedException(peer.Identity, new AggregateException(cause, wait)); }
-            if (!exited) throw new UnresolvedException(peer.Identity, cause);
+            catch (Exception wait) { throw custody.Unresolved(peer.Identity, new AggregateException(cause, wait)); }
+            if (!exited) throw custody.Unresolved(peer.Identity, cause);
             throw;
         }
         token.ThrowIfCancellationRequested();
