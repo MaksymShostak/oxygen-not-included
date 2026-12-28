@@ -21,13 +21,13 @@ public sealed class WorkshopMediaRecoveryTests
         internal bool Running;
         internal void CheckClosed() { if (Running) throw new InvalidOperationException(); }
 
-        internal Profile()
+        internal Profile(bool withOptions = true)
         {
             Paths = new(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
-            Directory.CreateDirectory(Path.GetDirectoryName(Options)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(withOptions ? Options : Registry)!);
             Directory.CreateDirectory(Paths.PersistentData);
             File.WriteAllText(Registry, "choices");
-            File.WriteAllText(Options, "original");
+            if (withOptions) File.WriteAllText(Options, "original");
         }
 
         public void Dispose() => temp.Dispose();
@@ -243,6 +243,49 @@ public sealed class WorkshopMediaRecoveryTests
             retry.Reconcile(Verified);
         }
         RetailAttemptLease.RequireIdle(p.Lease);
+    }
+
+    [Test]
+    public async Task Stage_MissingOptionsParentRefusesBeforePreparingOrRegisteringIntent()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile(withOptions: false);
+        string config = Path.Combine(p.Paths.KleiRoot, "mods", "config");
+        using var guard = Recovery.Begin(p.Paths, p.CheckClosed);
+        await Assert.That(Directory.Exists(config)).IsFalse();
+        byte[] record = File.ReadAllBytes(p.Record);
+
+        var error = await Assert.That(() => guard.Stage(MediaFile.Options, null, [1])).Throws<DirectoryNotFoundException>();
+        await Assert.That(error!.Message).Contains("Options");
+        await Assert.That(error.Message).Contains("parent directory");
+        await Assert.That(File.Exists(Path.Combine(p.Root(guard.AttemptId), "Options.new"))).IsFalse();
+        await Assert.That(File.ReadAllBytes(p.Record).SequenceEqual(record)).IsTrue();
+        await Assert.That(Directory.Exists(config)).IsFalse();
+
+        guard.Stage(MediaFile.PlayerLog, null, [2]);
+        await Assert.That(File.ReadAllBytes(p.Log)).IsEquivalentTo(new byte[] { 2 });
+        guard.Reconcile(Verified);
+        await Assert.That(File.Exists(p.Log)).IsFalse();
+        await Assert.That(Directory.Exists(config)).IsFalse();
+    }
+
+    [Test]
+    public async Task Stage_AbsentOptionsInExistingDirectoryRestoresOnlyTheCreatedFile()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile(withOptions: false);
+        string parent = Path.GetDirectoryName(p.Options)!;
+        Directory.CreateDirectory(parent);
+        string sibling = Path.Combine(parent, "sibling.txt");
+        File.WriteAllText(sibling, "keep");
+        using var guard = Recovery.Begin(p.Paths, p.CheckClosed);
+        await Assert.That(File.Exists(p.Options)).IsFalse();
+        guard.Stage(MediaFile.Options, null, [1]);
+        await Assert.That(File.ReadAllBytes(p.Options)).IsEquivalentTo(new byte[] { 1 });
+        guard.Reconcile(Verified);
+        await Assert.That(File.Exists(p.Options)).IsFalse();
+        await Assert.That(Directory.Exists(parent)).IsTrue();
+        await Assert.That(File.ReadAllText(sibling)).IsEqualTo("keep");
     }
 
     [Test]

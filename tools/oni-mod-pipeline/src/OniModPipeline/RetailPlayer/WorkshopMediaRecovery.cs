@@ -215,7 +215,10 @@ internal sealed partial class RetailAttemptLease
             }
         }
 
-        /// <summary>Apply a single approved byte transition per role. Null means initial absence, never removal.</summary>
+        /// <summary>
+        /// Apply a single approved byte transition per role. Null means initial absence, never removal.
+        /// Creation requires an existing parent directory because recovery owns only the file.
+        /// </summary>
         internal void Stage(MediaFile role, byte[]? before, byte[] after)
         {
             var rows = Load();
@@ -232,6 +235,8 @@ internal sealed partial class RetailAttemptLease
             MediaFileStamp expected;
             if (row.Original == null)
             {
+                if (!Directory.Exists(Path.GetDirectoryName(row.Path)))
+                    throw new DirectoryNotFoundException($"Cannot stage {role}. Verify that its parent directory exists and is accessible before staging.");
                 expected = WritePrivate(prepared, source);
                 if (expected.Sha256 != sha) throw new InvalidDataException();
             }
