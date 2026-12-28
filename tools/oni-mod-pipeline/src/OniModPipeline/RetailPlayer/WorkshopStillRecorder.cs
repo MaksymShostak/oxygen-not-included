@@ -1,8 +1,6 @@
-using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.Text.Json;
-using MaksymShostak.OniModPipeline.Processes;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -35,7 +33,6 @@ internal static class WorkshopStillRecorder
         WorkshopCaptureLifetime lifetime)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        CancellationToken token = lifetime.Token;
         Check();
         int width = window.Width, height = window.Height;
         var layout = new Layout(width, height, minimum, maximum);
@@ -105,14 +102,12 @@ internal static class WorkshopStillRecorder
         async Task<string> RunAsync(string program, string[] arguments)
         {
             Check();
-            // The Windows child environment omits null-valued entries. Empty FFREPORT would enable logging.
-            var environment = new Dictionary<string, string> { ["FFREPORT"] = null! };
-            var result = await new ExternalProcessRunner().RunAsync(new ProcessRequest(program, arguments, tools,
-                environment, OutputLimitCharacters: TextLimit), token);
+            using var output = new MemoryStream();
+            string error = await WorkshopMediaChild.RunAsync(program, arguments, output, TextLimit, TextLimit, lifetime);
             Check();
-            if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.StandardError))
+            if (!string.IsNullOrWhiteSpace(error))
                 throw new InvalidDataException("Workshop still readback failed.");
-            return result.StandardOutput;
+            return System.Text.Encoding.UTF8.GetString(output.ToArray());
         }
     }
 
@@ -269,59 +264,11 @@ internal static class WorkshopStillRecorder
         if (!ended) throw new InvalidDataException("Workshop still encoder did not settle.");
     }
 
-    // Only the capture transport is binary. Never feed an image to ExternalProcessRunner's text readers.
     private static async Task EncodeAsync(string encoder, ulong handle, FileStream output, long limit,
         WorkshopCaptureLifetime lifetime)
     {
-        var start = new ProcessStartInfo(encoder)
-        {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(encoder)!,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        start.Environment.Remove("FFREPORT");
-        foreach (string arg in CaptureArguments(handle)) start.ArgumentList.Add(arg);
-        CancellationToken token = lifetime.Token;
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        using var progress = new MemoryStream();
-        lifetime.Check();
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Workshop recorder did not start.");
-        var image = CopyAsync(process.StandardOutput.BaseStream, output, limit);
-        var status = CopyAsync(process.StandardError.BaseStream, progress, TextLimit);
-        try
-        {
-            await process.WaitForExitAsync(stop.Token);
-        }
-        finally
-        {
-            // A pipe or disk error can block the encoder before exit. Join both readers before releasing files.
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) when (process.HasExited) { }
-            await process.WaitForExitAsync(CancellationToken.None);
-            await Task.WhenAll(image, status);
-        }
-        token.ThrowIfCancellationRequested();
-        if (process.ExitCode != 0) throw new InvalidDataException("Workshop still encoder failed.");
-        RequireProgress(System.Text.Encoding.UTF8.GetString(progress.ToArray()), output.Length);
-
-        async Task CopyAsync(Stream from, Stream to, long remaining)
-        {
-            try
-            {
-                byte[] buffer = new byte[16384];
-                int read;
-                while ((read = await from.ReadAsync(buffer, token)) != 0)
-                {
-                    if (read > remaining) throw new InvalidDataException("Excessive workshop recorder output.");
-                    remaining -= read;
-                    await to.WriteAsync(buffer.AsMemory(0, read), token);
-                }
-            }
-            catch
-            {
-                // Only the waiter owns process termination, even when both pipes fail concurrently.
-                stop.Cancel();
-                throw;
-            }
-        }
+        string progress = await WorkshopMediaChild.RunAsync(encoder, CaptureArguments(handle), output,
+            limit, TextLimit, lifetime);
+        RequireProgress(progress, output.Length);
     }
 }

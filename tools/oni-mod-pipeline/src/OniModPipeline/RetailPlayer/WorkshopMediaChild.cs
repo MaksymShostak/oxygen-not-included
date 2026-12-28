@@ -1,0 +1,156 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using MaksymShostak.OniModPipeline.Processes;
+
+namespace MaksymShostak.OniModPipeline.RetailPlayer;
+
+/// <summary>One finite Windows encoder or probe. The caller owns the destination until settlement.</summary>
+internal static class WorkshopMediaChild
+{
+    internal interface IPeer
+    {
+        string Identity { get; }
+        int ExitCode { get; }
+        // Single consumer. Return -1 at EOF, zero while idle, otherwise the available chunk.
+        int ReadAvailable(bool error, byte[] buffer);
+        bool WaitForExit(int milliseconds);
+        void Kill();
+    }
+
+    /// <summary>Exit unknown. Preserve the spent attempt and verify identity and exit before recovery.</summary>
+    internal sealed class UnresolvedException(string identity, Exception cause)
+        : IOException($"Workshop child exit unconfirmed ({identity}). Reconcile before recovery.", cause)
+    {
+        internal string Identity => identity;
+    }
+
+    internal static async Task<string> RunAsync(string program, string[] arguments, Stream output,
+        long outputLimit, int diagnosticLimit, WorkshopCaptureLifetime lifetime)
+    {
+        // FFREPORT enables a file even if empty. Remove it for both encoder and readback.
+        var request = new ProcessRequest(program, arguments, Path.GetDirectoryName(program)!,
+            new Dictionary<string, string>());
+        var start = ExternalProcessRunner.CreateStartInfo(request, lifetime.Token);
+        start.Environment.Remove("FFREPORT");
+        using var diagnostics = new MemoryStream();
+        using var process = new Process { StartInfo = start };
+        using var peer = new WindowsPeer(process);
+        lifetime.Check();
+        if (!process.Start()) throw new InvalidOperationException("Workshop recorder did not start.");
+        await DrainAsync(peer, output, outputLimit, diagnostics, diagnosticLimit, lifetime.Token);
+        lifetime.Check();
+        return System.Text.Encoding.UTF8.GetString(diagnostics.ToArray());
+    }
+
+    /// <summary>
+    /// Alternate pipes, including after process exit. Never leave a read or output write running
+    /// across a stop request. A stalled producer cannot hold the other pipe or cancellation hostage.
+    /// </summary>
+    internal static async Task DrainAsync(IPeer peer, Stream output, long outputLimit, Stream diagnostics,
+        long diagnosticLimit, CancellationToken token)
+    {
+        try
+        {
+            byte[] buffer = new byte[16384];
+            int image = 0, status = 0;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                if (image >= 0)
+                {
+                    image = await PumpAsync(false, output, outputLimit);
+                    if (image > 0) outputLimit -= image;
+                }
+                token.ThrowIfCancellationRequested();
+                if (status >= 0)
+                {
+                    status = await PumpAsync(true, diagnostics, diagnosticLimit);
+                    if (status > 0) diagnosticLimit -= status;
+                }
+                token.ThrowIfCancellationRequested();
+                if (image < 0 && status < 0 && peer.WaitForExit(0)) break;
+                if (image <= 0 && status <= 0) await Task.Delay(2, token);
+            }
+
+            async ValueTask<int> PumpAsync(bool error, Stream target, long remaining)
+            {
+                int count = peer.ReadAvailable(error, buffer);
+                if (count > remaining) throw new InvalidDataException("Excessive workshop recorder output.");
+                if (count > 0) await target.WriteAsync(buffer.AsMemory(0, count), token);
+                return count;
+            }
+        }
+        catch (Exception failure)
+        {
+            Exception cause = failure;
+            try { peer.Kill(); }
+            catch (Exception stop) { cause = new AggregateException(failure, stop); }
+
+            // Separate from the expired work token. Leave most of the permit reserve for normal player exit.
+            bool exited;
+            try { exited = peer.WaitForExit(2000); }
+            catch (Exception wait) { throw new UnresolvedException(peer.Identity, new AggregateException(cause, wait)); }
+            if (!exited) throw new UnresolvedException(peer.Identity, cause);
+            throw;
+        }
+        token.ThrowIfCancellationRequested();
+        if (peer.ExitCode != 0) throw new InvalidDataException("Workshop recorder or probe failed.");
+    }
+
+    private sealed class WindowsPeer(Process process) : IPeer, IDisposable
+    {
+        private StreamReader? stdout, stderr;
+        public int ExitCode => process.ExitCode;
+        public bool WaitForExit(int milliseconds) => process.WaitForExit(milliseconds);
+        // Process.Start retains the original Windows handle. Never enumerate or reacquire by PID.
+        public void Kill() => process.Kill();
+
+        public string Identity
+        {
+            get
+            {
+                string identity = $"{process.StartInfo.FileName} PID {process.Id}";
+                try { return $"{identity} created {process.StartTime.ToUniversalTime():O}"; }
+                catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+                {
+                    return identity + " (creation time unavailable)";
+                }
+            }
+        }
+
+        public int ReadAvailable(bool error, byte[] buffer)
+        {
+            Stream pipe = (error ? stderr ??= process.StandardError : stdout ??= process.StandardOutput).BaseStream;
+            SafeHandle handle = pipe switch
+            {
+                FileStream file => file.SafeFileHandle,
+                PipeStream stream => stream.SafePipeHandle,
+                _ => throw new IOException("Unsupported workshop process pipe.")
+            };
+            // These are exclusive anonymous byte pipes. No competing or outstanding I/O on either
+            // handle, so the peek cannot queue behind a blocked read or lose bytes to another reader.
+            if (!PeekNamedPipe(handle, 0, 0, 0, out uint available, 0))
+            {
+                int code = Marshal.GetLastPInvokeError();
+                if (code == 109) return -1; // ERROR_BROKEN_PIPE
+                throw new Win32Exception(code);
+            }
+            if (available == 0) return 0;
+            // A byte pipe returns the available prefix. Use the full buffer to avoid file read-ahead.
+            int read = pipe.Read(buffer, 0, buffer.Length);
+            return read == 0 ? -1 : read;
+        }
+
+        public void Dispose()
+        {
+            stdout?.Dispose();
+            stderr?.Dispose();
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool PeekNamedPipe(SafeHandle pipe, nint buffer, uint size,
+            nint read, out uint available, nint remaining);
+    }
+}

@@ -5,9 +5,8 @@ namespace MaksymShostak.OniModPipeline.Processes;
 
 internal sealed class ExternalProcessRunner : IExternalProcessRunner
 {
-    public async Task<ProcessResult> RunAsync(
-        ProcessRequest request,
-        CancellationToken cancellationToken)
+    /// <summary>Share direct argument passing and redirection with finite binary media commands.</summary>
+    internal static ProcessStartInfo CreateStartInfo(ProcessRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.FileName);
@@ -43,6 +42,14 @@ internal sealed class ExternalProcessRunner : IExternalProcessRunner
             startInfo.Environment[pair.Key] = pair.Value;
         }
 
+        return startInfo;
+    }
+
+    public async Task<ProcessResult> RunAsync(
+        ProcessRequest request,
+        CancellationToken cancellationToken)
+    {
+        var startInfo = CreateStartInfo(request, cancellationToken);
         using var process = new Process { StartInfo = startInfo };
         if (!process.Start())
         {
