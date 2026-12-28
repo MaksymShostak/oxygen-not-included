@@ -245,6 +245,12 @@ public sealed class WorkshopMediaInputTests
     [Arguments("alias", "canonical")]
     [Arguments("inactive", "Steam")]
     [Arguments("pointer", "active save")]
+    [Arguments("prior-pointer", "active save")]
+    [Arguments("alias-pointer", "active save")]
+    [Arguments("device-pointer", "active save")]
+    [Arguments("short-pointer", "active save")]
+    [Arguments("neighbor-pointer", "")]
+    [Arguments("relative-pointer", "")]
     [Arguments("changed-session", "desktop")]
     [Arguments("recorder", "FFmpeg")]
     [Arguments("cloud-without-link", "cloud store")]
@@ -313,8 +319,21 @@ public sealed class WorkshopMediaInputTests
         var saves = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files")).FullName;
         var save = Path.Combine(saves, "personal.sav");
         await File.WriteAllTextAsync(save, "untouched");
+        // A deleted attempt is still an unsafe baseline. Never create the selected target.
+        string oldId = Guid.NewGuid().ToString("N");
+        string oldSave = Path.Combine(paths.LeaseRoot, "attempts", oldId, "colony.sav");
+        string selected = trial switch
+        {
+            "prior-pointer" => oldSave,
+            "alias-pointer" => Path.Combine(paths.LeaseRoot, "other", "..", "ATTEMPTS.", ".", oldId, "colony.sav").Replace('\\', '/'),
+            "device-pointer" => @"\\?\" + oldSave,
+            "short-pointer" => Path.Combine(paths.LeaseRoot, "ATTEMP~1", oldId, "colony.sav"),
+            "neighbor-pointer" => Path.Combine(paths.LeaseRoot, "attempts-old", oldId, "colony.sav"),
+            "relative-pointer" => "personal.sav",
+            _ => save
+        };
         await File.WriteAllTextAsync(paths.ProtectedFile(MediaFile.Preferences),
-            $"strings:\n  {(trial == "pointer" ? "Unknown" : "SaveFilenameKey/")}: '{save}'\nints: {{}}\nfloats: {{}}\n");
+            $"strings:\n  {(trial == "pointer" ? "Unknown" : "SaveFilenameKey/")}: '{selected}'\nints: {{}}\nfloats: {{}}\n");
         int profiles = 0, desktops = 0;
         string recorder = Directory.CreateDirectory(temp.GetPath("recorder")).FullName;
         if (trial == "recorder")
@@ -352,6 +371,8 @@ public sealed class WorkshopMediaInputTests
         await Assert.That(Directory.EnumerateFileSystemEntries(output.Path).Any()).IsFalse();
         await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "alias" ? 0 : 1);
         await Assert.That((result.StandardOutput + result.StandardError).Contains("personal.sav", StringComparison.Ordinal)).IsFalse();
+        await Assert.That((result.StandardOutput + result.StandardError).Contains(oldId, StringComparison.OrdinalIgnoreCase)).IsFalse();
+        if (refusal == "active save") await Assert.That(result.StandardOutput.Contains("Scanning", StringComparison.Ordinal)).IsFalse();
         using var released = File.Open(save, FileMode.Open, FileAccess.Read, FileShare.None);
         if (refusal.Length > 0)
         {

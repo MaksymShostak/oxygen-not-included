@@ -48,7 +48,8 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         output.WriteLine("Read-only Blueprints preflight. Keep this report private.");
         remedy("Select the original single-link QA source outside private attempt storage.");
         var fixture = inputs.Sources.Fixture;
-        if (SmokeWorkspace.Within(fixture.Path, Path.Combine(paths.LeaseRoot, "attempts")))
+        var attempts = Path.Combine(paths.LeaseRoot, "attempts");
+        if (SmokeWorkspace.Within(fixture.Path, attempts))
             throw new InvalidDataException();
         var original = MediaFileStamp.Inspect(fixture.Path);
         if (original == null || !original.Sha256.Equals(fixture.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -76,8 +77,8 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         var files = Enum.GetValues<MediaFile>().ToDictionary(role => role, role => MediaFileStamp.Inspect(paths.ProtectedFile(role)));
         remedy("Verify mods.json registrations for both Local mods and all Spaced Out choices.");
         var activation = WorkshopMediaActivation.Create(ReadOriginal(MediaFile.Registry));
-        remedy("Verify the original active save selection in kplayerprefs.yaml.");
-        WorkshopProfileDeltas.RequireActiveSave(ReadOriginal(MediaFile.Preferences));
+        remedy("Verify the original active save selection in kplayerprefs.yaml is outside private attempt storage.");
+        WorkshopProfileDeltas.RequireActiveSave(ReadOriginal(MediaFile.Preferences), attempts);
         remedy("Close the player and verify stable Unity display preferences.");
         var display = host.Display(RequireClosed);
         string sample = Guid.NewGuid().ToString("N");

@@ -87,10 +87,42 @@ internal static class WorkshopProfileDeltas
     }
 
     /// <summary>Recognize the original active save without reporting or following its private value.</summary>
-    internal static void RequireActiveSave(ReadOnlyMemory<byte> bytes)
+    internal static void RequireActiveSave(ReadOnlyMemory<byte> bytes, string attempts)
     {
-        try { _ = ReadPreferences(bytes); }
+        try
+        {
+            if (!OutsideAttempts(ReadPreferences(bytes).Save, attempts)) throw new InvalidDataException();
+        }
         catch (YamlException) { throw new InvalidDataException("Unrecognized active save preference."); }
+    }
+
+    // Keep this lexical. Windows full-path helpers can probe the filesystem to expand short names.
+    private static bool OutsideAttempts(string save, string attempts)
+    {
+        string path = save.Replace('/', '\\');
+        bool absolute = path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+        if (path.StartsWith('\\') || path.AsSpan(absolute ? 2 : 0).Contains(':')) return false;
+
+        int separator = path.LastIndexOf('\\');
+        if (separator < 0) return true;
+        var parts = new List<string>();
+        foreach (string part in path[..separator].Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                if (parts.Count <= (absolute ? 1 : 0)) return false;
+                parts.RemoveAt(parts.Count - 1);
+                continue;
+            }
+            string name = part.TrimEnd(' ', '.');
+            if (name.Length == 0 || name.Contains('~')) return false;
+            parts.Add(name);
+        }
+
+        if (!absolute) return !parts.Contains("attempts", StringComparer.OrdinalIgnoreCase);
+        string[] root = attempts.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        return !parts.Take(root.Length).SequenceEqual(root, StringComparer.OrdinalIgnoreCase);
     }
 
     private readonly record struct Field(string Table, string Key, bool PlainKey, string Value, bool PlainValue);
