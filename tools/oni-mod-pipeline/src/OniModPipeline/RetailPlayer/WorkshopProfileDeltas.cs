@@ -116,13 +116,28 @@ internal static class WorkshopProfileDeltas
                 continue;
             }
             string name = part.TrimEnd(' ', '.');
-            if (name.Length == 0 || name.Contains('~')) return false;
+            if (name.Length == 0) return false;
             parts.Add(name);
         }
 
-        if (!absolute) return !parts.Contains("attempts", StringComparer.OrdinalIgnoreCase);
+        if (!absolute) return !parts.Any(part => part.Contains('~') || part.Equals("attempts", StringComparison.OrdinalIgnoreCase));
+
+        // Only a mismatch that survives traversal rules out the private prefix.
         string[] root = attempts.Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        return !parts.Take(root.Length).SequenceEqual(root, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < Math.Min(parts.Count, root.Length); i++)
+        {
+            if (parts[i].Equals(root[i], StringComparison.OrdinalIgnoreCase)) continue;
+            return !CouldBeShortAlias(parts[i]);
+        }
+        return parts.Count < root.Length;
+    }
+
+    private static bool CouldBeShortAlias(string name)
+    {
+        if (!name.Contains('~') || name.Contains(' ')) return false;
+        int dot = name.IndexOf('.');
+        return dot < 0 ? name.Length <= 8
+            : dot is >= 1 and <= 8 && dot == name.LastIndexOf('.') && name.Length - dot - 1 <= 3;
     }
 
     private readonly record struct Field(string Table, string Key, bool PlainKey, string Value, bool PlainValue);

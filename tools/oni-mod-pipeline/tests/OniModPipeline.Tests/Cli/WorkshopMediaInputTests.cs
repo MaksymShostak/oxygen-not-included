@@ -250,6 +250,12 @@ public sealed class WorkshopMediaInputTests
     [Arguments("device-pointer", "active save")]
     [Arguments("short-pointer", "active save")]
     [Arguments("neighbor-pointer", "")]
+    [Arguments("tilde-neighbor-pointer", "")]
+    [Arguments("tilde-sibling-pointer", "")]
+    [Arguments("tilde-prefix-neighbor-pointer", "")]
+    [Arguments("tilde-prefix-pointer", "active save")]
+    [Arguments("relative-tilde-pointer", "active save")]
+    [Arguments("return-to-attempts-pointer", "active save")]
     [Arguments("relative-pointer", "")]
     [Arguments("changed-session", "desktop")]
     [Arguments("recorder", "FFmpeg")]
@@ -272,7 +278,8 @@ public sealed class WorkshopMediaInputTests
         using var temp = new TemporaryDirectory();
         using var output = new TemporaryDirectory();
         var inputs = await PrepareSourcesAsync(temp, candidate, provenance, "valid");
-        var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
+        string local = trial is "tilde-prefix-neighbor-pointer" or "tilde-prefix-pointer" ? "Local~1" : "Local";
+        var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath(local));
         using var external = new TemporaryDirectory();
         string alternate = external.GetPath("alternate.sav");
         if (trial == "linked-fixture")
@@ -349,12 +356,17 @@ public sealed class WorkshopMediaInputTests
         string oldSave = Path.Combine(paths.LeaseRoot, "attempts", oldId, "colony.sav");
         string selected = trial switch
         {
-            "prior-pointer" => oldSave,
+            "prior-pointer" or "tilde-prefix-pointer" => oldSave,
             "redirected-pointer" or "late-redirect" => physicalSave,
             "alias-pointer" => Path.Combine(paths.LeaseRoot, "other", "..", "ATTEMPTS.", ".", oldId, "colony.sav").Replace('\\', '/'),
             "device-pointer" => @"\\?\" + oldSave,
             "short-pointer" => Path.Combine(paths.LeaseRoot, "ATTEMP~1", oldId, "colony.sav"),
-            "neighbor-pointer" => Path.Combine(paths.LeaseRoot, "attempts-old", oldId, "colony.sav"),
+            "neighbor-pointer" or "tilde-prefix-neighbor-pointer" => Path.Combine(paths.LeaseRoot, "attempts-old", oldId, "colony.sav"),
+            "tilde-neighbor-pointer" => Path.Combine(paths.LeaseRoot, "attempts-old", "Campaign~Winter", "colony.sav"),
+            "tilde-sibling-pointer" => Path.Combine(paths.LeaseRoot, "Campaign~Winter", "colony.sav"),
+            "relative-tilde-pointer" => Path.Combine("Campaign~Winter", "colony.sav"),
+            "return-to-attempts-pointer" => Path.Combine(paths.LeaseRoot, "attempts-old", "Campaign~Winter",
+                "..", "..", "attempts", oldId, "colony.sav"),
             "relative-pointer" => "personal.sav",
             _ => save
         };
@@ -405,6 +417,7 @@ public sealed class WorkshopMediaInputTests
         await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "alias" ? 0 : 1);
         await Assert.That((result.StandardOutput + result.StandardError).Contains("personal.sav", StringComparison.Ordinal)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains(oldId, StringComparison.OrdinalIgnoreCase)).IsFalse();
+        await Assert.That((result.StandardOutput + result.StandardError).Contains("Campaign~Winter", StringComparison.OrdinalIgnoreCase)).IsFalse();
         if (refusal == "active save") await Assert.That(result.StandardOutput.Contains("Scanning", StringComparison.Ordinal)).IsFalse();
         using var released = File.Open(save, FileMode.Open, FileAccess.Read, FileShare.None);
         if (refusal.Length > 0)
