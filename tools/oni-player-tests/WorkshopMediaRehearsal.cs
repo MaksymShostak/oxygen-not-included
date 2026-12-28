@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -73,6 +74,10 @@ namespace OniPlayerTests
         private ClusterManager? cluster;
         private SpeedControlScreen? speed;
         private int world;
+        private Assembly product = null!;
+        private WorkshopBinView? view;
+        private int step = 3;
+        private bool rendering, preparing, quitting;
         private long timeBits, generation;
         private static string LocalData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
@@ -117,16 +122,18 @@ namespace OniPlayerTests
                     case Phase.Held:
                         // Never let an outstanding pipe read hide a transient change of scene or simulation state.
                         RequireHeld();
-                        if (request.IsCompleted) Receive(request.GetAwaiter().GetResult());
+                        if (!rendering && request.IsCompleted) Receive(request.GetAwaiter().GetResult());
                         break;
                 }
             }
-            catch (Exception ex)
-            {
-                UnityEngine.Debug.LogWarning("[ONI Player Tests] Media rehearsal refused: " + ex.GetType().Name);
-                try { guard?.Refuse(); }
-                finally { Stop(); }
-            }
+            catch (Exception ex) { Refuse(ex); }
+        }
+
+        private void Refuse(Exception ex)
+        {
+            UnityEngine.Debug.LogWarning("[ONI Player Tests] Media rehearsal refused: " + ex.GetType().Name);
+            try { guard?.Refuse(); }
+            finally { Stop(); }
         }
 
         private void Receive(JObject frame)
@@ -144,7 +151,7 @@ namespace OniPlayerTests
                 request = channel.ExchangeAsync(reply);
                 return;
             }
-            if (!permit.MatchesMediaCommand(frame, session)) throw new InvalidDataException("Unexpected media command.");
+            if (!permit.MatchesMediaCommand(frame, session, step)) throw new InvalidDataException("Unexpected media command.");
             if (phase == Phase.Authorize)
             {
                 session = (string)frame["session"]!;
@@ -153,7 +160,20 @@ namespace OniPlayerTests
             }
             if (phase != Phase.Held) throw new InvalidDataException("Unexpected media transition.");
             RequireHeld();
-            var detached = Observation(true);
+            if ((string?)frame["kind"] != "media-quit")
+            {
+                preparing = step == 5 || step == 9;
+                if (step == 5) view = new WorkshopBinView(product, world, RequireHeld);
+                if (step == 9) view!.BeginSecond();
+                rendering = true;
+                return;
+            }
+            quitting = true;
+            view?.Observe();
+            view?.Dispose();
+            view = null;
+            var detached = Observation("media-detached", step + 1);
+            detached["detached"] = true;
             controls!.Dispose();
             if (!controls.Detached) throw new InvalidOperationException("The media observers did not detach.");
             // The media guard still observes pause and modal transitions after load controls detach.
@@ -161,6 +181,34 @@ namespace OniPlayerTests
             RequireHeld();
             if (!shutdown.Request(channel.SendAsync(detached))) throw new InvalidOperationException("Repeated media quit.");
             Application.Quit();
+        }
+
+        /// <summary>Advance native edits once per completed frame. Keep checking both holds while the host records.</summary>
+        private IEnumerator RenderViews()
+        {
+            var end = new WaitForEndOfFrame();
+            while (enabled && !quitting)
+            {
+                yield return end;
+                if (!enabled || quitting) yield break;
+                try
+                {
+                    RequireHeld();
+                    if (view == null) continue;
+                    if (rendering && preparing && view.Advance()) continue;
+                    var facts = view.Observe();
+                    if (!rendering) continue;
+                    var reply = Observation("media-view", step + 1);
+                    reply["render"] = Time.renderedFrameCount;
+                    reply["shot"] = step < 9 ? "before" : "after";
+                    reply["view"] = facts;
+                    RequireHeld();
+                    request = channel.ExchangeAsync(reply);
+                    step += 2;
+                    rendering = false;
+                }
+                catch (Exception ex) { Refuse(ex); }
+            }
         }
 
         private static void RequireWindowed()
@@ -175,7 +223,7 @@ namespace OniPlayerTests
             RequireWindowed();
             string path = Path.Combine(LocalData, "MaksymShostak", "OniPlayerTests", "attempts", permit.Attempt, "colony.sav");
             SaveReloadFixture.RequireOrdinaryPath(path);
-            var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsLocal && m.IsEnabledForActiveDlc())
+            product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsLocal && m.IsEnabledForActiveDlc())
                 .loaded_mod_data.dlls.Single(a => a.GetName().Name == "DeliveryTemperatureLimit");
             capture = AccessTools.DeclaredMethod(product.GetType("DeliveryTemperatureLimit.DeliveryTemperatureGameSessionHost", true), "TryCaptureCurrent");
             var companion = mods.Single(m => m.staticID == "MaksymShostak.OniPlayerTests" && m.IsLocal && m.IsEnabledForActiveDlc());
@@ -232,7 +280,9 @@ namespace OniPlayerTests
             guard.WatchPause(speed);
             RequireHeld();
             phase = Phase.Held;
-            request = channel.ExchangeAsync(Observation(false));
+            request = channel.ExchangeAsync(Observation("media-held", 4));
+            step = 5;
+            StartCoroutine(RenderViews());
         }
 
         private void RequireHeld()
@@ -250,9 +300,9 @@ namespace OniPlayerTests
                 throw new InvalidOperationException("The media colony lost its verified load pause.");
         }
 
-        private JObject Observation(bool detached)
+        private JObject Observation(string kind, int number)
         {
-            var reply = detached ? permit.MediaEnvelope("media-detached", 6) : permit.MediaEnvelope("media-held", 4);
+            var reply = permit.MediaEnvelope(kind, number);
             reply["session"] = session;
             reply["generation"] = generation;
             reply["world"] = world;
@@ -261,13 +311,14 @@ namespace OniPlayerTests
             reply["frame"] = Time.frameCount;
             reply["paused"] = true;
             reply["modal"] = false;
-            if (detached) reply["detached"] = true;
             return reply;
         }
 
         private void Stop()
         {
             enabled = false;
+            view?.Dispose();
+            view = null;
             controls?.Dispose();
             channel.Dispose();
             Destroy(gameObject);
@@ -275,6 +326,7 @@ namespace OniPlayerTests
 
         private void OnDestroy()
         {
+            view?.Dispose();
             controls?.Dispose();
             channel?.Dispose();
         }

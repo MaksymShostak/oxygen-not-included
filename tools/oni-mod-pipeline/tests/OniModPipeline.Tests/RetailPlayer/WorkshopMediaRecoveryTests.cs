@@ -65,7 +65,7 @@ public sealed class WorkshopMediaRecoveryTests
         await Assert.That(request["kind"]!.GetValue<string>()).IsEqualTo("media-identify");
         var reply = new JsonObject
         {
-            ["schemaVersion"] = 1, ["kind"] = "media-identity", ["mediaProtocol"] = 2, ["step"] = 2,
+            ["schemaVersion"] = 1, ["kind"] = "media-identity", ["mediaProtocol"] = 3, ["step"] = 2,
             ["attemptId"] = owner.AttemptId, ["nonce"] = permit.Nonce, ["scene"] = "blueprints-delivery",
             ["scenario"] = "workshop-media", ["profileScope"] = "shared-profile-workshop-media", ["playerMode"] = "windowed",
             ["fixtureSha256"] = Delivery.Sha256, ["processId"] = 77, ["gameBuild"] = 766861, ["gameSha256"] = hash,
@@ -84,7 +84,7 @@ public sealed class WorkshopMediaRecoveryTests
         Check(reply);
         Action<JsonObject>[] changes =
         [
-            f => f["step"] = 1, f => f["mediaProtocol"] = 1, f => f["nonce"] = "stale",
+            f => f["step"] = 1, f => f["mediaProtocol"] = 2, f => f["mediaProtocol"] = 1, f => f["nonce"] = "stale",
             f => f.Remove("mediaProtocol"), f => f["mediaProtocol"] = "1", f => f["step"] = 3,
             f => f["attemptId"] = "stale", f => f["scene"] = "other", f => f["scenario"] = "smoke",
             f => f["kind"] = "identity", f => f["fixtureSha256"] = new string('b', 64), f => f["processId"] = 76,
@@ -170,6 +170,80 @@ public sealed class WorkshopMediaRecoveryTests
             string? digest = outcome == null ? null : Convert.ToHexString(SHA256.HashData(outcome));
             await Assert.That(() => scene.VerifyExit(code, digest)).Throws<InvalidDataException>();
         }
+        // Each render and confirmation belongs to one session, shot and exact transition.
+        JsonObject Sample(int step)
+        {
+            var sample = held.DeepClone().AsObject();
+            sample["kind"] = "media-view";
+            sample["step"] = step;
+            sample["frame"] = 100 + step;
+            sample["render"] = 50 + step;
+            sample["shot"] = step < 10 ? "before" : "after";
+            sample["view"] = JsonSerializer.SerializeToNode(WorkshopBinEvidenceTests.View(step >= 10));
+            return sample;
+        }
+        void Begin()
+        {
+            scene = Start();
+            held["session"] = JsonSerializer.SerializeToNode(scene.Load())!["session"]!.GetValue<string>();
+            Accept(held);
+        }
+        void View(JsonObject sample) => scene.AcceptView(JsonSerializer.SerializeToElement(sample), 1280, 720);
+        foreach (var change in new Action<JsonObject>[]
+        {
+            f => f["frame"] = 106, f => f["render"] = 56, f => f["shot"] = "after",
+            f => f["session"] = "foreign", f => f["step"] = 6, f => f["game"] = -43,
+            f => f["view"]!["binId"] = 79, f => f["view"]!["viewport"]!["width"] = 1279,
+            f => f["modal"] = true, f => f["paused"] = false, f => f["nonce"] = "foreign"
+        })
+        {
+            Begin();
+            _ = scene.Prepare();
+            View(Sample(6));
+            _ = scene.Confirm();
+            var invalid = Sample(8);
+            change(invalid);
+            await Assert.That(() => View(invalid)).Throws<InvalidDataException>();
+            await Assert.That(() => scene.Prepare()).Throws<InvalidOperationException>();
+        }
+        Begin();
+        _ = scene.Prepare();
+        View(Sample(6));
+        await Assert.That(() => scene.Prepare()).Throws<InvalidOperationException>();
+        Begin();
+        foreach (int step in new[] { 5, 7, 9, 11 })
+        {
+            bool confirm = step is 7 or 11;
+            var command = JsonSerializer.SerializeToNode(confirm ? scene.Confirm() : scene.Prepare())!;
+            await Assert.That(command["step"]!.GetValue<int>()).IsEqualTo(step);
+            await Assert.That(command["kind"]!.GetValue<string>()).IsEqualTo(confirm ? "media-confirm" : "media-prepare");
+            await Assert.That(command["shot"]!.GetValue<string>()).IsEqualTo(step < 9 ? "before" : "after");
+            View(Sample(step + 1));
+        }
+        await Assert.That(JsonSerializer.SerializeToNode(scene.Quit())!["step"]!.GetValue<int>()).IsEqualTo(13);
+        detached["session"] = held["session"]!.DeepClone();
+        detached["step"] = 14;
+        detached["frame"] = 114;
+        scene.AcceptDetached(JsonSerializer.SerializeToElement(detached));
+        var take = scene.VerifyExit(0, Convert.ToHexString(SHA256.HashData(new byte[] { 1 })));
+        await Assert.That(take!.Views.Length).IsEqualTo(4);
+        await Assert.That(take.Session).IsEqualTo(held["session"]!.GetValue<string>());
+        await Assert.That(take.Views[3].Frame).IsEqualTo(112);
+        await Assert.That(take.Views[3].Render).IsEqualTo(62);
+        var facts = JsonSerializer.Serialize(take);
+        await Assert.That(facts.Contains(permit.Nonce, StringComparison.Ordinal)).IsFalse();
+        await Assert.That(facts.Contains("kleiRoot", StringComparison.OrdinalIgnoreCase)).IsFalse();
+
+        // A failed recorder can still settle the owned peer, but cannot yield a take.
+        Begin();
+        _ = scene.Prepare();
+        View(Sample(6));
+        await Assert.That(scene.CanQuit).IsTrue();
+        await Assert.That(JsonSerializer.SerializeToNode(scene.Quit())!["step"]!.GetValue<int>()).IsEqualTo(7);
+        detached["session"] = held["session"]!.DeepClone();
+        detached["step"] = 8;
+        scene.AcceptDetached(JsonSerializer.SerializeToElement(detached));
+        await Assert.That(scene.VerifyExit(0, Convert.ToHexString(SHA256.HashData(new byte[] { 1 })))).IsNull();
         owner.RevokeMedia();
     }
 
@@ -242,7 +316,7 @@ public sealed class WorkshopMediaRecoveryTests
         using (File.Open(p.Record, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             if (path == "finally")
-                await ExpectBlockedRegistrationRenameAsync(() => owner.RehearseMediaAsync(inputs, new CancellationToken(true)));
+                await ExpectBlockedRegistrationRenameAsync(() => owner.RehearseMediaAsync(inputs, "", "", new CancellationToken(true)));
             else ExpectBlockedRegistrationRename(path == "dispose" ? owner.Dispose : owner.RevokeMedia);
             await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(armed);
             await Assert.That(SharingDenied(backup, FileAccess.Write)).IsTrue();
@@ -250,7 +324,8 @@ public sealed class WorkshopMediaRecoveryTests
             await Assert.That(SharingDenied(p.Lease, FileAccess.Write)).IsTrue();
             await Assert.That(() => owner.ArmMedia(fixture, inputs.Sources.Fixture, deadline)).Throws<InvalidOperationException>();
             await Assert.That(() => owner.Reconcile(Verified)).Throws<InvalidOperationException>();
-            await Assert.That(() => owner.RehearseMediaAsync(inputs, CancellationToken.None)).Throws<InvalidOperationException>();
+            await Assert.That(async () => { await owner.RehearseMediaAsync(inputs, "", "", CancellationToken.None); })
+                .Throws<InvalidOperationException>();
             await Assert.That(File.Exists(copy)).IsFalse();
         }
         if (path == "dispose") owner.Dispose();
@@ -412,7 +487,7 @@ public sealed class WorkshopMediaRecoveryTests
         owner.ArmMedia(fixture, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(2));
         using var cancellation = new CancellationTokenSource();
         if (preCancelled) cancellation.Cancel();
-        var pending = owner.RehearseMediaAsync(inputs, cancellation.Token);
+        var pending = owner.RehearseMediaAsync(inputs, "", "", cancellation.Token);
         // The first asynchronous wait is the connection from the player.
         cancellation.Cancel();
         await Assert.That(async () => { await pending; }).Throws<OperationCanceledException>();
@@ -450,7 +525,10 @@ public sealed class WorkshopMediaRecoveryTests
     }
 
     [Test]
-    public async Task MediaPermit_ArmedCrashBlocksLegacyReadersAndResumeOnlyRevokesTheBoundPermit()
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task MediaPermit_ArmedCrashBlocksLegacyReadersAndResumeOnlyRevokesTheBoundPermit(int protocol)
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
         using var p = new Profile();
@@ -476,8 +554,8 @@ public sealed class WorkshopMediaRecoveryTests
         changed["mediaPermit"]!["attemptId"] = Guid.NewGuid().ToString("N");
         File.WriteAllText(p.Record, changed.ToJsonString());
         await Assert.That(() => Recovery.Resume(p.Paths, id, p.CheckClosed)).Throws<InvalidDataException>();
-        // The pre-load-only permit can still be recovered, but cannot enter a protocol-two rehearsal.
-        File.WriteAllText(p.Record, armed.Replace("\"mediaProtocol\":2", "\"mediaProtocol\":1", StringComparison.Ordinal));
+        // Older permits remain readable exclusively for recovery.
+        File.WriteAllText(p.Record, armed.Replace("\"mediaProtocol\":3", $"\"mediaProtocol\":{protocol}", StringComparison.Ordinal));
         using var resumed = Recovery.Resume(p.Paths, id, p.CheckClosed);
         await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
         await Assert.That(() => resumed.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), deadline)).Throws<InvalidOperationException>();

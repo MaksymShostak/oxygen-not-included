@@ -308,7 +308,7 @@ try {
         $media = @{
             state = 'armed'; attemptId = $id; inventorySha256 = 'B' * 64; nonce = 'a' * 64
             scenario = 'workshop-media'; scene = 'blueprints-delivery'; profileScope = 'shared-profile-workshop-media'
-            playerMode = 'windowed'; mediaProtocol = 2; fixtureSha256 = 'c' * 64
+            playerMode = 'windowed'; mediaProtocol = 3; fixtureSha256 = 'c' * 64
             hostProcessId = $process.Id; sessionId = $session
             hostStartedMs = [DateTimeOffset]::new($process.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
             deadlineUtc = [DateTime]::UtcNow.AddMinutes(1).ToString('O')
@@ -326,7 +326,7 @@ try {
             'isolated' { $media.profileScope = 'isolated' }
             'wrong-mode' { $media.playerMode = 'batch' }
             'qa-plan' { $media.storageBinPlan = @{} }
-            'wrong-protocol' { $media.mediaProtocol = 1 }
+            'wrong-protocol' { $media.mediaProtocol = 2 }
             'wrong-scene' { $media.scene = 'blueprints-intervening' }
             'wrong-scenario' { $media.scenario = 'smoke' }
             'bad-digest' { $media.fixtureSha256 = 'x' * 64 }
@@ -339,11 +339,11 @@ try {
         if ($null -eq $permit) { continue }
         $check = $permit.GetType().GetMethod('MatchesMediaRequest', [Reflection.BindingFlags]'Instance,NonPublic')
         $request = @{
-            schemaVersion = 1; kind = 'media-identify'; step = 1; mediaProtocol = 2; scenario = 'workshop-media'
+            schemaVersion = 1; kind = 'media-identify'; step = 1; mediaProtocol = 3; scenario = 'workshop-media'
             scene = 'blueprints-delivery'; attemptId = $id; nonce = 'a' * 64; fixtureSha256 = 'c' * 64
             profileScope = 'shared-profile-workshop-media'; playerMode = 'windowed'
         }
-        foreach ($change in @{}, @{step=2}, @{kind='load'}, @{mediaProtocol=1}, @{fixtureSha256='d' * 64},
+        foreach ($change in @{}, @{step=2}, @{kind='load'}, @{mediaProtocol=2}, @{mediaProtocol=1}, @{fixtureSha256='d' * 64},
             @{nonce='e' * 64}, @{attemptId='stale'}, @{scene='other'}, @{savePlan=@{}}) {
             $frame = $request.Clone()
             foreach ($key in $change.Keys) { $frame[$key] = $change[$key] }
@@ -352,19 +352,37 @@ try {
         }
         $command = $permit.GetType().GetMethod('MatchesMediaCommand', [Reflection.BindingFlags]'Instance,NonPublic')
         $request.session = [Guid]::NewGuid().ToString('N')
-        foreach ($step in 3, 5) {
+        foreach ($step in 3, 5, 7, 9, 11, 13) {
             $request.step = $step
-            $request.kind = if ($step -eq 3) { 'media-load' } else { 'media-quit' }
+            $request.kind = switch ($step) {
+                3 { 'media-load' }
+                13 { 'media-quit' }
+                { $_ -in 5, 9 } { 'media-prepare' }
+                { $_ -in 7, 11 } { 'media-confirm' }
+            }
+            if ($step -in 5, 7, 9, 11) {
+                $request.shot = if ($step -lt 9) { 'before' } else { 'after' }
+            } else { $request.Remove('shot') }
             foreach ($change in @{}, @{session=''}, @{session=$id}, @{kind='quit'}, @{step=4}, @{step="$step"},
-                @{mediaProtocol=1}, @{scenario='smoke'}, @{scene='other'}, @{nonce='wrong'}, @{path='foreign.sav'}) {
+                @{shot='foreign'}, @{mediaProtocol=2}, @{mediaProtocol=1}, @{scenario='smoke'}, @{scene='other'}, @{nonce='wrong'}, @{path='foreign.sav'}) {
                 $frame = $request.Clone()
                 foreach ($key in $change.Keys) { $frame[$key] = $change[$key] }
                 $json = [Newtonsoft.Json.Linq.JObject]::Parse(($frame | ConvertTo-Json -Compress))
-                $expectedSession = if ($step -eq 5) { $request.session } else { $null }
-                $argsForCheck = [object[]]::new(2)
+                $expectedSession = if ($step -gt 3) { $request.session } else { $null }
+                $argsForCheck = [object[]]::new(3)
+                $argsForCheck[2] = $step
                 $argsForCheck[0] = $json
                 $argsForCheck[1] = $expectedSession
                 if ($command.Invoke($permit, $argsForCheck) -ne ($change.Count -eq 0)) { throw 'Unexpected media command decision.' }
+            }
+            if ($step -in 5, 7, 9, 11) {
+                $abort = $request.Clone()
+                $abort.Remove('shot')
+                $abort.kind = 'media-quit'
+                $argsForCheck[0] = [Newtonsoft.Json.Linq.JObject]::Parse(($abort | ConvertTo-Json -Compress))
+                if (!$command.Invoke($permit, $argsForCheck)) { throw 'Owned media cleanup was refused.' }
+                $argsForCheck[2] = $step + 2
+                if ($command.Invoke($permit, $argsForCheck)) { throw 'Stale media cleanup was accepted.' }
             }
         }
     }

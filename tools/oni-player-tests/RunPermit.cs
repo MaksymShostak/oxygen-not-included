@@ -140,7 +140,7 @@ namespace OniPlayerTests
                 !(record["mediaPermit"] is JObject media) || media.Count != 14 || (string?)media["state"] != "armed" ||
                 (string?)media["scenario"] != "workshop-media" || (string?)media["scene"] != "blueprints-delivery" ||
                 (string?)media["profileScope"] != "shared-profile-workshop-media" || (string?)media["playerMode"] != "windowed" ||
-                media["mediaProtocol"]?.Type != JTokenType.Integer || (int?)media["mediaProtocol"] != 2 ||
+                media["mediaProtocol"]?.Type != JTokenType.Integer || (int?)media["mediaProtocol"] != 3 ||
                 media["hostProcessId"]?.Type != JTokenType.Integer || media["hostStartedMs"]?.Type != JTokenType.Integer ||
                 media["sessionId"]?.Type != JTokenType.Integer || media["deadlineUtc"]?.Type != JTokenType.Date ||
                 record["attemptId"]?.Type != JTokenType.String || record["inventorySha256"]?.Type != JTokenType.String ||
@@ -166,20 +166,34 @@ namespace OniPlayerTests
             JToken.DeepEquals(request, MediaEnvelope("media-identify", 1));
 
         /// <summary>A fresh host challenge binds one load. Only that challenge can later close the live colony.</summary>
-        internal bool MatchesMediaCommand(JObject request, string? session)
+        internal bool MatchesMediaCommand(JObject request, string? session, int step)
         {
             if (MediaFixture == null || System.DateTime.UtcNow >= DeadlineUtc ||
                 request["session"]?.Type != JTokenType.String || !(request["session"]!.Value<string>() is string challenge) ||
                 !Guid.TryParseExact(challenge, "N", out var guid) || guid == Guid.Empty || guid.ToString("N") != challenge ||
                 challenge == Attempt) return false;
-            var expected = session == null ? MediaEnvelope("media-load", 3) : MediaEnvelope("media-quit", 5);
+            if ((session == null) != (step == 3)) return false;
+            JObject expected;
+            if (step == 3) expected = MediaEnvelope("media-load", step);
+            else if (step == 5 || step == 7 || step == 9 || step == 11 || step == 13)
+            {
+                // Capture errors can close a still-owned scene instead of advancing the shot.
+                if (request["kind"]?.Value<string>() == "media-quit") expected = MediaEnvelope("media-quit", step);
+                else
+                {
+                    if (step == 13) return false;
+                    expected = MediaEnvelope(step == 5 || step == 9 ? "media-prepare" : "media-confirm", step);
+                    expected["shot"] = step < 9 ? "before" : "after";
+                }
+            }
+            else return false;
             expected["session"] = session ?? challenge;
             return JToken.DeepEquals(request, expected);
         }
 
         internal JObject MediaEnvelope(string kind, int step) => new JObject
         {
-            ["schemaVersion"] = 1, ["kind"] = kind, ["step"] = step, ["mediaProtocol"] = 2,
+            ["schemaVersion"] = 1, ["kind"] = kind, ["step"] = step, ["mediaProtocol"] = 3,
             ["attemptId"] = Attempt, ["nonce"] = Nonce, ["scenario"] = Scenario, ["scene"] = "blueprints-delivery",
             ["profileScope"] = Scope, ["playerMode"] = PlayerMode, ["fixtureSha256"] = MediaFixture
         };
