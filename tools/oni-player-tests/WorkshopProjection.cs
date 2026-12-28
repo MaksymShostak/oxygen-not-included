@@ -32,9 +32,11 @@ namespace OniPlayerTests
 
         private static void Within(Rect inner, Rect outer)
         {
+            WorkshopFrame.RequireFinite(inner.xMin, inner.yMin, inner.xMax, inner.yMax);
+            WorkshopFrame.RequireFinite(outer.xMin, outer.yMin, outer.xMax, outer.yMax);
             if (!(inner.xMin >= outer.xMin && inner.yMin >= outer.yMin &&
                   inner.xMax <= outer.xMax && inner.yMax <= outer.yMax))
-                throw new InvalidOperationException("A mask or control clips the Workshop view.");
+                throw new WorkshopLayoutPending("A mask or control clips the Workshop view.");
         }
 
         private static void CheckMasks(RectTransform child, Rect bounds)
@@ -55,18 +57,27 @@ namespace OniPlayerTests
             return new JObject { ["x"] = p.x, ["y"] = p.y, ["width"] = p.width, ["height"] = p.height };
         }
 
-        /// <summary>Check the rendered glyphs, including TMP's optional trailing zero-width input sentinel.</summary>
-        internal static string Read(TMP_Text label, string expected, RectTransform container)
+        /// <summary>Validate all bindings before allowing any unfinished mesh to defer a sample.</summary>
+        internal static TMP_Text RequireLabel(TMP_Text label, string expected, RectTransform container)
         {
-            if (label == null || !label.isActiveAndEnabled || label.canvasRenderer.cull ||
-                !(label.canvasRenderer.GetInheritedAlpha() > 0) || label.color.a == 0 ||
-                label.isTextTruncated || label.isTextOverflowing || label.text.TrimEnd('\u200B') != expected ||
-                label.textInfo.characterCount < expected.Length)
-                throw new InvalidOperationException("Missing, stale or clipped Workshop text.");
+            if (label == null || !label.isActiveAndEnabled || !label.transform.IsChildOf(container) ||
+                !(label.canvasRenderer.GetInheritedAlpha() > 0) || label.color.a == 0)
+                throw new InvalidOperationException("Missing or hidden Workshop text.");
+            WorkshopFrame.RequireText(label.text, expected);
+            return label;
+        }
+
+        /// <summary>Check the validated text against TMP's rendered mesh, allowing the trailing input sentinel.</summary>
+        internal static string Read(TMP_Text label, RectTransform container)
+        {
+            string expected = label.text.TrimEnd('\u200B');
+            if (label.canvasRenderer.cull || label.isTextTruncated || label.isTextOverflowing ||
+                label.textInfo == null || label.textInfo.characterCount < expected.Length)
+                throw new WorkshopLayoutPending("Stale or clipped Workshop text.");
             var rect = label.rectTransform;
             for (int i = expected.Length; i < label.textInfo.characterCount; i++)
                 if (label.textInfo.characterInfo[i].character != '\u200B')
-                    throw new InvalidOperationException("Stale trailing Workshop glyphs.");
+                    throw new WorkshopLayoutPending("Stale trailing Workshop glyphs.");
             var camera = CanvasCamera(rect);
             var bounds = Project(container);
             Vector2 min = bounds.max, max = bounds.min;
@@ -74,7 +85,7 @@ namespace OniPlayerTests
             {
                 var glyph = label.textInfo.characterInfo[i];
                 if (glyph.character != expected[i] || (!char.IsWhiteSpace(glyph.character) && !glyph.isVisible))
-                    throw new InvalidOperationException("The rendered Workshop glyphs changed.");
+                    throw new WorkshopLayoutPending("The rendered Workshop glyphs changed.");
                 if (!glyph.isVisible) continue;
                 var a = RectTransformUtility.WorldToScreenPoint(camera, rect.TransformPoint(glyph.bottomLeft));
                 var b = RectTransformUtility.WorldToScreenPoint(camera, rect.TransformPoint(glyph.topRight));
@@ -83,7 +94,7 @@ namespace OniPlayerTests
                 max = Vector2.Max(max, b);
             }
             CheckMasks(rect, Rect.MinMaxRect(min.x, min.y, max.x, max.y));
-            return label.text.TrimEnd('\u200B');
+            return expected;
         }
     }
 }

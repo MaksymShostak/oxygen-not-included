@@ -106,7 +106,7 @@ namespace OniPlayerTests
                 !widget.transform.IsChildOf(details.transform) || !ReferenceEquals(Field<Component>("target"), limit) ||
                 !Current(low, lowScreen, "lowField") || !Current(high, highScreen, "highField") ||
                 low == high || lowLabel == null || highLabel == null ||
-                !lowLabel.transform.IsChildOf(widget.transform) || !highLabel.transform.IsChildOf(widget.transform))
+                !ReferenceEquals(lowLabel, Label("LowLabel")) || !ReferenceEquals(highLabel, Label("HighLabel")))
                 throw new InvalidOperationException("The selected bin no longer owns these live editors.");
             var help = Field<Component>("helpScreen");
             if ((bool)AccessTools.Property(help.GetType(), "IsHelpVisible").GetValue(help)!)
@@ -207,10 +207,10 @@ namespace OniPlayerTests
 
         private bool Sample()
         {
-            if (!controller.isTargetPosSet)
-                return frame.Sample(Time.renderedFrameCount, Facts().ToString(Formatting.None));
-            frame = new WorkshopFrame();
-            return false;
+            string? facts;
+            try { facts = Facts()?.ToString(Formatting.None); }
+            catch (WorkshopLayoutPending) { facts = null; }
+            return frame.Sample(Time.renderedFrameCount, facts);
         }
 
         private JObject CameraFacts()
@@ -230,27 +230,37 @@ namespace OniPlayerTests
                 throw new InvalidOperationException("The original bin framing changed.");
         }
 
-        private string Unit(string field, string suffix) => WorkshopProjection.Read(
+        private TMP_Text Unit(string field, string suffix) => WorkshopProjection.RequireLabel(
             Field<GameObject>(field).GetComponentsInChildren<TMP_Text>(false).Single(), suffix, (RectTransform)widget.transform);
 
-        private JObject Facts()
+        private JObject? Facts()
         {
             RequireReleased();
             string suffix = GameUtil.GetTemperatureUnitSuffix().Trim();
-            if ((suffix != "\u00B0C" && suffix != "\u00BAC") || Low != (second ? 223 : 243) || High != (second ? 278 : 293) ||
-                low.text != (second ? "-50" : "-30") || high.text != (second ? "5" : "20"))
-                throw new InvalidOperationException("Unexpected Celsius values or committed Kelvin bounds.");
+            if (suffix != "\u00B0C" && suffix != "\u00BAC")
+                throw new InvalidOperationException("Unexpected temperature unit.");
+            WorkshopFrame.RequireRange(second, Low, High, low.text, high.text);
             var panel = (RectTransform)widget.transform;
+            var lowRect = (RectTransform)low.transform;
+            var highRect = (RectTransform)high.transform;
+            var lowText = WorkshopProjection.RequireLabel(low.textComponent, low.text, lowRect);
+            var highText = WorkshopProjection.RequireLabel(high.textComponent, high.text, highRect);
+            WorkshopProjection.RequireLabel(lowLabel, "At least", panel);
+            WorkshopProjection.RequireLabel(highLabel, "Below", panel);
+            var lowUnit = Unit("lowUnitLabel", suffix);
+            var highUnit = Unit("highUnitLabel", suffix);
+            if (controller.isTargetPosSet) return null;
+            var pose = CameraFacts();
             var result = new JObject
             {
                 ["world"] = world, ["cell"] = Cell, ["binId"] = binId, ["prefab"] = bin.Def.PrefabID,
                 ["lowK"] = Low, ["highK"] = High, ["unit"] = "celsius", ["nativeUnitSuffix"] = suffix,
-                ["lowText"] = WorkshopProjection.Read(low.textComponent, low.text, (RectTransform)low.transform),
-                ["highText"] = WorkshopProjection.Read(high.textComponent, high.text, (RectTransform)high.transform),
-                ["lowLabel"] = WorkshopProjection.Read(lowLabel, "At least", panel),
-                ["highLabel"] = WorkshopProjection.Read(highLabel, "Below", panel),
-                ["lowUnit"] = Unit("lowUnitLabel", suffix), ["highUnit"] = Unit("highUnitLabel", suffix),
-                ["focused"] = false, ["feedbackActive"] = false, ["camera"] = CameraFacts(),
+                ["lowText"] = WorkshopProjection.Read(lowText, lowRect),
+                ["highText"] = WorkshopProjection.Read(highText, highRect),
+                ["lowLabel"] = WorkshopProjection.Read(lowLabel, panel),
+                ["highLabel"] = WorkshopProjection.Read(highLabel, panel),
+                ["lowUnit"] = WorkshopProjection.Read(lowUnit, panel), ["highUnit"] = WorkshopProjection.Read(highUnit, panel),
+                ["focused"] = false, ["feedbackActive"] = false, ["camera"] = pose,
                 ["viewport"] = new JObject { ["width"] = Screen.width, ["height"] = Screen.height },
                 ["panelRect"] = WorkshopProjection.Rectangle(widget),
                 ["lowRect"] = WorkshopProjection.Rectangle(low, panel),
@@ -259,7 +269,7 @@ namespace OniPlayerTests
             if (second)
                 foreach (string key in new[] { "viewport", "panelRect", "lowRect", "highRect" })
                     if (!JToken.DeepEquals(result[key], first![key]))
-                        throw new InvalidOperationException("The second view changed " + key);
+                        throw new WorkshopLayoutPending("The second view changed " + key);
             return result;
         }
 
@@ -283,8 +293,7 @@ namespace OniPlayerTests
 
         private JObject VerifyHold()
         {
-            if (controller.isTargetPosSet) throw new InvalidOperationException("The camera resumed moving.");
-            var result = Facts();
+            var result = Facts() ?? throw new InvalidOperationException("The camera resumed moving.");
             frame.RequireSame(result.ToString(Formatting.None));
             return result;
         }

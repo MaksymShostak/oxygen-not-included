@@ -50,10 +50,11 @@ $frameType = $assembly.GetType('OniPlayerTests.WorkshopFrame', $true)
 $pixels = $frameType.GetMethod('Pixels', [Reflection.BindingFlags]'Static,NonPublic')
 $sample = $frameType.GetMethod('Sample', [Reflection.BindingFlags]'Instance,NonPublic')
 $same = $frameType.GetMethod('RequireSame', [Reflection.BindingFlags]'Instance,NonPublic')
-function Assert-FrameRejected([scriptblock] $operation) {
+$pendingLayout = $assembly.GetType('OniPlayerTests.WorkshopLayoutPending', $true)
+function Assert-FrameRejected([scriptblock] $operation, [type] $expected = [InvalidOperationException]) {
     try { & $operation }
     catch {
-        if ($_.Exception.GetBaseException() -is [InvalidOperationException]) { return }
+        if ($_.Exception.GetBaseException().GetType() -eq $expected) { return }
         throw
     }
     throw 'Invalid Workshop frame was accepted.'
@@ -62,18 +63,45 @@ $crop = $pixels.Invoke($null, @([float]10.2, [float]4.7, [float]81.9, [float]19.
 if ($crop.Item1 -ne 10 -or $crop.Item2 -ne 40 -or $crop.Item3 -ne 72 -or $crop.Item4 -ne 16) {
     throw 'Crop must enclose each field in top-left client coordinates.'
 }
-foreach ($bounds in @(-0.2, 1, 50, 5), @(10, 4, 50, 60.2), @(10, 4, 10, 5), @([float]::NaN, 4, 30, 5)) {
-    Assert-FrameRejected { $pixels.Invoke($null, @([float]$bounds[0], [float]$bounds[1], [float]$bounds[2], [float]$bounds[3], 100, 60)) }
+foreach ($bounds in @(-0.2, 1, 50, 5), @(10, 4, 50, 60.2), @(10, 4, 10, 5)) {
+    Assert-FrameRejected { $pixels.Invoke($null, @([float]$bounds[0], [float]$bounds[1], [float]$bounds[2], [float]$bounds[3], 100, 60)) } $pendingLayout
 }
+Assert-FrameRejected { $pixels.Invoke($null, @([float]::NaN, [float]4, [float]30, [float]5, 100, 60)) }
+$early = [Activator]::CreateInstance($frameType, $true)
+Assert-FrameRejected { $same.Invoke($early, @('ready')) }
 $hold = [Activator]::CreateInstance($frameType, $true)
-Assert-FrameRejected { $same.Invoke($hold, @('ready')) }
 if ($sample.Invoke($hold, @(10, 'moving')) -or $sample.Invoke($hold, @(11, 'ready')) -or
     $sample.Invoke($hold, @(11, 'ready')) -or !$sample.Invoke($hold, @(12, 'ready'))) {
     throw 'Stable facts must span a completed render.'
 }
 $same.Invoke($hold, @('ready'))
 Assert-FrameRejected { $same.Invoke($hold, @('different')) }
+Assert-FrameRejected { $same.Invoke($hold, @('ready')) }
 Assert-FrameRejected { $sample.Invoke($hold, @(13, 'ready')) }
+
+# An unready render breaks continuity even if the next complete facts match the last valid view.
+$settling = [Activator]::CreateInstance($frameType, $true)
+if ($sample.Invoke($settling, @(10, 'ready')) -or $sample.Invoke($settling, @(11, $null)) -or
+    $sample.Invoke($settling, @(12, 'ready')) -or !$sample.Invoke($settling, @(13, 'ready'))) {
+    throw 'The hold must start only on the second ready render after layout settles.'
+}
+Assert-FrameRejected { $sample.Invoke($settling, @(14, $null)) }
+Assert-FrameRejected { $same.Invoke($settling, @('ready')) }
+$waiting = [Activator]::CreateInstance($frameType, $true)
+if ($sample.Invoke($waiting, @(10, $null)) -or $sample.Invoke($waiting, @(11, $null))) {
+    throw 'Two unfinished layouts cannot establish a hold.'
+}
+Assert-FrameRejected { $sample.Invoke($waiting, @(10, 'ready')) }
+
+$range = $frameType.GetMethod('RequireRange', [Reflection.BindingFlags]'Static,NonPublic')
+$textClaim = $frameType.GetMethod('RequireText', [Reflection.BindingFlags]'Static,NonPublic')
+$range.Invoke($null, @($false, 243, 293, '-30', '20'))
+$range.Invoke($null, @($true, 223, 278, '-50', '5'))
+Assert-FrameRejected { $range.Invoke($null, @($true, 243, 293, '-50', '5')) }
+Assert-FrameRejected { $range.Invoke($null, @($true, 223, 278, '-30', '20')) }
+$textClaim.Invoke($null, @("5`u{200B}", '5'))
+Assert-FrameRejected { $textClaim.Invoke($null, @('Below', 'At least')) }
+Assert-FrameRejected { $textClaim.Invoke($null, @('20', '5')) }
 
 # Exercise the compiled collector's raw DLL decision before any file paths or hashes are read.
 $inventoryType = $assembly.GetType('OniPlayerTests.MediaModuleInventory', $true)
