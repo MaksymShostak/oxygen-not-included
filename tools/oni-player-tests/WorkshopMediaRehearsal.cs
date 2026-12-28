@@ -11,16 +11,59 @@ using UnityEngine;
 
 namespace OniPlayerTests
 {
+    /// <summary>One opportunity to quit in the update that detached the observers. Only teardown may wait.</summary>
+    internal sealed class MediaShutdown
+    {
+        private Task? write;
+        private bool closed;
+
+        public bool ContinueUpdate()
+        {
+            if (write != null) closed = true; // Unity vetoed or deferred quit. Observation continuity was lost.
+            return !closed;
+        }
+
+        public bool Request(Task delivery)
+        {
+            if (closed || write != null) return false;
+            write = delivery;
+            return true;
+        }
+
+        public bool TryComplete(System.DateTime deadline, Func<System.DateTime> utcNow)
+        {
+            if (closed) return false;
+            closed = true;
+            if (write == null) return false;
+            var remaining = deadline - utcNow();
+            if (remaining <= TimeSpan.Zero) return false;
+            var limit = TimeSpan.FromSeconds(2);
+            try
+            {
+                return write.Wait(remaining < limit ? remaining : limit) &&
+                    write.Status == TaskStatus.RanToCompletion && utcNow() < deadline;
+            }
+            catch (AggregateException) { return false; }
+        }
+    }
+
+    /// <summary>Apply the host's windowed identity requirements to fresh Unity observations.</summary>
+    internal static class MediaDisplay
+    {
+        public static bool IsWindowed(string mode, string graphics, bool batch) =>
+            mode == "Windowed" && !batch && !string.IsNullOrWhiteSpace(graphics) && graphics != "Null";
+    }
+
     /// <summary>One main-thread media rehearsal. No QA dispatcher, tick sampling or gameplay resume.</summary>
     internal sealed class WorkshopMediaRehearsal : MonoBehaviour
     {
-        private enum Phase { Identify, Authorize, Menu, Loading, Held, Quitting }
+        private enum Phase { Identify, Authorize, Menu, Loading, Held }
         private Phase phase;
         private SmokeConnection channel = null!;
         private RunPermit permit = null!;
         private IReadOnlyList<KMod.Mod> mods = null!;
         private Task<JObject> request = null!;
-        private Task sending = null!;
+        private readonly MediaShutdown shutdown = new MediaShutdown();
         private string session = null!;
         private FixtureLoadControls? controls;
         private MediaSaveGuard guard = null!;
@@ -53,9 +96,9 @@ namespace OniPlayerTests
 
         private void Update()
         {
-            if (phase == Phase.Quitting) return;
             try
             {
+                if (!shutdown.ContinueUpdate()) throw new InvalidOperationException("The media player continued after quit.");
                 if (System.DateTime.UtcNow >= permit.DeadlineUtc || !channel.IsAuthorizedServer(permit))
                     throw new InvalidOperationException("Media permit expired.");
                 switch (phase)
@@ -110,22 +153,26 @@ namespace OniPlayerTests
             }
             if (phase != Phase.Held) throw new InvalidDataException("Unexpected media transition.");
             RequireHeld();
-            guard.RequireInstalled();
             var detached = Observation(true);
             controls!.Dispose();
             if (!controls.Detached) throw new InvalidOperationException("The media observers did not detach.");
             // Same Unity update, with Klei's native pause intact. Never wait through a frame without observers.
             // The host must receive this final reply AND observe the quit callback and normal process exit.
-            RequireOwner();
-            guard.RequireLoaded();
-            phase = Phase.Quitting;
-            sending = channel.SendAsync(detached);
+            RequireHeld();
+            if (!shutdown.Request(channel.SendAsync(detached))) throw new InvalidOperationException("Repeated media quit.");
             Application.Quit();
+        }
+
+        private static void RequireWindowed()
+        {
+            if (!MediaDisplay.IsWindowed(Screen.fullScreenMode.ToString(), SystemInfo.graphicsDeviceType.ToString(), Application.isBatchMode))
+                throw new InvalidOperationException("The media player requires windowed graphics.");
         }
 
         private void Load()
         {
             RequireOwner();
+            RequireWindowed();
             string path = Path.Combine(LocalData, "MaksymShostak", "OniPlayerTests", "attempts", permit.Attempt, "colony.sav");
             SaveReloadFixture.RequireOrdinaryPath(path);
             var product = mods.Single(m => m.staticID == "MaksymShostak.DeliveryTemperatureLimit" && m.IsLocal && m.IsEnabledForActiveDlc())
@@ -150,6 +197,7 @@ namespace OniPlayerTests
             if (Game.Instance != null || MainMenu.Instance == null || !MainMenu.Instance.gameObject.activeInHierarchy ||
                 FixtureLoadControls.ActiveModal() != null)
                 throw new InvalidOperationException("The main menu is no longer available.");
+            RequireWindowed();
             phase = Phase.Loading;
             LoadScreen.DoLoad(path);
         }
@@ -165,6 +213,7 @@ namespace OniPlayerTests
 
         private void CheckLoad()
         {
+            RequireWindowed();
             if (!guard.IsSelected) throw new InvalidOperationException("The private selection changed.");
             if (Game.Instance == null || !Game.Instance.GameStarted()) return;
             guard.RequireInstalled();
@@ -188,6 +237,9 @@ namespace OniPlayerTests
 
         private void RequireHeld()
         {
+            RequireOwner();
+            RequireWindowed();
+            guard.RequireInstalled();
             guard.RequireLoaded();
             if (!Game.Instance.GameStarted() || scheduler == null || !ReferenceEquals(scheduler, GameScheduler.Instance) ||
                 cluster == null || !ReferenceEquals(cluster, ClusterManager.Instance) || cluster.activeWorldId != world ||
@@ -229,8 +281,23 @@ namespace OniPlayerTests
 
         private void OnApplicationQuit()
         {
-            if (phase == Phase.Quitting && !sending.IsFaulted && !sending.IsCanceled) guard.ObserveQuit();
-            else guard?.Refuse();
+            if (guard == null) return;
+            try
+            {
+                if (!enabled || controls?.Detached != true || phase != Phase.Held)
+                    throw new InvalidOperationException("Unrequested media teardown.");
+                RequireHeld();
+                if (!shutdown.TryComplete(permit.DeadlineUtc, () => System.DateTime.UtcNow))
+                    throw new InvalidOperationException("Media detachment was not delivered in time.");
+                RequireHeld();
+                if (System.DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidOperationException("Media permit expired.");
+                guard.ObserveQuit();
+            }
+            catch (Exception ex)
+            {
+                guard.Refuse();
+                UnityEngine.Debug.LogWarning("[ONI Player Tests] Media shutdown refused: " + ex.GetType().Name);
+            }
         }
     }
 }

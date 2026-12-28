@@ -45,6 +45,41 @@ $root = [IO.Path]::GetFullPath($EvidenceDirectory)
 if ([IO.Directory]::Exists($root)) { throw 'Select a fresh fixture directory.' }
 $folder = [IO.Directory]::CreateDirectory([IO.Path]::Combine($root, 'MaksymShostak', 'OniPlayerTests'))
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $CompanionAssembly).Path)
+$shutdownType = $assembly.GetType('OniPlayerTests.MediaShutdown', $true)
+foreach ($trial in 'completed', 'veto', 'pending', 'faulted', 'cancelled', 'expired', 'late', 'unsolicited') {
+    $shutdown = [Activator]::CreateInstance($shutdownType, $true)
+    if (!$shutdown.ContinueUpdate()) { throw 'A normal rehearsal update was refused.' }
+    $write = [Threading.Tasks.TaskCompletionSource[bool]]::new()
+    if ($trial -eq 'faulted') { $write.SetException([IO.IOException]::new('Lost pipe')) }
+    elseif ($trial -eq 'cancelled') { $write.SetCanceled() }
+    elseif ($trial -ne 'pending') { $write.SetResult($true) }
+    if ($trial -ne 'unsolicited' -and !$shutdown.Request($write.Task)) { throw 'First quit request refused.' }
+    if ($trial -eq 'veto' -and ($shutdown.ContinueUpdate() -or $shutdown.Request($write.Task))) {
+        throw 'Continued gameplay after a veto allowed another automatic quit.'
+    }
+    # A frozen clock and a real unfinished Task distinguish Wait returning false from deadline expiry.
+    $deadline = [DateTime]::UtcNow
+    $times = [Collections.Generic.Queue[DateTime]]::new()
+    if ($trial -eq 'expired') { $times.Enqueue($deadline) } else { $times.Enqueue($deadline.AddMilliseconds(-1)) }
+    if ($trial -eq 'late') { $times.Enqueue($deadline) } else { $times.Enqueue($deadline.AddMilliseconds(-1)) }
+    $clock = [Func[DateTime]] { $times.Dequeue() }
+    if ($shutdown.TryComplete($deadline, $clock) -ne ($trial -eq 'completed')) {
+        throw "Unexpected media quit outcome for $trial."
+    }
+    if ($trial -eq 'pending') { $write.SetResult($true) }
+    if ($shutdown.TryComplete($deadline, [Func[DateTime]] { $deadline.AddSeconds(-1) })) {
+        throw "A late or repeated quit gained credit for $trial."
+    }
+}
+$displayType = $assembly.GetType('OniPlayerTests.MediaDisplay', $true)
+foreach ($mode in 'Windowed', 'FullScreenWindow', 'ExclusiveFullScreen', 'MaximizedWindow') {
+    if ($displayType::IsWindowed($mode, 'Direct3D11', $false) -ne ($mode -eq 'Windowed')) {
+        throw "Unexpected media display decision for $mode."
+    }
+}
+if ($displayType::IsWindowed('Windowed', 'Null', $false) -or $displayType::IsWindowed('Windowed', 'Direct3D11', $true)) {
+    throw 'Headless or batch graphics were accepted as a windowed media player.'
+}
 $proofType = $assembly.GetType('OniPlayerTests.MediaLoadProof', $true)
 foreach ($trial in 'held', 'rejected-read', 'missing-read', 'repeated-read', 'fallback', 'transient-drift', 'late-save') {
     $proof = [Activator]::CreateInstance($proofType, $true)
