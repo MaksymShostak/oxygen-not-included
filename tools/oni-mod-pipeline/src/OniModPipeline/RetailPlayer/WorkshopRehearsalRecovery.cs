@@ -74,6 +74,8 @@ internal sealed partial class RetailAttemptLease
             saves.RequireHeld(paths, selection.CloudStore, plan.SaveDigest);
             Verify(rows, staged: false);
             plan.Pair.RequireOriginal();
+            SmokeWorkspace.ReadPlayerSourcesAsync(inputs.Player, inputs.Candidate.BuildReferenceSha256,
+                inputs.CompanionBundle, inputs.CompanionSha256, CancellationToken.None).GetAwaiter().GetResult();
             RetailStartup.Verify(Path.GetDirectoryName(inputs.Player)!, paths.KleiRoot);
             var activation = WorkshopMediaActivation.Create(File.ReadAllBytes(BackupPath(MediaFile.Registry)));
             if (!activation.Before.AsSpan().SequenceEqual(plan.Activation.Before) ||
@@ -125,6 +127,7 @@ internal sealed partial class RetailAttemptLease
                     RequireCurrent();
                     RetailStartup.Verify(Path.GetDirectoryName(inputs.Player)!, paths.KleiRoot);
                     RequireAbsent(RehearsalLogPath);
+                    saves.RequireHeld(paths, binding.CloudStore, binding.SaveDigest);
                 };
             }
             finally { canStage = false; }
@@ -198,7 +201,7 @@ internal sealed partial class RetailAttemptLease
                     CheckSession();
                     CheckDisplay();
                     RequireSavePins(binding);
-                    (saves ?? resumed!).RequireBinding(paths, binding.CloudStore, binding.SaveDigest);
+                    (saves ?? resumed!).RequireHeld(paths, binding.CloudStore, binding.SaveDigest);
                 });
             }
             finally { resumed?.Dispose(); }

@@ -15,6 +15,9 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Arguments("occupied")]
     [Arguments("stale-source")]
     [Arguments("stale-registry")]
+    [Arguments("stale-game")]
+    [Arguments("save-before-arm")]
+    [Arguments("history-before-idle")]
     [Arguments("history")]
     [Arguments("display")]
     [Arguments("session")]
@@ -42,13 +45,14 @@ public sealed partial class WorkshopMediaLocalPairTests
             $"\"libraryfolders\" {{ \"0\" {{ \"path\" \"{home.Replace('\\', '/')}\" \"apps\" {{ \"457140\" \"123\" }} }} }}");
         File.WriteAllText(Path.Combine(apps, "appmanifest_457140.acf"),
             "\"AppState\" { \"appid\" \"457140\" \"installdir\" \"OxygenNotIncluded\" }");
-        bool running = true, changed = false;
+        bool running = true, changed = false, addHistory = false;
         int reads = 0;
         var profile = new WorkshopMediaProfile(paths, new(HostOperatingSystem.Windows, home, paths.Documents, [home]),
             path => path == steam && running);
         WorkshopMediaDisplay Display(Action closed) => new(closed, () =>
         {
             reads++;
+            if (addHistory) Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "Timelapses"));
             return changed ? [new("Screenmanager Test", 4, [1, 0, 0, 0])] : [];
         });
         var host = new WorkshopRehearsalHost(() => { }, Display, _ => { });
@@ -91,6 +95,7 @@ public sealed partial class WorkshopMediaLocalPairTests
         }
         if (scenario == "stale-source") Replace(source);
         if (scenario == "stale-registry") Replace(registry);
+        if (scenario == "stale-game") File.WriteAllText(Path.Combine(managed, "Assembly-CSharp.dll"), "updated game");
         using (var owner = Recovery.BeginRehearsal(paths, Check))
         using (var saves = WorkshopSaveInventory.Capture(paths, null, default))
         {
@@ -99,7 +104,7 @@ public sealed partial class WorkshopMediaLocalPairTests
             if (scenario == "occupied") File.WriteAllText(copy, "save");
             void Prepare() => owner.PrepareRehearsal(plan, profile, display, saves);
             void Arm() => owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(2));
-            if (scenario is "occupied" or "stale-source" or "stale-registry")
+            if (scenario is "occupied" or "stale-source" or "stale-registry" or "stale-game")
             {
                 if (scenario == "occupied") await Assert.That(Prepare).Throws<IOException>();
                 else await Assert.That(Prepare).Throws<InvalidDataException>();
@@ -127,7 +132,13 @@ public sealed partial class WorkshopMediaLocalPairTests
                 using var snapshot = JsonDocument.Parse(binding.GetProperty("DisplayBytes").GetBytesFromBase64());
                 await Assert.That(snapshot.RootElement.GetProperty("AttemptId").GetString()).IsEqualTo(id);
                 await Assert.That(binding.GetProperty("SaveDigest").GetString()).IsEqualTo(plan.SaveDigest);
-                Arm();
+                if (scenario == "save-before-arm")
+                {
+                    string folder = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files")).FullName;
+                    File.WriteAllText(Path.Combine(folder, "new.sav"), "new save");
+                    await Assert.That(Arm).Throws<InvalidDataException>();
+                }
+                else Arm();
                 if (scenario == "restart")
                 {
                     var before = MediaFileStamp.Inspect(copy);
@@ -154,6 +165,8 @@ public sealed partial class WorkshopMediaLocalPairTests
             using var resumed = Recovery.Resume(paths, id, static () => { });
             await Assert.That(() => resumed.Reconcile(key => new(key, true, true, true, true))).Throws<InvalidOperationException>();
             int before = reads;
+            // The first recovery display read follows the initial save inventory check.
+            addHistory = scenario == "history-before-idle";
             void Finish() => resumed.ReconcileRehearsal(profile, display);
             if (scenario is "restart" or "interrupted") Finish();
             else
