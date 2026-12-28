@@ -1,0 +1,172 @@
+using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
+
+namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
+
+public sealed class WorkshopSaveInventoryTests
+{
+    private static RetailProfilePaths Setup(TemporaryDirectory temp)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Windows NTFS identities are required.");
+        var drive = new DriveInfo(Path.GetPathRoot(temp.Path)!);
+        if (drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
+            Skip.Test("The fixture requires a fixed local NTFS temporary directory.");
+        var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
+        Directory.CreateDirectory(paths.KleiRoot);
+        return paths;
+    }
+
+    [Test]
+    public async Task OriginalSavesStayReadableAndProtectedUntilRelease()
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = Setup(temp);
+        string root = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files", "private")).FullName;
+        string save = Path.Combine(root, "colony.SAV");
+        File.WriteAllText(save, "first");
+        string digest;
+        using (var inventory = WorkshopSaveInventory.Capture(paths, null, default))
+        {
+            digest = inventory.BaselineSha256;
+            await Assert.That(File.ReadAllText(save)).IsEqualTo("first");
+            await Assert.That(() => File.WriteAllText(save, "other")).Throws<IOException>();
+            await Assert.That(() => File.Delete(save)).Throws<IOException>();
+            inventory.Verify(default);
+        }
+        using (var resumed = WorkshopSaveInventory.Resume(paths, null, digest, default))
+            resumed.Verify(default);
+        File.WriteAllText(save, "other");
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Resume(paths, null, digest, default); })
+            .Throws<InvalidDataException>();
+        File.Delete(save);
+    }
+
+    [Test]
+    [Arguments("bytes")]
+    [Arguments("identity")]
+    [Arguments("rename")]
+    [Arguments("remove")]
+    [Arguments("addition")]
+    [Arguments("empty")]
+    [Arguments("absence")]
+    public async Task CompareAllHistoryIncludingEmptyDirectoriesAndAbsence(string mutation)
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = Setup(temp);
+        string retired = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "RetiredColonies")).FullName;
+        string empty = Directory.CreateDirectory(Path.Combine(retired, "empty")).FullName;
+        string file = Path.Combine(retired, "private-name.bin");
+        File.WriteAllText(file, "abc");
+        string timelapses = Path.Combine(paths.KleiRoot, "Timelapses");
+        using var inventory = WorkshopSaveInventory.Capture(paths, null, default);
+        await Assert.That(Directory.Exists(timelapses)).IsFalse();
+        inventory.Verify(default);
+        switch (mutation)
+        {
+            case "bytes": File.WriteAllText(file, "xyz"); break;
+            case "identity":
+                File.Move(file, temp.GetPath("original"));
+                File.WriteAllText(file, "abc");
+                break;
+            case "rename": File.Move(file, file + ".new"); break;
+            case "remove": File.Delete(file); break;
+            case "addition": File.WriteAllText(Path.Combine(empty, "added"), "abc"); break;
+            case "empty": Directory.CreateDirectory(Path.Combine(empty, "added")); break;
+            case "absence": Directory.CreateDirectory(timelapses); break;
+            default: throw new ArgumentOutOfRangeException(nameof(mutation));
+        }
+        await Assert.That(() => inventory.Verify(default)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task CancellationAndFailedCaptureDoNotLeakHandlesOrPersonalNames()
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = Setup(temp);
+        string saves = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files")).FullName;
+        string save = Path.Combine(saves, "private-name.sav");
+        File.WriteAllText(save, "abc");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Capture(paths, null, cancelled.Token); })
+            .Throws<OperationCanceledException>();
+        using (var inventory = WorkshopSaveInventory.Capture(paths, null, default))
+        {
+            await Assert.That(() => inventory.Verify(cancelled.Token)).Throws<OperationCanceledException>();
+            inventory.Verify(default);
+        }
+        using (var writer = File.Open(save, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            try
+            {
+                using var bad = WorkshopSaveInventory.Capture(paths, null, default);
+                throw new InvalidOperationException("Busy save admitted.");
+            }
+            catch (InvalidDataException failure)
+            {
+                await Assert.That(failure.ToString().Contains("private-name", StringComparison.Ordinal)).IsFalse();
+                await Assert.That(failure.InnerException).IsNull();
+            }
+        }
+        File.Delete(save);
+    }
+
+    [Test]
+    public async Task JunctionsAreNeverApprovedEvenWithMatchingTarget()
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = Setup(temp);
+        string target = Directory.CreateDirectory(temp.GetPath("fixture")).FullName;
+        await TestDirectoryLink.CreateAsync(paths.KleiRoot, "cloud_save_files", "../../../fixture");
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Capture(paths, target, default); })
+            .Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task AbsoluteCloudSymlinkRequiresMatchingTargetAndOriginalLinkObject()
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = Setup(temp);
+        string target = Directory.CreateDirectory(temp.GetPath("storage")).FullName;
+        string other = Directory.CreateDirectory(temp.GetPath("other")).FullName;
+        string cloud = Path.Combine(paths.KleiRoot, "cloud_save_files");
+        try { Directory.CreateSymbolicLink(cloud, target); }
+        catch (Exception error) when (error is UnauthorizedAccessException || (error is IOException && (error.HResult & 0xFFFF) == 1314))
+        {
+            Skip.Test("Creating a test directory symlink requires Windows permission.");
+        }
+        string file = Path.Combine(target, "preview.bin");
+        File.WriteAllText(file, "a");
+        foreach (string? unexpected in new string?[] { null, "storage", other })
+            await Assert.That(() => { using var bad = WorkshopSaveInventory.Capture(paths, unexpected, default); })
+                .Throws<InvalidDataException>();
+        string digest;
+        using (var inventory = WorkshopSaveInventory.Capture(paths, target, default))
+        {
+            digest = inventory.BaselineSha256;
+            inventory.Verify(default);
+            File.WriteAllText(file, "b");
+            await Assert.That(() => inventory.Verify(default)).Throws<InvalidDataException>();
+            File.WriteAllText(file, "a");
+            inventory.Verify(default);
+        }
+        string original = temp.GetPath("original-storage");
+        Directory.Move(target, original);
+        Directory.CreateDirectory(target);
+        File.Move(Path.Combine(original, "preview.bin"), file);
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Resume(paths, target, digest, default); })
+            .Throws<InvalidDataException>();
+        File.Move(file, Path.Combine(original, "preview.bin"));
+        Directory.Move(target, temp.GetPath("replacement-storage"));
+        Directory.Move(original, target);
+        using (var resumed = WorkshopSaveInventory.Resume(paths, target, digest, default))
+            resumed.Verify(default);
+        Directory.Move(cloud, temp.GetPath("parked"));
+        Directory.CreateSymbolicLink(cloud, target);
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Resume(paths, target, digest, default); })
+            .Throws<InvalidDataException>();
+        await TestDirectoryLink.CreateAsync(target, "nested", "../other");
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Capture(paths, target, default); })
+            .Throws<InvalidDataException>();
+    }
+}

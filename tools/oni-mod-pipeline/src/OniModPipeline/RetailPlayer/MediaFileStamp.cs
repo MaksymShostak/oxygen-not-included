@@ -35,15 +35,24 @@ internal sealed record MediaFileStamp(string Identity, string Sha256)
     internal static string RequireIdentity(FileStream file, string path)
     {
         var handle = file.SafeFileHandle;
-        var name = new StringBuilder(32768);
-        uint length = GetFinalPathNameByHandle(handle, name, (uint)name.Capacity, 0);
-        if (length == 0 || length >= name.Capacity || !string.Equals(name.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Unexpected protected file location.");
-        if (!GetFileInformationByHandleEx(handle, 18, out FileId id, 24) ||
-            !GetStandardInfo(handle, 1, out StandardInfo info, 24))
+        string identity = RequireObjectIdentity(handle, path);
+        if (!GetStandardInfo(handle, 1, out StandardInfo info, 24))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         if (info.Links != 1 || info.DeletePending != 0 || info.Directory != 0)
             throw new InvalidDataException("A single ordinary file is required.");
+        return identity;
+    }
+
+    /// <summary>Bind the resolved DOS location and volume-scoped object ID. Callers also check type and link policy.</summary>
+    internal static string RequireObjectIdentity(SafeFileHandle handle, string path)
+    {
+        // The only acceptable result is this DOS path plus its extended-length prefix.
+        var name = new StringBuilder(path.Length + 5);
+        uint length = GetFinalPathNameByHandle(handle, name, (uint)name.Capacity, 0);
+        if (length == 0 || length >= name.Capacity || !string.Equals(name.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unexpected protected object location.");
+        if (!GetFileInformationByHandleEx(handle, 18, out FileId id, 24))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
         return $"{id.Volume:X16}{id.Id:N}";
     }
 

@@ -1,0 +1,141 @@
+using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
+using Output = MaksymShostak.OniModPipeline.RetailPlayer.WorkshopMediaOutput;
+
+namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
+
+public sealed class WorkshopMediaOutputTests
+{
+    [Test]
+    public async Task SelectionDoesNotCreateAndLateCollisionPreservesTheOtherAttempt()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows directory identities.");
+        using var temp = new TemporaryDirectory();
+        string path = temp.GetPath("take");
+        using var first = Output.Select(path, [temp.GetPath("source.sav")]);
+        using var second = Output.Select(path, [temp.GetPath("source.sav")]);
+        first.RequireFresh();
+        await Assert.That(Directory.Exists(path)).IsFalse();
+        first.Create();
+        first.RequireCurrent();
+        await Assert.That(() => second.Create()).Throws<InvalidDataException>();
+        await Assert.That(Directory.EnumerateFileSystemEntries(path).Any()).IsFalse();
+        await Assert.That(() => Directory.Move(path, temp.GetPath("moved"))).Throws<IOException>();
+        first.Dispose();
+        Directory.Move(path, temp.GetPath("moved"));
+        await Assert.That(() => first.RequireCurrent()).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
+    public async Task RefusesOverlapsInEitherDirectionButAllowsASibling()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows drive paths.");
+        using var temp = new TemporaryDirectory();
+        string path = temp.GetPath("take");
+        foreach (string forbidden in new[] { temp.Path, temp.GetPath("TAKE"), temp.GetPath("take", "save.sav") })
+            await Assert.That(() => Output.Select(path, [forbidden])).Throws<InvalidDataException>();
+        using var selected = Output.Select(path, [temp.GetPath("take-backup"), temp.GetPath("save.sav")]);
+        selected.RequireFresh();
+    }
+
+    [Test]
+    public async Task RejectsAmbiguousNamesRemotePathsAndMissingParentsBeforeWriting()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows drive paths.");
+        using var temp = new TemporaryDirectory();
+        foreach (string path in new[] { @"\\server\share\take", @"C:take", "take", temp.GetPath("take."),
+            temp.GetPath("one", "..", "take"), temp.GetPath("take "), temp.GetPath("take:stream"),
+            temp.GetPath("NUL.txt"), temp.GetPath("take") + @"\", temp.GetPath("missing", "take") })
+            await Assert.That(() => Output.Select(path, [temp.GetPath("game")])).Throws<InvalidDataException>();
+        await Assert.That(Directory.EnumerateFileSystemEntries(temp.Path).Any()).IsFalse();
+    }
+
+    [Test]
+    public async Task ExcludesOtherCheckoutsCandidatesAndCloudFoldersAndRechecksNewMarkers()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows drive paths.");
+        using var temp = new TemporaryDirectory();
+        string[] roots = [temp.GetPath("game")];
+        foreach (string name in new[] { "OneDrive - Work", "Dropbox", "release-candidates", "release-evidence" })
+        {
+            string parent = Directory.CreateDirectory(temp.GetPath(name)).FullName;
+            await Assert.That(() => Output.Select(Path.Combine(parent, "take"), roots)).Throws<InvalidDataException>();
+        }
+        Directory.CreateDirectory(temp.GetPath("copied", "workshop-content"));
+        Directory.CreateDirectory(temp.GetPath("copied", "release-evidence"));
+        await Assert.That(() => Output.Select(temp.GetPath("copied", "take"), roots)).Throws<InvalidDataException>();
+        using var selection = Output.Select(temp.GetPath("take"), roots);
+        File.WriteAllText(temp.GetPath(".git"), "worktree marker");
+        await Assert.That(() => selection.Create()).Throws<InvalidDataException>();
+        await Assert.That(Directory.Exists(selection.DirectoryPath)).IsFalse();
+    }
+
+    [Test]
+    public async Task RejectsAHardLinkedLeafAndRetainsTheOriginal()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows hard links.");
+        using var temp = new TemporaryDirectory();
+        string original = temp.GetPath("source.sav"), leaf = temp.GetPath("take");
+        File.WriteAllText(original, "protected");
+        await Assert.That(CreateHardLink(leaf, original, IntPtr.Zero)).IsTrue();
+        await Assert.That(() => Output.Select(leaf, [original])).Throws<InvalidDataException>();
+        var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
+        var saves = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files"));
+        File.Move(leaf, Path.Combine(saves.FullName, "linked.sav"));
+        await Assert.That(() => { using var bad = WorkshopSaveInventory.Capture(paths, null, default); })
+            .Throws<InvalidDataException>();
+        await Assert.That(File.ReadAllText(original)).IsEqualTo("protected");
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool CreateHardLink(string link, string existing, IntPtr security);
+
+    [Test]
+    public async Task RefusesARedirectedAncestor()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows directory links.");
+        using var temp = new TemporaryDirectory();
+        string target = Directory.CreateDirectory(temp.GetPath("ordinary")).FullName;
+        string link = temp.GetPath("link");
+        try { Directory.CreateSymbolicLink(link, target); }
+        catch (Exception error) when (error is UnauthorizedAccessException || (error is IOException && (error.HResult & 0xFFFF) == 1314))
+        {
+            Skip.Test("Directory symbolic links require Windows developer mode or privilege.");
+        }
+        await Assert.That(() => Output.Select(Path.Combine(link, "take"), [temp.GetPath("game")]))
+            .Throws<InvalidDataException>();
+        await Assert.That(Directory.EnumerateFileSystemEntries(target).Any()).IsFalse();
+    }
+
+    [Test]
+    public async Task PairReadbackRefusesAnIdenticalReplacementAndUnknownEntries()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows file identities.");
+        using var temp = new TemporaryDirectory();
+        using var output = Output.Select(temp.GetPath("take"), [temp.GetPath("source.sav")]);
+        output.Create();
+        string first = Path.Combine(output.DirectoryPath, "before.png");
+        string second = Path.Combine(output.DirectoryPath, "after.png");
+        File.WriteAllBytes(first, [1]);
+        File.WriteAllBytes(second, [2]);
+        var a = MediaFileStamp.Inspect(first)!;
+        var b = MediaFileStamp.Inspect(second)!;
+        var pair = new WorkshopStillRecorder.Pair(1, 1, new("before.png", 1, a, new("a", "b")),
+            new("after.png", 1, b, new("c", "d")), a, b);
+        output.RequirePair(pair);
+        string wrongCase = Path.Combine(output.DirectoryPath, "BEFORE.png");
+        File.Move(first, temp.GetPath("held"));
+        File.Move(temp.GetPath("held"), wrongCase);
+        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
+        File.Move(wrongCase, temp.GetPath("held"));
+        File.Move(temp.GetPath("held"), first);
+        string extra = Path.Combine(output.DirectoryPath, "other");
+        File.WriteAllText(extra, "unexpected");
+        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
+        File.Move(extra, temp.GetPath("other"));
+        File.Move(first, temp.GetPath("original"));
+        File.Copy(temp.GetPath("original"), first);
+        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
+    }
+}
+
