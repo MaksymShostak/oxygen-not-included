@@ -37,7 +37,7 @@ internal sealed record WorkshopRehearsalHost(Action RequireDesktop, Func<Action,
 internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopMediaInputs Inputs,
     WorkshopRehearsalSelection Selection, string Steam, WorkshopMediaLocalPair Pair, WorkshopMediaActivation Activation,
     IReadOnlyDictionary<MediaFile, MediaFileStamp?> Files, string DisplaySampleId, byte[] DisplayBytes,
-    string DisplayDigest, string SaveDigest)
+    string DisplayDigest, string SaveDigest, MediaFileStamp OriginalSource)
 {
     internal static async Task<WorkshopRehearsalPlan> InspectAsync(WorkshopMediaProfile profile, WorkshopRehearsalHost host,
         WorkshopMediaInputs inputs, WorkshopRehearsalSelection selection, TextWriter output, Action<string> remedy,
@@ -103,7 +103,7 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         if (MediaFileStamp.Inspect(fixture.Path) != original) throw new InvalidDataException();
         token.ThrowIfCancellationRequested();
         return new(paths, inputs, selection, steam, pair, activation, files, sample, snapshot.Bytes,
-            snapshot.Sha256, inventory.BaselineSha256);
+            snapshot.Sha256, inventory.BaselineSha256, original);
 
         byte[] ReadOriginal(MediaFile role)
         {

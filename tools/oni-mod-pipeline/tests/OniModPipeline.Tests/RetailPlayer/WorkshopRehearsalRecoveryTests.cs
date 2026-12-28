@@ -1,0 +1,180 @@
+using System.Text.Json;
+using MaksymShostak.OniModPipeline.EnvironmentDiscovery;
+using MaksymShostak.OniModPipeline.RetailPlayer;
+using MaksymShostak.OniModPipeline.Tests.Fixtures;
+using Recovery = MaksymShostak.OniModPipeline.RetailPlayer.RetailAttemptLease.MediaRecovery;
+
+namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
+
+public sealed partial class WorkshopMediaLocalPairTests
+{
+    [Test]
+    [Arguments("absent")]
+    [Arguments("restart")]
+    [Arguments("interrupted")]
+    [Arguments("occupied")]
+    [Arguments("stale-source")]
+    [Arguments("stale-registry")]
+    [Arguments("history")]
+    [Arguments("display")]
+    [Arguments("session")]
+    [Arguments("steam")]
+    [Arguments("source")]
+    [Arguments("copy")]
+    [Arguments("multiple")]
+    public Task RehearsalBindsTheOriginalsBeforeChangingTheProfile(string scenario) =>
+        ExercisePair("upgrade", "prepare-" + scenario);
+
+    private static async Task ExercisePreparation(RetailProfilePaths paths, WorkshopMediaInputs inputs,
+        WorkshopMediaLocalPair pair, string scenario)
+    {
+        using var output = new TemporaryDirectory();
+        string home = paths.Profile;
+        string steam = Path.Combine(home, "steam.exe");
+        string apps = Path.Combine(home, "steamapps");
+        string game = Directory.CreateDirectory(Path.Combine(apps, "common", "OxygenNotIncluded")).FullName;
+        string player = Path.Combine(game, "OxygenNotIncluded.exe");
+        string managed = Directory.CreateDirectory(Path.Combine(game, "OxygenNotIncluded_Data", "Managed")).FullName;
+        File.WriteAllText(player, "unused");
+        File.WriteAllText(Path.Combine(managed, "Assembly-CSharp.dll"), "game assembly");
+        File.WriteAllText(steam, "unused");
+        File.WriteAllText(Path.Combine(apps, "libraryfolders.vdf"),
+            $"\"libraryfolders\" {{ \"0\" {{ \"path\" \"{home.Replace('\\', '/')}\" \"apps\" {{ \"457140\" \"123\" }} }} }}");
+        File.WriteAllText(Path.Combine(apps, "appmanifest_457140.acf"),
+            "\"AppState\" { \"appid\" \"457140\" \"installdir\" \"OxygenNotIncluded\" }");
+        bool running = true, changed = false;
+        int reads = 0;
+        var profile = new WorkshopMediaProfile(paths, new(HostOperatingSystem.Windows, home, paths.Documents, [home]),
+            path => path == steam && running);
+        WorkshopMediaDisplay Display(Action closed) => new(closed, () =>
+        {
+            reads++;
+            return changed ? [new("Screenmanager Test", 4, [1, 0, 0, 0])] : [];
+        });
+        var host = new WorkshopRehearsalHost(() => { }, Display, _ => { });
+        string registry = paths.ProtectedFile(MediaFile.Registry);
+        string prefs = paths.ProtectedFile(MediaFile.Preferences);
+        File.WriteAllText(registry, """
+            {"version":1,"mod_load_in_progress":false,"mods":[
+             {"label":{"distribution_platform":0,"id":"DeliveryTemperatureLimit"},"enabledForDlc":[""],"staticID":"MaksymShostak.DeliveryTemperatureLimit","status":1},
+             {"label":{"distribution_platform":0,"id":"OniPlayerTests"},"enabledForDlc":[],"staticID":"MaksymShostak.OniPlayerTests","status":1}]}
+            """);
+        File.WriteAllText(prefs, $"strings:\n  {(scenario == "absent" ? "Other" : "SaveFilenameKey/")}: 'personal.sav'\nints: {{}}\nfloats: {{}}\n");
+        string source = Path.Combine(home, "qa.sav");
+        File.WriteAllText(source, "delivery source");
+        string manifest = Path.Combine(home, "manifest.json");
+        File.WriteAllText(manifest, RetailAcceptanceEvidenceTests.TestFixtureManifest);
+        var policy = await RetailFixtureManifest.ReadAsync(manifest, inputs.Candidate.FixtureManifestSha256, default);
+        string sha = MediaFileStamp.Inspect(source)!.Sha256.ToLowerInvariant();
+        inputs = inputs with { Player = player, Sources = new(inputs.Sources.Candidate, new(source, new FileInfo(source).Length, sha)),
+            Delivery = policy.Fixtures["blueprints-delivery"] };
+        var selection = new WorkshopRehearsalSelection(pair.Prior, Directory.CreateDirectory(Path.Combine(home, "tools")).FullName,
+            output.GetPath("fresh"), null, manifest);
+        var plan = await WorkshopRehearsalPlan.InspectAsync(profile, host, inputs, selection, TextWriter.Null, _ => { }, default);
+        var display = Display(() => { });
+        string registration = Path.Combine(paths.LeaseRoot, "active-attempt.json");
+        string id, copy;
+        bool interrupt = scenario == "interrupted";
+        void Check()
+        {
+            if (!interrupt || !File.Exists(registration)) return;
+            using var record = JsonDocument.Parse(File.ReadAllBytes(registration));
+            string attempt = record.RootElement.GetProperty("attemptId").GetString()!;
+            string revision = record.RootElement.GetProperty("inventorySha256").GetString()!;
+            using var journal = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(paths.LeaseRoot, "attempts", attempt,
+                "media", revision + ".json")));
+            if (journal.RootElement.GetProperty("Files")[0].GetProperty("State").GetInt32() == 2)
+            {
+                interrupt = false;
+                throw new OperationCanceledException();
+            }
+        }
+        if (scenario == "stale-source") Replace(source);
+        if (scenario == "stale-registry") Replace(registry);
+        using (var owner = Recovery.BeginRehearsal(paths, Check))
+        using (var saves = WorkshopSaveInventory.Capture(paths, null, default))
+        {
+            id = owner.AttemptId;
+            copy = Path.Combine(paths.LeaseRoot, "attempts", id, "colony.sav");
+            if (scenario == "occupied") File.WriteAllText(copy, "save");
+            void Prepare() => owner.PrepareRehearsal(plan, profile, display, saves);
+            void Arm() => owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(2));
+            if (scenario is "occupied" or "stale-source" or "stale-registry")
+            {
+                if (scenario == "occupied") await Assert.That(Prepare).Throws<IOException>();
+                else await Assert.That(Prepare).Throws<InvalidDataException>();
+                await Assert.That(File.Exists(copy)).IsEqualTo(scenario == "occupied");
+                await Assert.That(Arm).Throws<InvalidOperationException>();
+                owner.ReconcileRehearsal(profile, display, saves);
+                pair.RequireOriginal();
+                return;
+            }
+            if (interrupt)
+            {
+                await Assert.That(Prepare).Throws<OperationCanceledException>();
+                await Assert.That(Arm).Throws<InvalidOperationException>();
+            }
+            else
+            {
+                Prepare();
+                pair.RequireSelected();
+                await Assert.That(File.ReadAllBytes(registry).SequenceEqual(plan.Activation.After)).IsTrue();
+                await Assert.That(File.ReadAllText(prefs)).Contains(copy);
+                using var record = JsonDocument.Parse(File.ReadAllBytes(registration));
+                string revision = record.RootElement.GetProperty("inventorySha256").GetString()!;
+                using var journal = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(copy)!, "media", revision + ".json")));
+                var binding = journal.RootElement.GetProperty("Rehearsal");
+                using var snapshot = JsonDocument.Parse(binding.GetProperty("DisplayBytes").GetBytesFromBase64());
+                await Assert.That(snapshot.RootElement.GetProperty("AttemptId").GetString()).IsEqualTo(id);
+                await Assert.That(binding.GetProperty("SaveDigest").GetString()).IsEqualTo(plan.SaveDigest);
+                Arm();
+                if (scenario == "restart")
+                {
+                    var before = MediaFileStamp.Inspect(copy);
+                    using var cancellation = new CancellationTokenSource();
+                    var waiting = owner.RehearseMediaAsync(inputs, selection.Recorder, selection.Destination, cancellation.Token);
+                    cancellation.Cancel();
+                    await Assert.That(async () => { await waiting; }).Throws<OperationCanceledException>();
+                    await Assert.That(MediaFileStamp.Inspect(copy)).IsEqualTo(before);
+                }
+                else owner.RevokeMedia();
+            }
+            foreach (string file in new[] { source, copy })
+                await Assert.That(() => { using var writer = File.OpenWrite(file); }).Throws<IOException>();
+            if (scenario == "absent") owner.ReconcileRehearsal(profile, display, saves);
+        }
+        if (scenario != "absent")
+        {
+            if (scenario is "source" or "copy") Replace(scenario == "source" ? source : copy);
+            if (scenario is "history" or "multiple") Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "Timelapses"));
+            if (scenario == "multiple") File.WriteAllText(registry, "unrelated");
+            if (scenario == "steam") File.Move(steam, steam + ".old");
+            changed = scenario is "display" or "multiple";
+            running = scenario != "session";
+            using var resumed = Recovery.Resume(paths, id, static () => { });
+            await Assert.That(() => resumed.Reconcile(key => new(key, true, true, true, true))).Throws<InvalidOperationException>();
+            int before = reads;
+            void Finish() => resumed.ReconcileRehearsal(profile, display);
+            if (scenario is "restart" or "interrupted") Finish();
+            else
+            {
+                await Assert.That(Finish).Throws<InvalidDataException>();
+                await Assert.That(File.ReadAllText(registration)).Contains("media-recovery");
+                if (scenario == "multiple") await Assert.That(reads > before).IsTrue();
+            }
+        }
+        pair.RequireOriginal();
+        await Assert.That(MediaFileStamp.Inspect(prefs)).IsEqualTo(plan.Files[MediaFile.Preferences]);
+        if (scenario == "multiple") await Assert.That(File.ReadAllText(registry)).IsEqualTo("unrelated");
+        else await Assert.That(MediaFileStamp.Inspect(registry)).IsEqualTo(plan.Files[MediaFile.Registry]);
+        if (scenario is "restart" or "absent" or "interrupted") await Assert.That(File.ReadAllText(registration)).Contains("idle");
+        await Assert.That(File.ReadAllText(copy)).IsEqualTo("delivery source");
+        await Assert.That(File.ReadAllText(source)).IsEqualTo("delivery source");
+
+        static void Replace(string path)
+        {
+            File.Move(path, path + ".original");
+            File.Copy(path + ".original", path);
+        }
+    }
+}

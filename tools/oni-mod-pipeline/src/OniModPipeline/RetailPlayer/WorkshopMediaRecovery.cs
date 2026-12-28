@@ -25,7 +25,9 @@ internal sealed partial class RetailAttemptLease
         private sealed record Row(MediaFile Role, string Path, MediaFileStamp? Original,
             MediaFileStamp? Backup, MediaFileStamp? Temporary, Phase State = Phase.Baseline);
         private sealed record Inventory(string AttemptId, RetailProfilePaths Profile, Row[] Files,
-            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LocalPair? Local = null);
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LocalPair? Local = null,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Preparing = null,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RehearsalBinding? Rehearsal = null);
 
         private readonly RetailAttemptLease lease;
         private readonly Action requireClosed;
@@ -61,7 +63,11 @@ internal sealed partial class RetailAttemptLease
         internal static MediaRecovery Resume(string attempt) => Resume(RetailProfilePaths.Current(), attempt, CheckPlayer);
 
         /// <summary>Disposable profile seam. Verify every backup before publishing the obligation.</summary>
-        internal static MediaRecovery Begin(RetailProfilePaths profile, Action check)
+        internal static MediaRecovery Begin(RetailProfilePaths profile, Action check) => Begin(profile, check, null);
+
+        internal static MediaRecovery BeginRehearsal(RetailProfilePaths profile, Action check) => Begin(profile, check, true);
+
+        private static MediaRecovery Begin(RetailProfilePaths profile, Action check, bool? preparing)
         {
             var guard = new MediaRecovery(profile, Guid.NewGuid().ToString("N"), check);
             try
@@ -69,10 +75,11 @@ internal sealed partial class RetailAttemptLease
                 guard.RequireIdleWriter();
                 check();
                 Directory.CreateDirectory(guard.root);
-                var rows = new Inventory(guard.AttemptId, profile, Enum.GetValues<MediaFile>().Select(guard.Capture).ToArray());
+                var rows = new Inventory(guard.AttemptId, profile, Enum.GetValues<MediaFile>().Select(guard.Capture).ToArray(), Preparing: preparing);
                 guard.Verify(rows, staged: false);
                 guard.Publish(rows);
-                guard.canStage = true;
+                guard.canStage = preparing == null;
+                guard.canPrepare = preparing == true;
                 return guard;
             }
             catch { guard.lease.Dispose(); throw; }
@@ -218,6 +225,9 @@ internal sealed partial class RetailAttemptLease
                     (row.Original != null && row.Temporary != null && row.Original.Identity != row.Temporary.Identity))
                     throw new InvalidDataException("Unexpected media file binding.");
             }
+            if (inventory.Preparing != null && (inventory.Preparing != true || inventory.Rehearsal != null ||
+                inventory.Local != null || inventory.Files.Any(row => row.State != Phase.Baseline)))
+                throw new InvalidDataException("Unexpected rehearsal baseline.");
             if (inventory.Local != null) ValidateLocal(inventory.Local);
             return inventory;
         }
@@ -304,6 +314,20 @@ internal sealed partial class RetailAttemptLease
         internal void Reconcile(Func<string, MediaSurfaceChecks> checkOtherSurfaces)
         {
             if (armed != null) throw new InvalidOperationException("Revoke the media permit before recovery.");
+            var inventory = Load();
+            if (inventory.Rehearsal != null || inventory.Preparing != null)
+                throw new InvalidOperationException("Use bound rehearsal recovery.");
+            var conflicts = RestoreRows();
+            RequireNoConflicts(conflicts);
+            requireClosed();
+            if (checkOtherSurfaces(AttemptId) != new MediaSurfaceChecks(AttemptId, true, true, true, true))
+                throw new InvalidDataException("Other profile recovery checks remain outstanding.");
+            requireClosed();
+            PublishIdle(Load());
+        }
+
+        private List<string> RestoreRows()
+        {
             canStage = false;
             List<string> conflicts = [];
             foreach (var role in Enum.GetValues<MediaFile>())
@@ -317,20 +341,21 @@ internal sealed partial class RetailAttemptLease
                     conflicts.Add(role.ToString());
                 }
             }
-            RestoreLocal(conflicts);
+            try { RestoreLocal(conflicts); }
+            catch (Exception problem) when (IsConflict(problem)) { conflicts.Add("Local pair"); }
+            return conflicts;
+        }
+
+        private static void RequireNoConflicts(List<string> conflicts)
+        {
             if (conflicts.Count != 0) throw new InvalidDataException("Inspect protected files: " + string.Join(", ", conflicts));
-            requireClosed();
-            if (checkOtherSurfaces(AttemptId) != new MediaSurfaceChecks(AttemptId, true, true, true, true))
-                throw new InvalidDataException("Other profile recovery checks remain outstanding.");
-            requireClosed();
-            PublishIdle(Load());
         }
 
         private static bool IsConflict(Exception problem) =>
             problem is InvalidDataException or IOException or UnauthorizedAccessException or Win32Exception;
 
         /// <summary>Keep verified bytes immutable through the switch. Absence can only be checked at the boundary.</summary>
-        private void PublishIdle(Inventory rows)
+        private void PublishIdle(Inventory rows, Action? checkRehearsal = null)
         {
             List<FileStream> held = [];
             List<string> absent = [];
@@ -356,6 +381,7 @@ internal sealed partial class RetailAttemptLease
                     if (RegisteredDigest() != digest) throw new InvalidDataException("Media obligation changed.");
                     if (rows.Local != null) VerifyLocal(rows.Local, staged: false);
                     foreach (string path in absent) RequireAbsent(path);
+                    checkRehearsal?.Invoke();
                 });
             }
             finally

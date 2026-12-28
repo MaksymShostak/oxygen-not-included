@@ -51,13 +51,20 @@ public sealed class WorkshopSaveInventoryTests
         using (var inventory = WorkshopSaveInventory.Capture(paths, null, default))
         {
             digest = inventory.BaselineSha256;
+            inventory.RequireHeld(paths, null, digest);
+            await Assert.That(() => inventory.RequireHeld(paths, temp.Path, digest)).Throws<InvalidDataException>();
+            await Assert.That(() => inventory.RequireHeld(paths, null, "")).Throws<InvalidDataException>();
             await Assert.That(File.ReadAllText(save)).IsEqualTo("first");
             await Assert.That(() => File.WriteAllText(save, "other")).Throws<IOException>();
             await Assert.That(() => File.Delete(save)).Throws<IOException>();
             inventory.Verify(default);
         }
         using (var resumed = WorkshopSaveInventory.Resume(paths, null, digest, default))
+        {
             resumed.Verify(default);
+            resumed.Dispose();
+            await Assert.That(() => resumed.RequireHeld(paths, null, digest)).Throws<ObjectDisposedException>();
+        }
         File.WriteAllText(save, "other");
         await Assert.That(() => { using var bad = WorkshopSaveInventory.Resume(paths, null, digest, default); })
             .Throws<InvalidDataException>();
@@ -136,6 +143,7 @@ public sealed class WorkshopSaveInventoryTests
             case "absence": Directory.CreateDirectory(timelapses); break;
             default: throw new ArgumentOutOfRangeException(nameof(mutation));
         }
+        await Assert.That(() => inventory.RequireHeld(paths, null, inventory.BaselineSha256)).Throws<InvalidDataException>();
         await Assert.That(() => inventory.Verify(default)).Throws<InvalidDataException>();
     }
 

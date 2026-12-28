@@ -95,7 +95,7 @@ internal sealed partial class RetailAttemptLease
 
         private WorkshopMediaPermit PublishPermit(RetailFixtureManifest.Fixture fixture, FileDigest source, DateTime deadline)
         {
-            if (!canStage || armed != null) throw new InvalidOperationException("Only a fresh media owner can arm once.");
+            if ((!canStage && requirePrepared == null) || armed != null) throw new InvalidOperationException("Only a fresh media owner can arm once.");
             if (fixture.Id != "blueprints-delivery" || !RetailAcceptanceProof.IsHash(fixture.Sha256) ||
                 fixture.Sha256 != source.Sha256 || fixture.Bytes <= 0 || fixture.Bytes != source.ByteLength ||
                 deadline.Kind != DateTimeKind.Utc || deadline <= DateTime.UtcNow)
@@ -105,7 +105,10 @@ internal sealed partial class RetailAttemptLease
                 source.Sha256, host.Id, new DateTimeOffset(host.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(), host.SessionId, deadline);
             var rows = Load();
             Verify(rows, staged: true);
+            RequireSelected(rows, fixture, source);
             canStage = false;
+            var recheck = requirePrepared;
+            requirePrepared = null;
             try
             {
                 // The player may write profile files. Local modules, receipt and recovery evidence stay pinned.
@@ -117,6 +120,7 @@ internal sealed partial class RetailAttemptLease
                 {
                     requireClosed();
                     Verify(RequireRecoveryFiles(), staged: true);
+                    recheck?.Invoke();
                     armedUtc = DateTime.UtcNow;
                     if (armedUtc >= deadline) throw new InvalidDataException("Media permit expired before publication.");
                 });
@@ -139,6 +143,7 @@ internal sealed partial class RetailAttemptLease
             RequireBoundPath(lease.writer);
             foreach (var file in heldRecoveryFiles) RequireBoundPath(file);
             var rows = Load();
+            if (rows.Rehearsal != null) RequireSavePins(rows.Rehearsal);
             if (rows.Local != null) RequireLocalTree(rows.Local);
             foreach (var row in rows.Files)
                 if (row.Backup == null) RequireAbsent(BackupPath(row.Role));
@@ -181,7 +186,11 @@ internal sealed partial class RetailAttemptLease
                 expiryWait?.Dispose();
                 expiryWait = null;
                 ReleaseRecoveryFiles();
-                if (disposing) lease.Dispose();
+                if (disposing)
+                {
+                    ReleaseSaves();
+                    lease.Dispose();
+                }
             }
         }
 
@@ -206,6 +215,7 @@ internal sealed partial class RetailAttemptLease
                     if (remaining <= TimeSpan.Zero)
                     {
                         ReleaseRecoveryFiles();
+                        ReleaseSaves();
                         lease.Dispose();
                         expiryWait!.Dispose();
                         expiryWait = null;
@@ -323,12 +333,20 @@ internal sealed partial class RetailAttemptLease
                 var original = MediaFileStamp.Read(source, fixture.Path);
                 if (source.Length != fixture.ByteLength || original.Sha256.ToLowerInvariant() != permit.FixtureSha256)
                     throw new InvalidDataException("The selected source changed before rehearsal.");
-                string copyPath = Path.Combine(paths.LeaseRoot, "attempts", AttemptId, "colony.sav");
+                string copyPath = CopyPath;
+                var binding = Authorized(() => Load().Rehearsal);
+                if (binding != null && (binding.Original != original || binding.Source != fixture ||
+                    binding.Fixture != inputs.Delivery || binding.Candidate != inputs.Candidate ||
+                    binding.CandidateDirectory != inputs.Sources.Candidate.Layout.CandidateDirectory ||
+                    binding.CompanionBundle != inputs.CompanionBundle || binding.CompanionSha256 != inputs.CompanionSha256 ||
+                    binding.Player != inputs.Player || binding.Log != RehearsalLogPath || binding.Session != permit.SessionId ||
+                    binding.Recorder != recorderDirectory || binding.Destination != attemptDirectory))
+                    throw new InvalidDataException("Rehearsal inputs do not match this attempt.");
                 string outcomePath = Path.Combine(root, "scene-outcome");
                 if (MediaFileStamp.Inspect(outcomePath) != null)
                     throw new InvalidDataException("A fresh media outcome file is required.");
                 source.Position = 0;
-                var created = Authorized(() => WritePrivate(copyPath, source, () =>
+                var created = binding?.Copy ?? Authorized(() => WritePrivate(copyPath, source, () =>
                 {
                     lifetime.Work.ThrowIfCancellationRequested();
                     if (DateTime.UtcNow >= permit.DeadlineUtc)

@@ -16,7 +16,21 @@ internal sealed class WorkshopSaveInventory : IDisposable
     private readonly RetailProfilePaths paths;
     private readonly string? cloudTarget;
     private readonly List<IDisposable> held = [];
+    private readonly Dictionary<string, string> pinnedHashes = new(StringComparer.Ordinal);
     private bool disposed;
+
+    /// <summary>Repeat the namespace pass before staging. Reuse bytes only for saves held against writes since capture.</summary>
+    internal void RequireHeld(RetailProfilePaths profile, string? approvedCloudTarget, string digest)
+    {
+        RequireBinding(profile, approvedCloudTarget, digest);
+        if (Scan(false, CancellationToken.None, reusePinned: true) != digest) throw Conflict();
+    }
+
+    internal void RequireBinding(RetailProfilePaths profile, string? approvedCloudTarget, string digest)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (profile != paths || approvedCloudTarget != cloudTarget || digest != BaselineSha256) throw Conflict();
+    }
 
     internal string BaselineSha256 { get; private set; } = "";
 
@@ -81,7 +95,7 @@ internal sealed class WorkshopSaveInventory : IDisposable
     private static InvalidDataException Conflict() =>
         new("Save or history inventory could not be verified. Preserve the private recovery record.");
 
-    private string Scan(bool acquire, CancellationToken token)
+    private string Scan(bool acquire, CancellationToken token, bool reusePinned = false)
     {
         var temporary = new List<IDisposable>();
         try
@@ -94,7 +108,8 @@ internal sealed class WorkshopSaveInventory : IDisposable
                     if (SmokeWorkspace.Within(cloudTarget, root) || SmokeWorkspace.Within(root, cloudTarget))
                         throw Conflict();
                 }
-            return new ScanSession(paths.KleiRoot, cloudTarget, acquire ? held : temporary, temporary, token).Read();
+            return new ScanSession(paths.KleiRoot, cloudTarget, acquire ? held : temporary, temporary, token,
+                acquire || reusePinned ? pinnedHashes : null).Read();
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or ArgumentException or NotSupportedException or System.Security.SecurityException
@@ -107,7 +122,7 @@ internal sealed class WorkshopSaveInventory : IDisposable
     }
 
     private sealed class ScanSession(string klei, string? cloudTarget, List<IDisposable> protection,
-        List<IDisposable> temporary, CancellationToken token)
+        List<IDisposable> temporary, CancellationToken token, Dictionary<string, string>? pinned)
     {
         private readonly SortedDictionary<string, string> rows = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string[]> directories = new(StringComparer.Ordinal);
@@ -247,12 +262,15 @@ internal sealed class WorkshopSaveInventory : IDisposable
         private string ReadFile(string path)
         {
             var handle = Open(path, directory: false, follow: false);
-            var lifetime = path.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) ? protection : temporary;
+            bool save = path.EndsWith(".sav", StringComparison.OrdinalIgnoreCase);
+            var lifetime = save ? protection : temporary;
             lifetime.Add(handle);
             var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1);
             lifetime.Add(stream);
             string id = MediaFileStamp.RequireIdentity(stream, path);
             long length = stream.Length;
+            string key = FormattableString.Invariant($"file:{id}:{length}:");
+            if (save && pinned != null && pinned.TryGetValue(key, out string? digest)) return key + digest;
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             while (true)
             {
@@ -263,7 +281,9 @@ internal sealed class WorkshopSaveInventory : IDisposable
             }
             if (stream.Position != length || stream.Length != length || MediaFileStamp.RequireIdentity(stream, path) != id)
                 throw Conflict();
-            return FormattableString.Invariant($"file:{id}:{length}:{Convert.ToHexString(hash.GetHashAndReset())}");
+            string sha = Convert.ToHexString(hash.GetHashAndReset());
+            if (save && pinned != null && !ReferenceEquals(temporary, protection)) pinned.Add(key, sha);
+            return key + sha;
         }
     }
 

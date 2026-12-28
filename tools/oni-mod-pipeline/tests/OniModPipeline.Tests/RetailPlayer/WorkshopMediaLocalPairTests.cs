@@ -10,7 +10,7 @@ using Recovery = MaksymShostak.OniModPipeline.RetailPlayer.RetailAttemptLease.Me
 
 namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
-public sealed class WorkshopMediaLocalPairTests
+public sealed partial class WorkshopMediaLocalPairTests
 {
     [Test]
     [Arguments("../colony.sav")]
@@ -171,7 +171,9 @@ public sealed class WorkshopMediaLocalPairTests
         plan.RequireOriginal();
         if (scenario != null)
         {
-            await ExerciseRecovery(paths, plan, scenario);
+            if (scenario.StartsWith("prepare-", StringComparison.Ordinal))
+                await ExercisePreparation(paths, inputs, plan, scenario["prepare-".Length..]);
+            else await ExerciseRecovery(paths, plan, scenario);
             return;
         }
         if (trial.StartsWith("replace-", StringComparison.Ordinal))
