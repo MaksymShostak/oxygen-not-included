@@ -258,6 +258,11 @@ public sealed class WorkshopMediaInputTests
     [Arguments("replaced-fixture", "QA source")]
     [Arguments("attempt-fixture", "QA source")]
     [Arguments("attempt-neighbor", "")]
+    [Arguments("attempt-file", "attempt storage")]
+    [Arguments("dangling-attempts", "attempt storage")]
+    [Arguments("redirected-fixture", "attempt storage")]
+    [Arguments("redirected-pointer", "attempt storage")]
+    [Arguments("late-redirect", "attempt storage")]
     [Arguments("wrong-prior-digest", "receipt")]
     public async Task Rehearsal_OnlyPlansAgainstTheVerifiedPriorPair(string trial, string refusal)
     {
@@ -273,6 +278,26 @@ public sealed class WorkshopMediaInputTests
         if (trial == "linked-fixture")
             await Assert.That(CreateHardLink(alternate, inputs.Save, IntPtr.Zero)).IsTrue();
         if (trial == "replaced-fixture") File.Copy(inputs.Save, alternate);
+        string attempts = Path.Combine(paths.LeaseRoot, "attempts");
+        string physical = Path.Combine(paths.LeaseRoot, "physical");
+        string pending = Path.Combine(paths.LeaseRoot, "pending");
+        string physicalSave = Path.Combine(physical, "colony.sav");
+        if (trial == "attempt-file")
+        {
+            Directory.CreateDirectory(paths.LeaseRoot);
+            await File.WriteAllBytesAsync(attempts, []);
+        }
+        bool junction = trial is "redirected-fixture" or "redirected-pointer" or "late-redirect" or "dangling-attempts";
+        if (junction)
+        {
+            Directory.CreateDirectory(physical);
+            await TestDirectoryLink.CreateAsync(paths.LeaseRoot, trial == "late-redirect" ? "pending" : "attempts", "physical");
+            if (trial == "dangling-attempts") Directory.Delete(physical);
+            else File.Copy(inputs.Save, physicalSave);
+            if (trial == "redirected-fixture")
+                inputs.Arguments[Array.IndexOf(inputs.Arguments, "--fixture") + 1] = physicalSave;
+        }
+        if (trial == "attempt-neighbor") Directory.CreateDirectory(attempts);
         if (trial is "attempt-fixture" or "attempt-neighbor")
         {
             string directory = Directory.CreateDirectory(Path.Combine(paths.LeaseRoot,
@@ -325,6 +350,7 @@ public sealed class WorkshopMediaInputTests
         string selected = trial switch
         {
             "prior-pointer" => oldSave,
+            "redirected-pointer" or "late-redirect" => physicalSave,
             "alias-pointer" => Path.Combine(paths.LeaseRoot, "other", "..", "ATTEMPTS.", ".", oldId, "colony.sav").Replace('\\', '/'),
             "device-pointer" => @"\\?\" + oldSave,
             "short-pointer" => Path.Combine(paths.LeaseRoot, "ATTEMP~1", oldId, "colony.sav"),
@@ -349,6 +375,7 @@ public sealed class WorkshopMediaInputTests
         }, new WorkshopRehearsalHost(() =>
         {
             if (++desktops > 1 && trial == "changed-session") throw new InvalidOperationException();
+            if (desktops == 2 && trial == "late-redirect") Directory.Move(pending, attempts);
             if (desktops == 2 && trial == "replaced-fixture")
                 File.Replace(alternate, inputs.Save, external.GetPath("original.sav"));
         }, closed => new(closed, () => []), path =>
@@ -359,14 +386,20 @@ public sealed class WorkshopMediaInputTests
         string[] consent = trial == "no-consent" ? [] : ["--shared-profile-workshop-media"];
         string destination = trial == "unsafe" ? Path.Combine(saves, "new") : output.GetPath("new");
         string[] cloud = trial == "cloud-without-link" ? ["--cloud-save-store", Directory.CreateDirectory(temp.GetPath("cloud")).FullName] : [];
-        string[] Snapshot() => Directory.EnumerateFileSystemEntries(temp.Path, "*", SearchOption.AllDirectories)
+        // Snapshot physical entries without traversing the synthetic junction, which may be dangling.
+        string[] Snapshot() => Directory.EnumerateFileSystemEntries(temp.Path, "*",
+                new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false })
             .Order().Select(path => Directory.Exists(path) ? path : path + Hash(path)).ToArray();
+        string? linkTarget = junction ? new DirectoryInfo(trial == "late-redirect" ? pending : attempts).LinkTarget : null;
         var before = Snapshot();
         var result = await DiagnoseCommandTests.InvokeAsync(root,
             ["capture-workshop-media", "rehearse-blueprints", .. inputs.Arguments, .. consent, .. cloud,
             "--prior-candidate", candidate.Root, "--prior-candidate-digest", trial == "wrong-prior-digest" ? new string('0', 64) : provenance.ReleaseContentDigest,
             "--prior-companion-directory", previous, "--prior-companion-sha256", Hash(inputs.Dll),
             "--recorder-directory", trial == "alias" ? Path.Combine(recorder, ".") : recorder, "--results-directory", destination]);
+        if (trial == "late-redirect") await Assert.That(result.StandardOutput).Contains("Scanning");
+        else if (refusal == "attempt storage") await Assert.That(desktops).IsEqualTo(0);
+        if (junction) await Assert.That(new DirectoryInfo(attempts).LinkTarget).IsEqualTo(linkTarget);
         await Assert.That(before.SequenceEqual(Snapshot())).IsTrue();
         await Assert.That(Directory.EnumerateFileSystemEntries(output.Path).Any()).IsFalse();
         await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "alias" ? 0 : 1);

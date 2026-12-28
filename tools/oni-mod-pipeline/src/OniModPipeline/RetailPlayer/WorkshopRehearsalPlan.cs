@@ -46,9 +46,10 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         var paths = profile.Paths;
         var game = Path.GetDirectoryName(inputs.Player)!;
         output.WriteLine("Read-only Blueprints preflight. Keep this report private.");
-        remedy("Select the original single-link QA source outside private attempt storage.");
         var fixture = inputs.Sources.Fixture;
         var attempts = Path.Combine(paths.LeaseRoot, "attempts");
+        RequireAttemptRoot();
+        remedy("Select the original single-link QA source outside private attempt storage.");
         if (SmokeWorkspace.Within(fixture.Path, attempts))
             throw new InvalidDataException();
         var original = MediaFileStamp.Inspect(fixture.Path);
@@ -77,6 +78,7 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         var files = Enum.GetValues<MediaFile>().ToDictionary(role => role, role => MediaFileStamp.Inspect(paths.ProtectedFile(role)));
         remedy("Verify mods.json registrations for both Local mods and all Spaced Out choices.");
         var activation = WorkshopMediaActivation.Create(ReadOriginal(MediaFile.Registry));
+        RequireAttemptRoot();
         remedy("Verify the original active save selection in kplayerprefs.yaml is outside private attempt storage.");
         WorkshopProfileDeltas.RequireActiveSave(ReadOriginal(MediaFile.Preferences), attempts);
         remedy("Close the player and verify stable Unity display preferences.");
@@ -114,6 +116,21 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
             if (!profile.CheckSession(steam)) throw new InvalidOperationException();
         }
 
+        // A junction's physical target could otherwise pass both lexical comparisons.
+        // Inspect only the known root, never a path taken from the save preference.
+        void RequireAttemptRoot()
+        {
+            remedy("Verify that private attempt storage is absent or an ordinary, unlinked directory.");
+            SmokeWorkspace.CheckPath(attempts);
+            try
+            {
+                const FileAttributes mask = FileAttributes.Directory | FileAttributes.ReparsePoint;
+                if ((File.GetAttributes(attempts) & mask) != FileAttributes.Directory) throw new InvalidDataException();
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+
         void RequireQuietProfile()
         {
             remedy("Use an active, unlocked Windows x64 desktop.");
@@ -124,6 +141,7 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
             RetailAttemptLease.RequireIdle(Path.Combine(paths.LeaseRoot, "profile.lock"));
             remedy("Resolve pending startup actions in kplayerprefs.yaml or settings.yml.");
             RetailStartup.Verify(game, paths.KleiRoot);
+            RequireAttemptRoot();
         }
     }
 
