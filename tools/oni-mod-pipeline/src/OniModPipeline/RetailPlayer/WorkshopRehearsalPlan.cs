@@ -31,8 +31,7 @@ internal sealed record WorkshopRehearsalHost(Action RequireDesktop, Func<Action,
 }
 
 /// <summary>
-/// A private observation, never authority to stage. A writer must reread the sources, acquire the lease,
-/// pin fresh output, reacquire the save guard and bind its own verified backups before any change.
+/// A private observation. Only the optional operation runs with the output and save guards held.
 /// </summary>
 internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopMediaInputs Inputs,
     WorkshopRehearsalSelection Selection, string Steam, WorkshopMediaLocalPair Pair, WorkshopMediaActivation Activation,
@@ -41,7 +40,8 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
 {
     internal static async Task<WorkshopRehearsalPlan> InspectAsync(WorkshopMediaProfile profile, WorkshopRehearsalHost host,
         WorkshopMediaInputs inputs, WorkshopRehearsalSelection selection, TextWriter output, Action<string> remedy,
-        CancellationToken token)
+        CancellationToken token,
+        Func<WorkshopRehearsalPlan, WorkshopMediaDisplay, WorkshopSaveInventory, WorkshopMediaOutput, Task>? operation = null)
     {
         var paths = profile.Paths;
         var game = Path.GetDirectoryName(inputs.Player)!;
@@ -102,8 +102,10 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         remedy("Verify that the original QA source stayed unchanged throughout preflight.");
         if (MediaFileStamp.Inspect(fixture.Path) != original) throw new InvalidDataException();
         token.ThrowIfCancellationRequested();
-        return new(paths, inputs, selection, steam, pair, activation, files, sample, snapshot.Bytes,
+        var plan = new WorkshopRehearsalPlan(paths, inputs, selection, steam, pair, activation, files, sample, snapshot.Bytes,
             snapshot.Sha256, inventory.BaselineSha256, original);
+        if (operation != null) await operation(plan, display, inventory, destination).ConfigureAwait(false);
+        return plan;
 
         byte[] ReadOriginal(MediaFile role)
         {
@@ -145,7 +147,7 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         }
     }
 
-    internal void Report(TextWriter output)
+    internal void Report(TextWriter output, bool capture = false)
     {
         output.WriteLine($"Active desktop, player closed, Steam running at {Steam}. Keep Steam and Cloud settings unchanged.");
         output.WriteLine($"Game {Inputs.Player}. No pending startup. Idle lease location {Paths.LeaseRoot}.");
@@ -171,6 +173,7 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         output.WriteLine($"Save and history SHA-256 {SaveDigest}. Never overwrite or delete saves. Verify originals again after exit.");
         if (Selection.CloudStore != null) output.WriteLine($"Protected physical cloud store {Selection.CloudStore}.");
         output.WriteLine($"Proposed private stills directory {Selection.Destination}. Verify parent privacy and synchronization exclusions.");
-        output.WriteLine("Snapshot only. No lease acquired, backup made, staging authorized, game launched, capture performed or release evidence issued.");
+        output.WriteLine("During capture kplayerprefs.yaml temporarily points SaveFilenameKey/ to the private colony.sav copy. Restore the original preference after exit.");
+        if (!capture) output.WriteLine("Snapshot only. No lease acquired, backup made, staging authorized, game launched, capture performed or release evidence issued.");
     }
 }

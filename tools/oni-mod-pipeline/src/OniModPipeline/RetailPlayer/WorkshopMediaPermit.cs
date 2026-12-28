@@ -297,10 +297,60 @@ internal sealed partial class RetailAttemptLease
             });
         }
 
-        /// <summary>Listen before launch. Pin both saves through peer exit. Never remove even a partial copy.</summary>
-        internal async Task<WorkshopStillResult> RehearseMediaAsync(WorkshopMediaInputs inputs,
-            string recorderDirectory, string attemptDirectory, CancellationToken token)
+        private bool launchPending;
+        private bool recorderPending;
+
+        internal async Task<WorkshopStillResult> RunPlayerAsync(WorkshopMediaInputs inputs, WorkshopMediaProfile profile,
+            WorkshopMediaOutput output, TextWriter progress, CancellationToken token)
         {
+            var context = RehearsalContext ?? throw new InvalidOperationException("Prepare the rehearsal before launch.");
+            try
+            {
+                return await RehearseMediaAsync(inputs, context.Recorder, context.Destination, token, Launch, progress, output)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failure is WorkshopMediaChild.UnresolvedException ||
+                failure is AggregateException group && group.Flatten().InnerExceptions.Any(e => e is WorkshopMediaChild.UnresolvedException))
+            {
+                recorderPending = true;
+                throw;
+            }
+
+            void Launch(CancellationToken work)
+            {
+                if (output.DirectoryPath != context.Destination)
+                    throw new InvalidOperationException("A prepared rehearsal and its reserved output are required.");
+                Verify(Load(), staged: true);
+                output.RequireCurrent();
+                WorkshopStillRecorder.RequireDestination(context.Recorder, context.Destination);
+                RetailStartup.Verify(Path.GetDirectoryName(context.Player)!, paths.KleiRoot);
+                RequireAbsent(RehearsalLogPath);
+                RequireSession(profile, context.Player, context.Steam, context.Session);
+                var start = RetailLaunch.Select(context.Player, RehearsalLogPath, profile.Installations, "windowed").Start;
+                if (start.FileName != context.Steam) throw new InvalidDataException("Steam launch owner changed.");
+                work.ThrowIfCancellationRequested();
+                if (DateTime.UtcNow >= armed!.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
+                // Steam can forward the request and immediately exit. Only the authenticated player settles it.
+                launchPending = true;
+                using var launcher = Process.Start(start) ?? throw new InvalidOperationException("Steam launch failed.");
+            }
+        }
+
+        internal Task<WorkshopStillResult> RehearseMediaAsync(WorkshopMediaInputs inputs,
+            string recorderDirectory, string attemptDirectory, CancellationToken token) =>
+            RehearseMediaAsync(inputs, recorderDirectory, attemptDirectory, token, null, TextWriter.Null, null);
+
+        /// <summary>Listen before launch. Pin both saves through peer exit. Never remove even a partial copy.</summary>
+        private async Task<WorkshopStillResult> RehearseMediaAsync(WorkshopMediaInputs inputs,
+            string recorderDirectory, string attemptDirectory, CancellationToken token, Action<CancellationToken>? launch,
+            TextWriter progress, WorkshopMediaOutput? output)
+        {
+            void Report(string message)
+            {
+                progress.WriteLine(message);
+                progress.Flush();
+            }
+
             WorkshopMediaPermit permit;
             CancellationToken revoked;
             lock (permitGate)
@@ -357,6 +407,12 @@ internal sealed partial class RetailAttemptLease
                     MediaFileStamp.Read(copy, copyPath) != created)
                     throw new InvalidDataException("Unexpected private media copy.");
                 using var pipe = Authorized(() => new SmokePipe("OniPlayerTests.v1." + AttemptId));
+                if (launch != null)
+                {
+                    Report("Starting windowed ONI through Steam.");
+                    Authorized(() => { launch(lifetime.Work); return true; });
+                }
+                Report("Waiting for ONI authentication.");
                 using var player = await Authorized(() =>
                     pipe.AcceptPlayerAsync(inputs.Player, permit.SessionId, armedUtc, lifetime.Work)).ConfigureAwait(false);
                 await Authorized(() =>
@@ -375,6 +431,7 @@ internal sealed partial class RetailAttemptLease
                     Path.Combine(root, "Player.log"), false, paths.ProductDirectory, inputs.Candidate.ProductSha256,
                     paths.CompanionDirectory, inputs.CompanionSha256);
                 var scene = Authorized(() => permit.VerifyIdentity(frame, expected, player.Id));
+                Report($"Authenticated ONI process {player.Id}.");
                 void RequirePlayerAndSaves()
                 {
                     if (player.HasExited || DateTime.UtcNow >= permit.DeadlineUtc ||
@@ -384,6 +441,7 @@ internal sealed partial class RetailAttemptLease
                 }
                 async Task<WorkshopMediaScene.Take?> QuitAsync()
                 {
+                    Report("Requesting ONI exit.");
                     await Authorized(() =>
                     {
                         RequirePlayerAndSaves();
@@ -399,6 +457,8 @@ internal sealed partial class RetailAttemptLease
                         scene.AcceptDetached(detached);
                         return player.WaitForExitAsync(lifetime.Exit);
                     }, exiting: true).ConfigureAwait(false);
+                    launchPending = false;
+                    Report($"ONI exited with code {player.ExitCode}.");
                     return Authorized(() =>
                     {
                         var take = scene.VerifyExit(player.ExitCode, MediaFileStamp.Inspect(outcomePath)?.Sha256);
@@ -424,8 +484,15 @@ internal sealed partial class RetailAttemptLease
 
                 async Task<WorkshopStillRecorder.Pair> RecordAsync(WorkshopMediaWindow window, WorkshopCaptureLifetime capture)
                 {
-                    var commands = new CaptureCommands(this, permit, lifetime, capture, custody, window.RequireCurrent,
+                    void RequireCurrent()
+                    {
+                        window.RequireCurrent();
+                        output?.RequireCurrent();
+                    }
+
+                    var commands = new CaptureCommands(this, permit, lifetime, capture, custody, RequireCurrent,
                         RequirePlayerAndSaves, pipe.SendAsync);
+                    Report("Loading the private colony copy.");
                     await commands.Dispatch(scene.Load).ConfigureAwait(false);
                     var held = await Receive("media-held", capture.Token).ConfigureAwait(false);
                     commands.Settle(() => { scene.AcceptHeld(held); return scene; });
@@ -438,15 +505,17 @@ internal sealed partial class RetailAttemptLease
                     }
 
                     var before = await ViewAsync(scene.Prepare).ConfigureAwait(false);
+                    Report("Capturing the before still.");
                     var result = await WorkshopStillRecorder.CaptureAsync(window, recorderDirectory, attemptDirectory,
                         before.Minimum, before.Maximum, async () =>
                         {
                             // The recorder has flushed, reopened and decoded before.png and still pins it.
                             await ViewAsync(scene.Confirm).ConfigureAwait(false);
                             await ViewAsync(scene.Prepare).ConfigureAwait(false);
+                            Report("Capturing the after still.");
                         }, commands).ConfigureAwait(false);
                     await ViewAsync(scene.Confirm).ConfigureAwait(false);
-                    window.RequireCurrent();
+                    RequireCurrent();
                     capture.Check();
                     return result;
                 }

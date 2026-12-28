@@ -1,0 +1,124 @@
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Text.Json;
+using MaksymShostak.OniModPipeline.RetailPlayer;
+
+namespace MaksymShostak.OniModPipeline.Cli;
+
+[SupportedOSPlatform("windows")]
+internal static class WorkshopRehearsalOperator
+{
+    internal static async Task CaptureAsync(WorkshopRehearsalPlan plan, WorkshopMediaProfile profile,
+        WorkshopRehearsalHost host, WorkshopMediaDisplay display, WorkshopSaveInventory saves,
+        WorkshopMediaOutput output, TextWriter progress, Func<Task<WorkshopMediaInputs>> reread,
+        Action<string> remedy, CancellationToken token)
+    {
+        plan.Report(progress, capture: true);
+        remedy("Recheck the candidate, fixture, game, companion and recorder after the save scan.");
+        var inputs = await reread().ConfigureAwait(false);
+        if (inputs.Candidate != plan.Inputs.Candidate || inputs.Sources.Fixture != plan.Inputs.Sources.Fixture ||
+            inputs.Delivery != plan.Inputs.Delivery || inputs.CompanionSha256 != plan.Inputs.CompanionSha256 ||
+            !inputs.CompanionFiles.SequenceEqual(plan.Inputs.CompanionFiles)) throw new InvalidDataException();
+        host.RequireTools(plan.Selection.Recorder);
+        RequireFreeProbes(profile.Paths, remedy);
+        remedy("Close ONI in every session and check the profile lease and private backup storage.");
+        token.ThrowIfCancellationRequested();
+        using var owner = RetailAttemptLease.MediaRecovery.BeginRehearsal(profile.Paths, RequireClosed);
+        WorkshopStillResult result;
+        try
+        {
+            progress.WriteLine($"Private rehearsal attempt {owner.AttemptId}");
+            progress.WriteLine($"Temporary SaveFilenameKey/ target {Path.Combine(profile.Paths.LeaseRoot, "attempts", owner.AttemptId, "colony.sav")}");
+            progress.Flush();
+            remedy("Preparation stopped. Check the original Local pair, profile and private save copy.");
+            token.ThrowIfCancellationRequested();
+            owner.PrepareRehearsal(plan, profile, display, saves);
+            remedy("Check the private results directory and available space.");
+            output.Create();
+            RequireFreeProbes(profile.Paths, remedy);
+            remedy("Check the desktop and staged inputs before arming capture.");
+            host.RequireDesktop();
+            token.ThrowIfCancellationRequested();
+            owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(10));
+            remedy("Player capture stopped. Inspect the private player log and any partial stills.");
+            result = await owner.RunPlayerAsync(inputs, profile, output, progress, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                owner.RevokeMedia();
+                owner.ReconcileRehearsal(profile, display, saves);
+            }
+            catch (Exception error)
+            {
+                remedy(RecoveryFailure(owner.AttemptId, error));
+                throw;
+            }
+        }
+
+        remedy("Profile reconciled. Check the private stills and result directory. No verified result was published.");
+        token.ThrowIfCancellationRequested();
+        if (result.AttemptId != owner.AttemptId) throw new InvalidDataException();
+        output.RequirePair(result.Stills);
+        string path = Path.Combine(output.DirectoryPath, "result.json");
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(file, new
+            {
+                schemaVersion = 1, kind = "private-blueprints-rehearsal", profileReconciled = true,
+                pixelAssessment = "pending", result
+            }, JsonSerializerOptions.Web);
+            file.Flush(true);
+        }
+        progress.WriteLine($"Profile reconciled. Inspect both private PNGs for pixel quality. Result {path}");
+    }
+
+    internal static void Resume(WorkshopMediaProfile profile, WorkshopRehearsalHost host, string id, TextWriter progress)
+    {
+        using var owner = RetailAttemptLease.MediaRecovery.Resume(profile.Paths, id, RequireClosed);
+        progress.WriteLine($"Reconciling private rehearsal {id}. Save verification may take several minutes.");
+        progress.Flush();
+        owner.ReconcileRehearsal(profile, host.Display(RequireClosed));
+        progress.WriteLine($"Reconciled {id}. No capture was started.");
+    }
+
+    private static void RequireClosed()
+    {
+        using var process = Process.GetCurrentProcess();
+        WindowsPlayerInventory.RequireClosed(process);
+    }
+
+    private static void RequireFreeProbes(RetailProfilePaths paths, Action<string> remedy)
+    {
+        var saves = Path.Combine(paths.KleiRoot, "save_files");
+        foreach (var path in new[] { Path.Combine(saves, "testfile"), Path.Combine(saves, "testsavefile"),
+            Path.Combine(saves, "__SPCCHK"), Path.Combine(paths.KleiRoot, "test"), Path.Combine(paths.PersistentData, "test") })
+        {
+            remedy($"Native test path occupied or inaccessible. Preserve existing data at {path}.");
+            try { _ = File.GetAttributes(path); }
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            throw new InvalidDataException();
+        }
+    }
+
+    internal static string RecoveryFailure(string id, Exception error)
+    {
+        const string prefix = "Inspect protected files: ";
+        string detail = "Check the registered attempt, original Steam session and protected files.";
+        if (error is InvalidDataException && error.Message.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var surfaces = error.Message[prefix.Length..].Split(", ").Select(name => name switch
+            {
+                "Registry" or "Options" or "Preferences" or "PlayerLog" or "PreviousLog" or "QA source" or
+                "private copy" or "save identities" or "saves and history" or "display" or "Steam session" => name,
+                _ => "Local pair"
+            });
+            detail = $"Inspect {string.Join(", ", surfaces.Distinct())}.";
+        }
+        return $"Reconciliation incomplete. {detail} Preserve backups and saves. Only after all ONI sessions close, " +
+            $"Steam has no pending launch and recording has ended, run capture-workshop-media reconcile-blueprints --shared-profile-workshop-media " +
+            $"--reconcile-attempt {id} --confirm-no-pending-steam-launch-and-recorder-finished";
+    }
+}

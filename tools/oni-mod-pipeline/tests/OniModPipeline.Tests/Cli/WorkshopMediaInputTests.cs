@@ -238,8 +238,35 @@ public sealed class WorkshopMediaInputTests
     }
 
     [Test]
+    [Arguments("no-consent", "--shared-profile-workshop-media")]
+    [Arguments("no-confirmation", "--confirm-no-pending-steam-launch-and-recorder-finished")]
+    [Arguments("bad-id", "exact registered attempt ID")]
+    [Arguments("mixed", "--capture")]
+    public async Task Reconcile_RefusesInvalidControlsBeforeResolvingProfile(string trial, string refusal)
+    {
+        var calls = 0;
+        var root = new RootCommand();
+        root.Subcommands.Add(WorkshopMediaCommand.Create(() =>
+        {
+            calls++;
+            throw new InvalidOperationException("Unexpected profile lookup.");
+        }));
+        string[] consent = trial == "no-consent" ? [] : ["--shared-profile-workshop-media"];
+        string[] confirmation = trial == "no-confirmation" ? [] : ["--confirm-no-pending-steam-launch-and-recorder-finished"];
+        string[] capture = trial == "mixed" ? ["--capture"] : [];
+        var result = await DiagnoseCommandTests.InvokeAsync(root,
+            ["capture-workshop-media", "reconcile-blueprints", .. consent, .. confirmation,
+             "--reconcile-attempt", trial == "bad-id" ? "invalid" : Guid.NewGuid().ToString("N"), .. capture]);
+
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.InvalidInput);
+        await Assert.That(result.StandardError).Contains(refusal);
+    }
+
+    [Test]
     [Arguments("valid", "")]
     [Arguments("no-consent", "--shared-profile-workshop-media")]
+    [Arguments("capture-no-consent", "--shared-profile-workshop-media")]
     [Arguments("prior", "receipt")]
     [Arguments("unsafe", "destination")]
     [Arguments("alias", "canonical")]
@@ -385,6 +412,7 @@ public sealed class WorkshopMediaInputTests
         root.Subcommands.Add(WorkshopMediaCommand.Create(() =>
         {
             profiles++;
+            if (trial == "capture-no-consent") throw new InvalidOperationException("Unexpected profile lookup.");
             return new(paths, system, _ => trial != "inactive");
         }, new WorkshopRehearsalHost(() =>
         {
@@ -397,7 +425,12 @@ public sealed class WorkshopMediaInputTests
             if (trial == "recorder") WorkshopStillRecorder.RequireTools(path);
             if (path != recorder) throw new InvalidDataException();
         })));
-        string[] consent = trial == "no-consent" ? [] : ["--shared-profile-workshop-media"];
+        string[] consent = trial switch
+        {
+            "no-consent" => [],
+            "capture-no-consent" => ["--capture"],
+            _ => ["--shared-profile-workshop-media"]
+        };
         string destination = trial == "unsafe" ? Path.Combine(saves, "new") : output.GetPath("new");
         string[] cloud = trial == "cloud-without-link" ? ["--cloud-save-store", Directory.CreateDirectory(temp.GetPath("cloud")).FullName] : [];
         // Snapshot physical entries without traversing the synthetic junction, which may be dangling.
@@ -416,7 +449,7 @@ public sealed class WorkshopMediaInputTests
         if (junction) await Assert.That(new DirectoryInfo(attempts).LinkTarget).IsEqualTo(linkTarget);
         await Assert.That(before.SequenceEqual(Snapshot())).IsTrue();
         await Assert.That(Directory.EnumerateFileSystemEntries(output.Path).Any()).IsFalse();
-        await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "alias" ? 0 : 1);
+        await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "capture-no-consent" or "alias" ? 0 : 1);
         await Assert.That((result.StandardOutput + result.StandardError).Contains("personal.sav", StringComparison.Ordinal)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains(oldId, StringComparison.OrdinalIgnoreCase)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains("Campaign~Winter", StringComparison.OrdinalIgnoreCase)).IsFalse();

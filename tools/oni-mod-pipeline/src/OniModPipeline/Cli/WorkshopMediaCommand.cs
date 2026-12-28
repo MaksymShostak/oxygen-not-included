@@ -5,7 +5,7 @@ using MaksymShostak.OniModPipeline.RetailPlayer;
 
 namespace MaksymShostak.OniModPipeline.Cli;
 
-/// <summary>Inspect a Blueprints rehearsal without starting a player or issuing QA evidence.</summary>
+/// <summary>Inspect, explicitly capture or reconcile a private Blueprints rehearsal.</summary>
 internal static class WorkshopMediaCommand
 {
     internal static Command Create(Func<WorkshopMediaProfile>? resolveProfile = null, WorkshopRehearsalHost? host = null)
@@ -71,12 +71,16 @@ internal static class WorkshopMediaCommand
         });
         command.Subcommands.Add(profile);
         command.Subcommands.Add(Rehearse(resolveProfile, host));
+        command.Subcommands.Add(Reconcile(resolveProfile, host));
         return command;
     }
 
     private static Command Rehearse(Func<WorkshopMediaProfile>? resolveProfile, WorkshopRehearsalHost? host)
     {
-        var command = new Command("rehearse-blueprints", "Read-only private preflight for Blueprints. No launch or capture.");
+        var command = new Command("rehearse-blueprints", "Read-only private preflight for Blueprints unless --capture is supplied.");
+        var capture = new Option<bool>("--capture") { Arity = ArgumentArity.Zero,
+            Description = "Temporarily stage the Local pair, activation and save pointer, launch ONI and capture private stills." };
+        command.Options.Add(capture);
         var sources = new InputOptions(command);
         var consent = new Option<bool>("--shared-profile-workshop-media") { Required = true, Arity = ArgumentArity.Zero };
         command.Options.Add(consent);
@@ -114,13 +118,21 @@ internal static class WorkshopMediaCommand
                 var inputs = await sources.ReadAsync(result, token).ConfigureAwait(false);
                 remedy = "Verify the current Windows profile and Steam installation.";
                 var account = (resolveProfile ?? WorkshopMediaProfile.Current)();
-                var plan = await WorkshopRehearsalPlan.InspectAsync(account, host ?? WorkshopRehearsalHost.Current(),
-                    inputs, selection, console.Output, message => remedy = message, token).ConfigureAwait(false);
-                plan.Report(console.Output);
+                bool live = result.GetValue(capture);
+                var desktop = host ?? WorkshopRehearsalHost.Current();
+                var plan = await WorkshopRehearsalPlan.InspectAsync(account, desktop,
+                    inputs, selection, console.Output, message => remedy = message, token,
+                    live ? (snapshot, display, saves, output) =>
+                    {
+                        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+                        return WorkshopRehearsalOperator.CaptureAsync(
+                            snapshot, account, desktop, display, saves, output, console.Output,
+                            () => sources.ReadAsync(result, token), message => remedy = message, token);
+                    } : null).ConfigureAwait(false);
+                if (!live) plan.Report(console.Output);
                 return (int)PipelineExitCode.Success;
             }
-            catch (Exception error) when (IsInputError(error) || error is System.Security.SecurityException
-                or System.ComponentModel.Win32Exception or OverflowException)
+            catch (Exception)
             {
                 console.Error.WriteLine(remedy);
                 return (int)PipelineExitCode.InvalidInput;
@@ -134,6 +146,41 @@ internal static class WorkshopMediaCommand
             command.Options.Add(option);
             return option;
         }
+    }
+
+    private static Command Reconcile(Func<WorkshopMediaProfile>? resolveProfile, WorkshopRehearsalHost? host)
+    {
+        var command = new Command("reconcile-blueprints", "Recover one registered rehearsal without launching ONI.");
+        var consent = new Option<bool>("--shared-profile-workshop-media") { Required = true, Arity = ArgumentArity.Zero };
+        var attempt = new Option<string>("--reconcile-attempt") { Required = true };
+        var settled = new Option<bool>("--confirm-no-pending-steam-launch-and-recorder-finished")
+            { Required = true, Arity = ArgumentArity.Zero };
+        command.Options.Add(consent);
+        command.Options.Add(attempt);
+        command.Options.Add(settled);
+        command.SetAction(result =>
+        {
+            var console = result.InvocationConfiguration;
+            var id = result.GetValue(attempt);
+            if (!OperatingSystem.IsWindows() || !result.GetValue(consent) || !result.GetValue(settled) ||
+                !Guid.TryParseExact(id, "N", out var guid) || guid.ToString("N") != id)
+            {
+                console.Error.WriteLine("Use the exact registered attempt ID on Windows and confirm Steam and recorder settlement.");
+                return (int)PipelineExitCode.InvalidInput;
+            }
+            try
+            {
+                WorkshopRehearsalOperator.Resume((resolveProfile ?? WorkshopMediaProfile.Current)(),
+                    host ?? WorkshopRehearsalHost.Current(), id, console.Output);
+                return (int)PipelineExitCode.Success;
+            }
+            catch (Exception error)
+            {
+                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error));
+                return (int)PipelineExitCode.EnvironmentUnavailable;
+            }
+        });
+        return command;
     }
 
     private static bool IsInputError(Exception error) => RetailPlayerCommand.IsInputError(error) ||

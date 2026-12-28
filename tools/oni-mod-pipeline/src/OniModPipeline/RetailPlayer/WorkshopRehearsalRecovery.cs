@@ -151,10 +151,12 @@ internal sealed partial class RetailAttemptLease
             requirePrepared();
         }
 
-        // All future launch intent and child settlement checks must precede even the first restore checkpoint.
+        // An uncertain launch or recorder requires explicit recovery with a new lease owner.
         private void RequireSettledForRestore()
         {
             if (armed != null) throw new InvalidOperationException("Revoke the media permit before recovery.");
+            if (launchPending || recorderPending)
+                throw new InvalidOperationException($"Workshop process exit unconfirmed. Recovery pending for {AttemptId}.");
             requireClosed();
         }
 
