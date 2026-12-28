@@ -219,6 +219,131 @@ public sealed class WorkshopMediaRecoveryTests
     }
 
     [Test]
+    [Arguments("explicit")]
+    [Arguments("finally")]
+    [Arguments("dispose")]
+    public async Task MediaPermit_FailedRevocationSpendsAuthorityButKeepsCustodyUntilRetry(string path)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        string inert = File.ReadAllText(p.Record);
+        string root = p.Root(owner.AttemptId);
+        string backup = Path.Combine(root, "Registry.bak");
+        string source = Path.Combine(root, "fixture.sav");
+        string copy = Path.Combine(Path.GetDirectoryName(root)!, "colony.sav");
+        File.WriteAllText(source, "save");
+        var fixture = Delivery with { Sha256 = Convert.ToHexStringLower(SHA256.HashData("save"u8)) };
+        var inputs = new WorkshopMediaInputs(new(null!, new(source, 4, fixture.Sha256)), null!, fixture, "", "", "", []);
+        var deadline = DateTime.UtcNow.AddMinutes(2);
+        var permit = owner.ArmMedia(fixture, inputs.Sources.Fixture, deadline);
+        string inventory = Path.Combine(root, permit.InventorySha256 + ".json");
+        string armed = File.ReadAllText(p.Record);
+        using (File.Open(p.Record, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (path == "dispose") await Assert.That(owner.Dispose).Throws<IOException>();
+            else if (path == "finally")
+                await Assert.That(() => owner.RehearseMediaAsync(inputs, new CancellationToken(true))).Throws<IOException>();
+            else await Assert.That(owner.RevokeMedia).Throws<IOException>();
+            await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(armed);
+            await Assert.That(SharingDenied(backup, FileAccess.Write)).IsTrue();
+            await Assert.That(SharingDenied(inventory, FileAccess.Write)).IsTrue();
+            await Assert.That(SharingDenied(p.Lease, FileAccess.Write)).IsTrue();
+            await Assert.That(() => owner.ArmMedia(fixture, inputs.Sources.Fixture, deadline)).Throws<InvalidOperationException>();
+            await Assert.That(() => owner.Reconcile(Verified)).Throws<InvalidOperationException>();
+            await Assert.That(() => owner.RehearseMediaAsync(inputs, CancellationToken.None)).Throws<InvalidOperationException>();
+            await Assert.That(File.Exists(copy)).IsFalse();
+        }
+        if (path == "dispose") owner.Dispose();
+        else owner.RevokeMedia();
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+        await Assert.That(SharingDenied(backup, FileAccess.Write)).IsFalse();
+        await Assert.That(SharingDenied(inventory, FileAccess.Write)).IsFalse();
+        owner.Dispose();
+        await Assert.That(SharingDenied(p.Lease, FileAccess.Write)).IsFalse();
+    }
+
+    [Test]
+    public async Task MediaPermit_RetryRejectsAChangedRegistrationAndKeepsTheOriginalPins()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        string inert = File.ReadAllText(p.Record);
+        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+        string armed = File.ReadAllText(p.Record);
+        string backup = Path.Combine(p.Root(owner.AttemptId), "Registry.bak");
+        try
+        {
+            foreach (string value in new[] { permit.AttemptId, permit.InventorySha256 })
+            {
+                string changed = armed.Replace(value, new string('0', value.Length), StringComparison.Ordinal);
+                File.WriteAllText(p.Record, changed);
+                await Assert.That(owner.RevokeMedia).Throws<InvalidDataException>();
+                await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(changed);
+                await Assert.That(SharingDenied(backup, FileAccess.Write)).IsTrue();
+            }
+        }
+        finally { File.WriteAllText(p.Record, armed); }
+        owner.RevokeMedia();
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+        await Assert.That(SharingDenied(backup, FileAccess.Write)).IsFalse();
+    }
+
+    [Test]
+    public async Task MediaPermit_FailedDisposalAtExpiryLeavesOnlyCrashRecovery()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
+        string inert = File.ReadAllText(p.Record);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), deadline);
+        string armed = File.ReadAllText(p.Record);
+        string backup = Path.Combine(p.Root(owner.AttemptId), "Registry.bak");
+        using (File.OpenRead(p.Record))
+        {
+            await Assert.That(owner.Dispose).Throws<IOException>();
+            await Assert.That(SharingDenied(backup, FileAccess.Write)).IsTrue();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (SharingDenied(p.Lease, FileAccess.Write)) await Task.Delay(50, timeout.Token);
+            await Assert.That(DateTime.UtcNow >= permit.DeadlineUtc).IsTrue();
+            await Assert.That(SharingDenied(backup, FileAccess.Write)).IsFalse();
+            await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(armed);
+        }
+        using var resumed = Recovery.Resume(p.Paths, permit.AttemptId, p.CheckClosed);
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+    }
+
+    [Test]
+    public async Task MediaPermit_FailedDisposalKeepsAbandonedOwnerAliveForRetry()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        var (weak, id, inert) = FailDisposal(p);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        await Assert.That(SharingDenied(Path.Combine(p.Root(id), "Registry.bak"), FileAccess.Write)).IsTrue();
+        if (!weak.TryGetTarget(out var owner)) throw new InvalidOperationException("Lost custody of an armed permit.");
+        owner.Dispose();
+        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(inert);
+        await Assert.That(SharingDenied(p.Lease, FileAccess.Write)).IsFalse();
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static (WeakReference<Recovery>, string, string) FailDisposal(Profile profile)
+        {
+            var guard = Recovery.Begin(profile.Paths, profile.CheckClosed);
+            string inert = File.ReadAllText(profile.Record);
+            guard.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+            using var blocker = File.OpenRead(profile.Record);
+            try { guard.Dispose(); }
+            catch (IOException) { return (new(guard), guard.AttemptId, inert); }
+            throw new InvalidOperationException("Expected a blocked registration rename.");
+        }
+    }
+
+    [Test]
     public async Task MediaPermit_ResumeRevokesEvenWhenAnAppliedBackupWasDamaged()
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");

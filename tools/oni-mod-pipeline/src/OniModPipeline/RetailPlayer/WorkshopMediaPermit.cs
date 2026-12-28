@@ -71,13 +71,23 @@ internal sealed partial class RetailAttemptLease
 {
     internal sealed partial class MediaRecovery
     {
+        // The exact published permit remains necessary for retry even after local permission is spent.
         private WorkshopMediaPermit? armed;
+        private readonly Lock permitGate = new();
+        private CancellationTokenSource? authorization;
+        private CancellationTokenSource? expiryWait;
+        private bool disposing;
         private readonly List<FileStream> heldRecoveryFiles = [];
         private DateTime armedUtc;
         private bool listening;
 
         /// <summary>Freeze staging and arm one authenticated rehearsal of the selected delivery fixture.</summary>
         internal WorkshopMediaPermit ArmMedia(RetailFixtureManifest.Fixture fixture, FileDigest source, DateTime deadline)
+        {
+            lock (permitGate) return PublishPermit(fixture, source, deadline);
+        }
+
+        private WorkshopMediaPermit PublishPermit(RetailFixtureManifest.Fixture fixture, FileDigest source, DateTime deadline)
         {
             if (!canStage || armed != null) throw new InvalidOperationException("Only a fresh media owner can arm once.");
             if (fixture.Id != "blueprints-delivery" || !RetailAcceptanceProof.IsHash(fixture.Sha256) ||
@@ -105,6 +115,7 @@ internal sealed partial class RetailAttemptLease
                 });
                 armed = permit;
                 RequireRecoveryFiles();
+                authorization = new();
                 return permit;
             }
             catch
@@ -117,7 +128,6 @@ internal sealed partial class RetailAttemptLease
         /// <summary>Recheck the current registration, pinned locations and unpinnable absences at each authorization boundary.</summary>
         private Row[] RequireRecoveryFiles()
         {
-            // Failed revocation may retain a permit for retry, but can never authorize more work.
             if (heldRecoveryFiles.Count == 0) throw new InvalidDataException("Media recovery files were released.");
             RequireBoundPath(lease.writer);
             foreach (var file in heldRecoveryFiles) RequireBoundPath(file);
@@ -130,28 +140,86 @@ internal sealed partial class RetailAttemptLease
         /// <summary>Remove authorization even while a player is open. Leave all recovery data registered.</summary>
         internal void RevokeMedia()
         {
-            try
+            lock (permitGate)
             {
-                if (armed == null) return;
-                lease.PublishRecord(Registration(digest), () =>
+                if (!lease.writer.CanWrite) return;
+                var previous = authorization;
+                authorization = null;
+                try
                 {
-                    if (RegisteredDigest() != digest) throw new InvalidDataException("Media obligation changed.");
-                });
-                armed = null;
+                    previous?.Cancel();
+                    if (armed != null)
+                    {
+                        lease.PublishRecord(Registration(digest), () =>
+                        {
+                            if (RegisteredDigest() != digest) throw new InvalidDataException("Media obligation changed.");
+                        });
+                        armed = null;
+                    }
+                }
+                catch
+                {
+                    // The armed record may still authorize a player. Keep the writer and pins rooted
+                    // even if Dispose throws and its caller drops the last reference to this owner.
+                    if (armed != null && heldRecoveryFiles.Count != 0 && expiryWait == null)
+                    {
+                        expiryWait = new();
+                        _ = ReleaseAtExpiryAsync(armed.DeadlineUtc, expiryWait.Token);
+                    }
+                    throw;
+                }
+                finally { previous?.Dispose(); }
+                expiryWait?.Cancel();
+                expiryWait?.Dispose();
+                expiryWait = null;
+                ReleaseRecoveryFiles();
+                if (disposing) lease.Dispose();
             }
-            finally
+        }
+
+        private void ReleaseRecoveryFiles()
+        {
+            foreach (var file in heldRecoveryFiles) file.Dispose();
+            heldRecoveryFiles.Clear();
+        }
+
+        /// <summary>After a failed revoke, end custody at the peer's UTC cutoff without changing recovery evidence.</summary>
+        private async Task ReleaseAtExpiryAsync(DateTime deadline, CancellationToken retry)
+        {
+            while (true)
             {
-                foreach (var file in heldRecoveryFiles) file.Dispose();
-                heldRecoveryFiles.Clear();
+                TimeSpan remaining;
+                lock (permitGate)
+                {
+                    if (retry.IsCancellationRequested) return;
+                    remaining = deadline - DateTime.UtcNow;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        ReleaseRecoveryFiles();
+                        lease.Dispose();
+                        expiryWait!.Dispose();
+                        expiryWait = null;
+                        return;
+                    }
+                }
+                // Recheck wall time after waking, including after clock adjustments.
+                await Task.Delay((int)Math.Clamp(remaining.TotalMilliseconds, 1, 60000), retry).ConfigureAwait(false);
             }
         }
 
         /// <summary>Listen before launch. Pin both saves through peer exit. Never remove even a partial copy.</summary>
         internal async Task RehearseMediaAsync(WorkshopMediaInputs inputs, CancellationToken token)
         {
-            var permit = armed ?? throw new InvalidOperationException("No armed media permit.");
-            if (listening) throw new InvalidOperationException("Media identity already requested.");
-            listening = true;
+            WorkshopMediaPermit permit;
+            CancellationToken revoked;
+            lock (permitGate)
+            {
+                if (authorization == null || armed == null) throw new InvalidOperationException("No armed media permit.");
+                if (listening) throw new InvalidOperationException("Media identity already requested.");
+                listening = true;
+                permit = armed;
+                revoked = authorization.Token;
+            }
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -160,9 +228,22 @@ internal sealed partial class RetailAttemptLease
                     inputs.Delivery.Sha256 != permit.FixtureSha256 || inputs.Sources.Fixture.Sha256 != permit.FixtureSha256 ||
                     inputs.Delivery.Bytes != inputs.Sources.Fixture.ByteLength)
                     throw new InvalidDataException("Expired or mismatched media permit.");
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, revoked);
                 timeout.CancelAfter(remaining);
                 timeout.Token.ThrowIfCancellationRequested();
+                // Serialize the start of each effect with revocation. In-flight pipe I/O also observes cancellation.
+                T Authorized<T>(Func<T> start)
+                {
+                    lock (permitGate)
+                    {
+                        timeout.Token.ThrowIfCancellationRequested();
+                        if (authorization == null || armed != permit || DateTime.UtcNow >= permit.DeadlineUtc)
+                            throw new InvalidDataException("Media authorization ended.");
+                        RequireRecoveryFiles();
+                        timeout.Token.ThrowIfCancellationRequested();
+                        return start();
+                    }
+                }
                 var fixture = inputs.Sources.Fixture;
                 SmokeWorkspace.CheckPath(fixture.Path);
                 using var source = File.OpenRead(fixture.Path);
@@ -174,24 +255,27 @@ internal sealed partial class RetailAttemptLease
                 if (MediaFileStamp.Inspect(outcomePath) != null)
                     throw new InvalidDataException("A fresh media outcome file is required.");
                 source.Position = 0;
-                var created = WritePrivate(copyPath, source, () =>
+                var created = Authorized(() => WritePrivate(copyPath, source, () =>
                 {
-                    RequireRecoveryFiles();
                     timeout.Token.ThrowIfCancellationRequested();
-                    if (armed != permit || DateTime.UtcNow >= permit.DeadlineUtc)
+                    if (DateTime.UtcNow >= permit.DeadlineUtc)
                         throw new InvalidDataException("Media authorization ended before save creation.");
-                });
+                }));
                 using var copy = File.OpenRead(copyPath);
                 if (created.Sha256 != original.Sha256 || created.Identity == original.Identity ||
                     MediaFileStamp.Read(copy, copyPath) != created)
                     throw new InvalidDataException("Unexpected private media copy.");
-                using var pipe = new SmokePipe("OniPlayerTests.v1." + AttemptId);
-                using var player = await pipe.AcceptPlayerAsync(inputs.Player, permit.SessionId, armedUtc, timeout.Token).ConfigureAwait(false);
-                RequireRecoveryFiles();
-                if (armed != permit || DateTime.UtcNow >= permit.DeadlineUtc || player.HasExited)
-                    throw new InvalidDataException("Media authorization ended before identification.");
-                await pipe.SendAsync(permit.Identify(), timeout.Token).ConfigureAwait(false);
-                var frame = await pipe.ReceiveAsync(AttemptId, permit.Nonce, "media-identity", timeout.Token).ConfigureAwait(false);
+                using var pipe = Authorized(() => new SmokePipe("OniPlayerTests.v1." + AttemptId));
+                using var player = await Authorized(() =>
+                    pipe.AcceptPlayerAsync(inputs.Player, permit.SessionId, armedUtc, timeout.Token)).ConfigureAwait(false);
+                await Authorized(() =>
+                {
+                    if (player.HasExited) throw new InvalidDataException("Player exited before identification.");
+                    return pipe.SendAsync(permit.Identify(), timeout.Token);
+                }).ConfigureAwait(false);
+                Task<JsonElement> Receive(string kind) => Authorized(() =>
+                    pipe.ReceiveAsync(AttemptId, permit.Nonce, kind, timeout.Token));
+                var frame = await Receive("media-identity").ConfigureAwait(false);
                 var product = inputs.Sources.Candidate;
                 await SmokeWorkspace.VerifyTreeAsync(paths.ProductDirectory, product.RuntimeFiles,
                     SmokeWorkspace.ProductMarker(product), timeout.Token).ConfigureAwait(false);
@@ -199,27 +283,36 @@ internal sealed partial class RetailAttemptLease
                 var expected = new SmokeRuntimeIdentity(inputs.Candidate.BuildReferenceSha256, paths.KleiRoot, paths.PersistentData,
                     Path.Combine(root, "Player.log"), false, paths.ProductDirectory, inputs.Candidate.ProductSha256,
                     paths.CompanionDirectory, inputs.CompanionSha256);
-                var scene = permit.VerifyIdentity(frame, expected, player.Id);
-                void VerifyOwner()
+                var scene = Authorized(() => permit.VerifyIdentity(frame, expected, player.Id));
+                Task SendCommand(Func<object> command) => Authorized(() =>
                 {
-                    RequireRecoveryFiles();
                     timeout.Token.ThrowIfCancellationRequested();
-                    if (player.HasExited || armed != permit || DateTime.UtcNow >= permit.DeadlineUtc ||
+                    if (player.HasExited || DateTime.UtcNow >= permit.DeadlineUtc ||
                         MediaFileStamp.RequireIdentity(source, fixture.Path) != original.Identity ||
                         MediaFileStamp.RequireIdentity(copy, copyPath) != created.Identity)
                         throw new InvalidDataException("Media authorization ended.");
-                }
-                VerifyOwner();
-                await pipe.SendAsync(scene.Load(), timeout.Token).ConfigureAwait(false);
-                scene.AcceptHeld(await pipe.ReceiveAsync(AttemptId, permit.Nonce, "media-held", timeout.Token).ConfigureAwait(false));
-                VerifyOwner();
-                await pipe.SendAsync(scene.Quit(), timeout.Token).ConfigureAwait(false);
-                scene.AcceptDetached(await pipe.ReceiveAsync(AttemptId, permit.Nonce, "media-detached", timeout.Token).ConfigureAwait(false));
-                await player.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-                RequireRecoveryFiles();
-                scene.VerifyExit(player.ExitCode, MediaFileStamp.Inspect(outcomePath)?.Sha256);
-                if (armed != permit || MediaFileStamp.Read(source, fixture.Path) != original || MediaFileStamp.Read(copy, copyPath) != created)
-                    throw new InvalidDataException("Media authorization or save identity changed before exit.");
+                    return pipe.SendAsync(command(), timeout.Token);
+                });
+                await SendCommand(scene.Load).ConfigureAwait(false);
+                var held = await Receive("media-held").ConfigureAwait(false);
+                await SendCommand(() =>
+                {
+                    scene.AcceptHeld(held);
+                    return scene.Quit();
+                }).ConfigureAwait(false);
+                var detached = await Receive("media-detached").ConfigureAwait(false);
+                await Authorized(() =>
+                {
+                    scene.AcceptDetached(detached);
+                    return player.WaitForExitAsync(timeout.Token);
+                }).ConfigureAwait(false);
+                Authorized(() =>
+                {
+                    scene.VerifyExit(player.ExitCode, MediaFileStamp.Inspect(outcomePath)?.Sha256);
+                    if (MediaFileStamp.Read(source, fixture.Path) != original || MediaFileStamp.Read(copy, copyPath) != created)
+                        throw new InvalidDataException("Media save identity changed before exit.");
+                    return true;
+                });
             }
             finally { RevokeMedia(); }
         }

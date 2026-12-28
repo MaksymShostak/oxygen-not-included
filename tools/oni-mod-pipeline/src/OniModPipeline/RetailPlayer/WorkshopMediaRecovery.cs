@@ -398,8 +398,11 @@ internal sealed partial class RetailAttemptLease
 
         public void Dispose()
         {
-            try { if (lease.writer.CanWrite) RevokeMedia(); }
-            finally { lease.Dispose(); }
+            lock (permitGate)
+            {
+                disposing = true;
+                RevokeMedia();
+            }
         }
     }
 }
