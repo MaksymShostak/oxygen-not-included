@@ -138,4 +138,3 @@ public sealed class WorkshopMediaOutputTests
         await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
     }
 }
-
