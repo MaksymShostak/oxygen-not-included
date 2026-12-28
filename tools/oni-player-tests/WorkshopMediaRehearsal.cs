@@ -131,7 +131,24 @@ namespace OniPlayerTests
 
         private void Refuse(Exception ex)
         {
-            UnityEngine.Debug.LogWarning("[ONI Player Tests] Media rehearsal refused: " + ex.GetType().Name);
+            string pause = "unknown", modal = "unknown";
+            try
+            {
+                var current = SpeedControlScreen.Instance;
+                if (current != null && controls != null)
+                    pause = !current.IsPaused ? "unpaused" : controls.OwnsLoadPause(current) ? "owned" : "unowned";
+                modal = FixtureLoadControls.ActiveModal() switch
+                {
+                    null => "none",
+                    nameof(ConfirmDialogScreen) => "confirm",
+                    nameof(KModalButtonMenu) => "button-menu",
+                    "unknown" => "unknown",
+                    _ => "other"
+                };
+            }
+            catch (Exception) { } // Diagnostic reads must not prevent refusal.
+            UnityEngine.Debug.LogWarning($"[ONI Player Tests] Media rehearsal refused: {ex.GetType().Name} " +
+                $"phase={phase} step={step} frame={Time.frameCount} {guard?.Diagnostic} pause={pause} modal={modal}");
             try { guard?.Refuse(); }
             finally { Stop(); }
         }

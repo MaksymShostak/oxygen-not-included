@@ -16,6 +16,7 @@ namespace OniPlayerTests
         private State state;
         private object? pauseOwner;
         public bool Loaded => state == State.Loaded;
+        internal string Diagnostic => state.ToString();
         public void Read(bool ok) => state = ok && state == State.Waiting ? State.Read : State.Refused;
         public void Complete(bool ok) => state = ok && state == State.Read ? State.Loaded : State.Refused;
         public void Refuse() => state = State.Refused;
@@ -54,6 +55,10 @@ namespace OniPlayerTests
         private Game? game;
         private GameClock? clock;
         private bool failed;
+        private string? refusal;
+        private int armedFrame = -1, transitionFrame = -1;
+        private string transition = "none";
+        internal string Diagnostic => $"proof={proof.Diagnostic} guard={refusal ?? "clear"} armed={armedFrame} last={transition}@{transitionFrame}";
         private readonly Harmony harmony;
         private readonly MethodInfo[] methods;
         private readonly MethodInfo[] transitions = FixtureLoadControls.PauseTransitions;
@@ -146,12 +151,33 @@ namespace OniPlayerTests
         }
 
         // A void prefix only records loss. Never interrupt a native pause or modal operation with outcome I/O.
-        private static void ObserveTransition() => active!.proof.ObserveTransition();
-
-        internal void WatchPause(SpeedControlScreen owner) => proof.WatchPause(owner);
-
-        internal void Refuse()
+        private static void ObserveTransition(MethodBase __originalMethod)
         {
+            var guard = active!;
+            guard.proof.ObserveTransition();
+            try
+            {
+                string kind = __originalMethod.DeclaringType == typeof(SpeedControlScreen)
+                    ? (__originalMethod.Name == nameof(SpeedControlScreen.Pause) ? "pause" : "unpause") : "modal";
+                if (guard.armedFrame >= 0) guard.refusal ??= kind;
+                guard.transition = kind;
+                guard.transitionFrame = UnityEngine.Time.frameCount;
+            }
+            catch (Exception) { } // Diagnostic reads must not interrupt the native transition.
+        }
+
+        internal void WatchPause(SpeedControlScreen owner)
+        {
+            proof.WatchPause(owner);
+            if (proof.Loaded) armedFrame = UnityEngine.Time.frameCount;
+            else refusal ??= "arm";
+        }
+
+        internal void Refuse() => Refuse("observer");
+
+        private void Refuse(string reason)
+        {
+            refusal ??= reason;
             proof.Refuse();
             if (failed) return;
             failed = true;
@@ -172,10 +198,10 @@ namespace OniPlayerTests
         {
             var guard = active!;
             if (!guard.Exact(SaveLoader.GetActiveSaveFilePath())) return;
-            if (guard.loader is object) { guard.Refuse(); return; }
+            if (guard.loader is object) { guard.Refuse("duplicate-loader"); return; }
             guard.loader = __instance;
             guard.game = Game.Instance;
-            if (!guard.history.BindActiveFixture(guard.path, __instance)) guard.Refuse();
+            if (!guard.history.BindActiveFixture(guard.path, __instance)) guard.Refuse("history-spawn");
         }
 
         private static void Read(SaveLoader __instance, bool __runOriginal, bool __result)
@@ -183,7 +209,7 @@ namespace OniPlayerTests
             var guard = active!;
             if (!ReferenceEquals(guard.loader, __instance)) return;
             guard.proof.Read(__runOriginal && __result);
-            if (!__runOriginal || !__result) guard.Refuse();
+            if (!__runOriginal || !__result) guard.Refuse("reader");
         }
 
         private static void Complete(SaveLoader __instance, string __0, bool __runOriginal, bool __result)
@@ -191,10 +217,10 @@ namespace OniPlayerTests
             var guard = active!;
             if (!ReferenceEquals(guard.loader, __instance)) return;
             guard.proof.Complete(__runOriginal && __result && guard.Exact(__0) && guard.Exact(SaveLoader.GetActiveSaveFilePath()));
-            if (!guard.proof.Loaded) guard.Refuse();
+            if (!guard.proof.Loaded) guard.Refuse("completion");
             // The observer may already be disconnected when the native load supplies the save actor.
             else if (__instance == null || !ReferenceEquals(__instance, SaveLoader.Instance) ||
-                !guard.history.BindActiveFixture(guard.path, __instance)) guard.Refuse();
+                !guard.history.BindActiveFixture(guard.path, __instance)) guard.Refuse("completion-binding");
         }
 
         // Returning false interrupts the native body before folder creation, pruning, file open or fallback.
@@ -202,7 +228,7 @@ namespace OniPlayerTests
         {
             var guard = active!;
             if (!ReferenceEquals(guard.loader, __instance) && !guard.Exact(SaveLoader.GetActiveSaveFilePath())) return true;
-            guard.Refuse();
+            guard.Refuse("loader-effect");
             return false;
         }
 
@@ -212,7 +238,7 @@ namespace OniPlayerTests
             if (!ReferenceEquals(guard.clock, __instance) && !guard.Exact(SaveLoader.GetActiveSaveFilePath()) &&
                 !(guard.loader is object && ReferenceEquals(guard.loader, SaveLoader.Instance)) &&
                 !(guard.game is object && ReferenceEquals(guard.game, Game.Instance))) return true;
-            guard.Refuse();
+            guard.Refuse("autosave");
             return false;
         }
 
@@ -220,14 +246,14 @@ namespace OniPlayerTests
         {
             var guard = active!;
             if (__0 != 0 && (ReferenceEquals(guard.clock, __instance) ||
-                (guard.proof.Loaded && guard.IsSelected && ReferenceEquals(GameClock.Instance, __instance)))) guard.Refuse();
+                (guard.proof.Loaded && guard.IsSelected && ReferenceEquals(GameClock.Instance, __instance)))) guard.Refuse("add-time");
         }
 
         private static void ObserveSelection(string __0)
         {
             var guard = active!;
             if (guard.loader is object && ReferenceEquals(guard.loader, SaveLoader.Instance) && !guard.Exact(__0))
-                guard.Refuse();
+                guard.Refuse("selection");
         }
 
         internal bool IsSelected => Exact(SaveLoader.GetActiveSaveFilePath());
