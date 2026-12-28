@@ -122,6 +122,10 @@ public sealed class WorkshopMediaInputTests
     [Arguments("busy", "lease")]
     [Arguments("recovery", "attempt")]
     [Arguments("legacy", "attempt")]
+    [Arguments("legacy-idle", "")]
+    [Arguments("legacy-ambiguous", "attempt")]
+    [Arguments("legacy-malformed", "attempt")]
+    [Arguments("malformed", "attempt")]
     [Arguments("ambiguous", "attempt")]
     [Arguments("loading", "mods.json")]
     [Arguments("resume", "resume")]
@@ -147,14 +151,23 @@ public sealed class WorkshopMediaInputTests
         {
             Directory.CreateDirectory(paths.LeaseRoot);
             var recovery = """{"schemaVersion":1,"state":"recovery","attemptId":"0123456789abcdef0123456789abcdef","nonce":"private-value"}""";
-            await File.WriteAllTextAsync(lease, trial == "legacy" ? recovery : "");
-            if (trial != "legacy")
+            const string idle = """{"schemaVersion":1,"state":"idle"}""";
+            await File.WriteAllTextAsync(lease, trial switch
+            {
+                "legacy" => recovery,
+                "legacy-idle" => idle,
+                "legacy-ambiguous" => """{"schemaVersion":1,"state":"idle","nonce":"private-value"}""",
+                "legacy-malformed" => "{",
+                _ => ""
+            });
+            if (trial is not ("legacy" or "legacy-idle"))
                 await File.WriteAllTextAsync(Path.Combine(paths.LeaseRoot, "active-attempt.json"),
                     trial switch
                     {
                         "recovery" => recovery,
                         "ambiguous" => """{"schemaVersion":1,"state":"armed","state":"idle"}""",
-                        _ => """{"schemaVersion":1,"state":"idle"}"""
+                        "malformed" => "{",
+                        _ => idle
                     });
             Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "mods"));
             await File.WriteAllTextAsync(Path.Combine(paths.KleiRoot, "mods", "mods.json"), $$"""
@@ -216,8 +229,9 @@ public sealed class WorkshopMediaInputTests
             return;
         }
         await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.StandardError);
-        await Assert.That(result.StandardOutput).Contains($"Local product {trial}");
-        await Assert.That(result.StandardOutput).Contains($"Local companion {trial}");
+        string expectedTree = trial == "exact" ? "exact" : "absent";
+        await Assert.That(result.StandardOutput).Contains($"Local product {expectedTree}");
+        await Assert.That(result.StandardOutput).Contains($"Local companion {expectedTree}");
         await Assert.That(result.StandardOutput).Contains(Path.Combine(paths.PersistentData, "Player-prev.log"));
         if (trial == "exact")
             await Assert.That(result.StandardOutput).Contains("EXPANSION1_ID registrations (Local product 1, Local companion 0, other 1)");

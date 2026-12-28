@@ -95,8 +95,7 @@ internal sealed partial class RetailAttemptLease
         private void RequireIdleWriter()
         {
             using var record = lease.OpenRegistration();
-            if (lease.writer.Length != 0 || (record != null && PriorAttempt(record, requireUnambiguousIdle: true) != null))
-                throw new InvalidDataException("Inspect the previous profile attempt.");
+            RequireMediaIdle(lease.writer, record);
         }
 
         private Row Capture(MediaFile role)
@@ -127,7 +126,8 @@ internal sealed partial class RetailAttemptLease
         {
             ObjectDisposedException.ThrowIf(!lease.writer.CanWrite, this);
             using var file = lease.OpenRegistration();
-            if (file == null || file.Length is <= 0 or > 4096 || lease.writer.Length != 0)
+            RequireIdleLegacyLease(lease.writer);
+            if (file == null || file.Length is <= 0 or > 4096)
                 throw new InvalidDataException("Missing or ambiguous media obligation.");
             byte[] bytes = new byte[file.Length];
             file.ReadExactly(bytes);

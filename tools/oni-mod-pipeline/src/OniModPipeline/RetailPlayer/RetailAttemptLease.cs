@@ -24,9 +24,7 @@ internal sealed partial class RetailAttemptLease : IDisposable
     {
         using var lease = ReadExisting(path);
         using var record = ReadExisting(RegistrationPath(path));
-        if ((record != null && PriorAttempt(record, requireUnambiguousIdle: true) != null) ||
-            (lease is { Length: > 0 } && PriorAttempt(lease, requireUnambiguousIdle: true) != null))
-            throw new InvalidDataException("A previous retail attempt needs recovery.");
+        RequireMediaIdle(lease, record);
 
         static FileStream? ReadExisting(string file)
         {
@@ -35,6 +33,21 @@ internal sealed partial class RetailAttemptLease : IDisposable
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
         }
+    }
+
+    /// <summary>Check both records on the caller's handles so an exclusive writer never reacquires its lock.</summary>
+    private static void RequireMediaIdle(Stream? legacy, Stream? registration)
+    {
+        RequireIdleLegacyLease(legacy);
+        if (registration != null && PriorAttempt(registration, requireUnambiguousIdle: true) != null)
+            throw new InvalidDataException("A previous retail attempt needs recovery.");
+    }
+
+    /// <summary>The writer may be empty or retain a pre-split idle record, even during media recovery.</summary>
+    private static void RequireIdleLegacyLease(Stream? legacy)
+    {
+        if (legacy is { Length: > 0 } && PriorAttempt(legacy, requireUnambiguousIdle: true) != null)
+            throw new InvalidDataException("A previous retail attempt needs recovery.");
     }
 
     internal void Reconcile(string? confirmedAttempt)
@@ -64,7 +77,7 @@ internal sealed partial class RetailAttemptLease : IDisposable
         if (item.GetProperty("schemaVersion").GetInt32() != 1) throw new InvalidDataException("Unknown QA authorization version.");
         if (SmokeEvidence.Text(item, "state") == "idle")
         {
-            // Inspection can rely only on the exact idle shape published by Clear.
+            // Media inspection and recovery can rely only on the exact idle shape published by Clear.
             if (requireUnambiguousIdle && item.EnumerateObject().Count() != 2)
                 throw new InvalidDataException("Ambiguous idle attempt record.");
             return null;

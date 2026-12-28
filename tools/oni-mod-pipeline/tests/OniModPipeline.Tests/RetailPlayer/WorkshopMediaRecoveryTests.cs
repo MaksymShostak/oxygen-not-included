@@ -76,15 +76,62 @@ public sealed class WorkshopMediaRecoveryTests
     }
 
     [Test]
-    public async Task Begin_DoesNotAdoptAnAmbiguousIdleRecord()
+    public async Task LegacyIdle_SurvivesStagingAndRecoveryAcrossRestart()
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
         using var p = new Profile();
         Directory.CreateDirectory(p.Paths.LeaseRoot);
-        const string ambiguous = """{"schemaVersion":1,"state":"idle","attemptId":"11111111111111111111111111111111"}""";
-        File.WriteAllText(p.Record, ambiguous);
-        await Assert.That(() => { using var busy = Recovery.Begin(p.Paths, p.CheckClosed); }).Throws<InvalidDataException>();
-        await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(ambiguous);
+        byte[] idle = """{"schemaVersion":1,"state":"idle"}"""u8.ToArray();
+        File.WriteAllBytes(p.Lease, idle);
+        using (var ordinary = new RetailAttemptLease(p.Lease)) ordinary.Reconcile(null);
+        RetailAttemptLease.RequireIdle(p.Lease);
+        await Assert.That(File.Exists(p.Record)).IsFalse();
+        await Assert.That(File.ReadAllBytes(p.Lease).SequenceEqual(idle)).IsTrue();
+
+        string id;
+        using (var first = Recovery.Begin(p.Paths, p.CheckClosed))
+        {
+            id = first.AttemptId;
+            first.Stage(MediaFile.Options, "original"u8.ToArray(), "temporary"u8.ToArray());
+        }
+        await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("temporary");
+        await Assert.That(File.ReadAllBytes(p.Lease).SequenceEqual(idle)).IsTrue();
+        await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
+        using (var retry = Recovery.Resume(p.Paths, id, p.CheckClosed)) retry.Reconcile(Verified);
+        await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("original");
+        await Assert.That(File.ReadAllBytes(p.Lease).SequenceEqual(idle)).IsTrue();
+        RetailAttemptLease.RequireIdle(p.Lease);
+    }
+
+    [Test]
+    [Arguments("""{"schemaVersion":1,"state":"idle","attemptId":"11111111111111111111111111111111"}""")]
+    [Arguments("""{"schemaVersion":1,"state":"recovery","attemptId":"11111111111111111111111111111111"}""")]
+    [Arguments("""{"schemaVersion":3,"state":"idle"}""")]
+    public async Task MediaRecovery_RejectsConflictingRecordsBeforeBeginAndOnResume(string conflict)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        Directory.CreateDirectory(p.Paths.LeaseRoot);
+        const string idle = """{"schemaVersion":1,"state":"idle"}""";
+        foreach (bool legacy in new[] { false, true })
+        {
+            File.WriteAllText(p.Lease, legacy ? conflict : idle);
+            File.WriteAllText(p.Record, legacy ? idle : conflict);
+            await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
+            await Assert.That(() => { using var busy = Recovery.Begin(p.Paths, p.CheckClosed); }).Throws<InvalidDataException>();
+            await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(legacy ? idle : conflict);
+            await Assert.That(File.ReadAllText(p.Lease)).IsEqualTo(legacy ? conflict : idle);
+        }
+
+        File.WriteAllText(p.Lease, idle);
+        File.WriteAllText(p.Record, idle);
+        string id;
+        using (var first = Recovery.Begin(p.Paths, p.CheckClosed)) id = first.AttemptId;
+        var obligation = File.ReadAllBytes(p.Record);
+        File.WriteAllText(p.Lease, conflict);
+        await Assert.That(() => { using var busy = Recovery.Resume(p.Paths, id, p.CheckClosed); }).Throws<InvalidDataException>();
+        await Assert.That(File.ReadAllBytes(p.Record).SequenceEqual(obligation)).IsTrue();
+        await Assert.That(File.ReadAllText(p.Lease)).IsEqualTo(conflict);
     }
 
     [Test]
