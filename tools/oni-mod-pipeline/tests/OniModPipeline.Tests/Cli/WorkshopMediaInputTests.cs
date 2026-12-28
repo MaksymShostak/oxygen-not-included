@@ -1,10 +1,14 @@
+using System.CommandLine;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Security.Cryptography;
 using System.Text.Json;
 using MaksymShostak.OniModPipeline.Cli;
 using MaksymShostak.OniModPipeline.Diagnostics;
+using MaksymShostak.OniModPipeline.EnvironmentDiscovery;
+using MaksymShostak.OniModPipeline.ModInstallation;
 using MaksymShostak.OniModPipeline.ReleaseCandidates;
+using MaksymShostak.OniModPipeline.RetailPlayer;
 using MaksymShostak.OniModPipeline.Tests.Fixtures;
 using MaksymShostak.OniModPipeline.Tests.ReleaseCandidates;
 using MaksymShostak.OniModPipeline.Tests.RetailPlayer;
@@ -40,38 +44,11 @@ public sealed class WorkshopMediaInputTests
         await using var candidate = await CandidateFixture.CreateMixedAsync();
         var provenance = await candidate.ReadJsonAsync<BuildProvenance>(candidate.Layout.BuildProvenancePath);
         using var temp = new TemporaryDirectory();
-        var save = temp.GetPath("blueprints-delivery.sav");
-        var policy = temp.GetPath("manifest.json");
-        // The intervening save is approved for another role, even with its own correct digest.
-        await File.WriteAllTextAsync(save, trial == "intervening" ? "intervening source" : "delivery source");
-        await File.WriteAllTextAsync(policy, RetailAcceptanceEvidenceTests.TestFixtureManifest + (trial == "manifest" ? "\n" : ""));
-        var managed = Directory.CreateDirectory(temp.GetPath("OxygenNotIncluded_Data", "Managed"));
-        var game = Path.Combine(managed.FullName, "Assembly-CSharp.dll");
-        await File.WriteAllTextAsync(game, trial == "game" ? "different build" : "game assembly");
-        if (trial != "player") await File.WriteAllTextAsync(temp.GetPath("OxygenNotIncluded.exe"), "unused");
-
-        var bundle = Directory.CreateDirectory(temp.GetPath("companion")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(bundle, "mod.yaml"),
-            "title: QA\ndescription: Rehearsal\nstaticID: MaksymShostak.OniPlayerTests\n");
-        await File.WriteAllTextAsync(Path.Combine(bundle, "mod_info.yaml"),
-            "supportedContent: ALL\nminimumSupportedBuild: 764025\nversion: 1.0.0\nAPIVersion: " + (trial == "metadata" ? "1" : "2"));
-        var dll = Path.Combine(bundle, "OniPlayerTests.dll");
-        var assembly = new PersistedAssemblyBuilder(
-            new AssemblyName(trial == "assembly-name" ? "Different" : "OniPlayerTests"), typeof(object).Assembly);
-        assembly.DefineDynamicModule("OniPlayerTests");
-        assembly.Save(dll);
-        if (trial == "invalid-image") await File.WriteAllTextAsync(dll, "unreadable image");
-
-        var wrong = new string('0', 64);
+        var (arguments, save, dll, game, policy) = await PrepareSourcesAsync(temp, candidate, provenance, trial);
         var saveHash = Hash(save);
         var companionHash = Hash(dll);
         await Assert.That(Directory.Exists(candidate.Layout.RecordedAcceptanceDirectory)).IsFalse();
-        var result = await InvokeWithoutProfileAsync(
-            ["capture-workshop-media", "inspect-inputs",
-             "--candidate", candidate.Root, "--candidate-digest", trial == "candidate" ? wrong : provenance.ReleaseContentDigest,
-             "--fixture", save, "--fixture-sha256", trial == "fixture" ? wrong : saveHash,
-             "--release-fixture-manifest", policy, "--game-directory", temp.Path,
-             "--companion-directory", bundle, "--companion-sha256", trial == "companion" ? wrong : companionHash]);
+        var result = await InvokeWithoutProfileAsync(["capture-workshop-media", "inspect-inputs", .. arguments]);
 
         await Assert.That(Directory.Exists(candidate.Layout.RecordedAcceptanceDirectory)).IsFalse();
         await Assert.That(File.Exists(candidate.Layout.InstallationReceiptPath)).IsFalse();
@@ -99,6 +76,151 @@ public sealed class WorkshopMediaInputTests
         await Assert.That(facts.GetProperty("retailFixtureManifestSha256").GetString()).IsEqualTo(Hash(policy));
         await Assert.That(facts.GetProperty("gameAssemblySha256").GetString()).IsEqualTo(Hash(game));
         await Assert.That(facts.GetProperty("companionSha256").GetString()).IsEqualTo(companionHash);
+    }
+
+    private static async Task<(string[] Arguments, string Save, string Dll, string Game, string Policy)> PrepareSourcesAsync(
+        TemporaryDirectory temp, CandidateFixture candidate, BuildProvenance provenance, string trial)
+    {
+        var save = temp.GetPath("blueprints-delivery.sav");
+        var policy = temp.GetPath("manifest.json");
+        // The intervening save is approved for another role, even with its own correct digest.
+        await File.WriteAllTextAsync(save, trial == "intervening" ? "intervening source" : "delivery source");
+        await File.WriteAllTextAsync(policy, RetailAcceptanceEvidenceTests.TestFixtureManifest + (trial == "manifest" ? "\n" : ""));
+        var gameRoot = temp.GetPath("steamapps", "common", "OxygenNotIncluded");
+        var managed = Directory.CreateDirectory(Path.Combine(gameRoot, "OxygenNotIncluded_Data", "Managed"));
+        var game = Path.Combine(managed.FullName, "Assembly-CSharp.dll");
+        await File.WriteAllTextAsync(game, trial == "game" ? "different build" : "game assembly");
+        if (trial != "player") await File.WriteAllTextAsync(Path.Combine(gameRoot, "OxygenNotIncluded.exe"), "unused");
+
+        var bundle = Directory.CreateDirectory(temp.GetPath("companion")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(bundle, "mod.yaml"),
+            "title: QA\ndescription: Rehearsal\nstaticID: MaksymShostak.OniPlayerTests\n");
+        await File.WriteAllTextAsync(Path.Combine(bundle, "mod_info.yaml"),
+            "supportedContent: ALL\nminimumSupportedBuild: 764025\nversion: 1.0.0\nAPIVersion: " + (trial == "metadata" ? "1" : "2"));
+        var dll = Path.Combine(bundle, "OniPlayerTests.dll");
+        var assembly = new PersistedAssemblyBuilder(
+            new AssemblyName(trial == "assembly-name" ? "Different" : "OniPlayerTests"), typeof(object).Assembly);
+        assembly.DefineDynamicModule("OniPlayerTests");
+        assembly.Save(dll);
+        if (trial == "invalid-image") await File.WriteAllTextAsync(dll, "unreadable image");
+
+        var wrong = new string('0', 64);
+        var saveHash = Hash(save);
+        var companionHash = Hash(dll);
+        return (["--candidate", candidate.Root, "--candidate-digest", trial == "candidate" ? wrong : provenance.ReleaseContentDigest,
+             "--fixture", save, "--fixture-sha256", trial == "fixture" ? wrong : saveHash,
+             "--release-fixture-manifest", policy, "--game-directory", gameRoot,
+             "--companion-directory", bundle, "--companion-sha256", trial == "companion" ? wrong : companionHash],
+             save, dll, game, policy);
+    }
+
+    [Test]
+    [Arguments("absent", "")]
+    [Arguments("exact", "")]
+    [Arguments("product", "conflict")]
+    [Arguments("companion-tree", "conflict")]
+    [Arguments("busy", "lease")]
+    [Arguments("recovery", "attempt")]
+    [Arguments("legacy", "attempt")]
+    [Arguments("ambiguous", "attempt")]
+    [Arguments("loading", "mods.json")]
+    [Arguments("resume", "resume")]
+    [Arguments("running", "player")]
+    [Arguments("unregistered", "Steam")]
+    [Arguments("companion", "inspect-inputs")]
+    [Arguments("no-opt-in", "--shared-profile-workshop-media")]
+    public async Task InspectProfile_ReportsOnlyTheOptedInSnapshotWithoutChangingIt(string trial, string refusal)
+    {
+        await using var candidate = await CandidateFixture.CreateMixedAsync();
+        var provenance = await candidate.ReadJsonAsync<BuildProvenance>(candidate.Layout.BuildProvenancePath);
+        using var temp = new TemporaryDirectory();
+        var inputs = await PrepareSourcesAsync(temp, candidate, provenance, trial);
+        var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
+        var system = new GameInstallationCandidateSource(HostOperatingSystem.Windows, temp.Path, paths.Documents, [temp.Path]);
+        if (trial != "unregistered") await File.WriteAllBytesAsync(temp.GetPath("steam.exe"), []);
+        await File.WriteAllTextAsync(temp.GetPath("steamapps", "libraryfolders.vdf"),
+            $"\"libraryfolders\" {{ \"0\" {{ \"path\" \"{temp.Path.Replace('\\', '/').TrimEnd('/')}\" \"apps\" {{ \"457140\" \"123\" }} }} }}");
+        await File.WriteAllTextAsync(temp.GetPath("steamapps", "appmanifest_457140.acf"),
+            "\"AppState\" { \"appid\" \"457140\" \"installdir\" \"OxygenNotIncluded\" }");
+        var lease = Path.Combine(paths.LeaseRoot, "profile.lock");
+        if (trial != "absent")
+        {
+            Directory.CreateDirectory(paths.LeaseRoot);
+            var recovery = """{"schemaVersion":1,"state":"recovery","attemptId":"0123456789abcdef0123456789abcdef","nonce":"private-value"}""";
+            await File.WriteAllTextAsync(lease, trial == "legacy" ? recovery : "");
+            if (trial != "legacy")
+                await File.WriteAllTextAsync(Path.Combine(paths.LeaseRoot, "active-attempt.json"),
+                    trial switch
+                    {
+                        "recovery" => recovery,
+                        "ambiguous" => """{"schemaVersion":1,"state":"armed","state":"idle"}""",
+                        _ => """{"schemaVersion":1,"state":"idle"}"""
+                    });
+            Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "mods"));
+            await File.WriteAllTextAsync(Path.Combine(paths.KleiRoot, "mods", "mods.json"), $$"""
+                {"version":1,"mod_load_in_progress":{{(trial == "loading" ? "true" : "false")}},"mods":[
+                 {"label":{"distribution_platform":0,"id":"DeliveryTemperatureLimit"},"enabledForDlc":["EXPANSION1_ID"],"staticID":"MaksymShostak.DeliveryTemperatureLimit","status":1},
+                 {"label":{"distribution_platform":1,"id":"private-value"},"enabledForDlc":["EXPANSION1_ID"],"status":1},
+                 {"label":{"distribution_platform":1,"id":"other"},"enabledForDlc":[""],"status":1}]}
+                """);
+        }
+        if (trial == "resume")
+            await File.WriteAllTextAsync(Path.Combine(paths.KleiRoot, "kplayerprefs.yaml"), "strings:\n  AutoResumeSaveFile: private-value.sav");
+        if (trial is "exact" or "product" or "companion-tree")
+        {
+            Directory.CreateDirectory(paths.ProductDirectory);
+            var content = candidate.Layout.WorkshopContentDirectory;
+            foreach (var file in Directory.EnumerateFiles(content, "*", SearchOption.AllDirectories))
+            {
+                var target = Path.Combine(paths.ProductDirectory, Path.GetRelativePath(content, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target);
+            }
+            await candidate.WriteJsonAsync(Path.Combine(paths.ProductDirectory, ModInstaller.OwnershipMarkerFileName),
+                new OwnershipMarker(1, SmokeWorkspace.ProductId, "DeliveryTemperatureLimit", provenance.ReleaseContentDigest));
+            Directory.CreateDirectory(paths.CompanionDirectory);
+            foreach (var file in Directory.GetFiles(Path.GetDirectoryName(inputs.Dll)!))
+                File.Copy(file, Path.Combine(paths.CompanionDirectory, Path.GetFileName(file)));
+            if (trial == "product") await File.AppendAllTextAsync(Path.Combine(paths.ProductDirectory, "DeliveryTemperatureLimit.dll"), "changed");
+            if (trial == "companion-tree") await File.AppendAllTextAsync(Path.Combine(paths.CompanionDirectory, "mod.yaml"), "changed");
+        }
+
+        var calls = 0;
+        var root = new RootCommand();
+        root.Subcommands.Add(WorkshopMediaCommand.Create(() =>
+        {
+            calls++;
+            return new WorkshopMediaProfile(paths, system, _ => trial != "running" ? true :
+                throw new InvalidOperationException("An ONI player is open."));
+        }));
+        string[] consent = trial == "no-opt-in" ? [] : ["--shared-profile-workshop-media"];
+        string[] Snapshot() => Directory.EnumerateFileSystemEntries(temp.Path, "*", SearchOption.AllDirectories)
+            .Order().Select(path => Directory.Exists(path) ? path : path + Hash(path)).ToArray();
+        var before = Snapshot();
+        CommandInvocation result;
+        using (var held = trial == "busy" ? File.Open(lease, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+            result = await DiagnoseCommandTests.InvokeAsync(root,
+                ["capture-workshop-media", "inspect-profile", .. inputs.Arguments, .. consent]);
+        await Assert.That(before.SequenceEqual(Snapshot())).IsTrue();
+        await Assert.That((result.StandardError + result.StandardOutput).Contains("private-value", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(calls).IsEqualTo(trial is "no-opt-in" or "companion" ? 0 : 1);
+        if (refusal.Length > 0)
+        {
+            await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.InvalidInput);
+            await Assert.That(result.StandardError).Contains(refusal);
+            if (trial is "product" or "companion-tree")
+            {
+                await Assert.That(result.StandardOutput).Contains(trial == "product" ? "Local product conflict" : "Local product exact");
+                await Assert.That(result.StandardOutput).Contains(trial == "product" ? "Local companion exact" : "Local companion conflict");
+            }
+            return;
+        }
+        await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.StandardError);
+        await Assert.That(result.StandardOutput).Contains($"Local product {trial}");
+        await Assert.That(result.StandardOutput).Contains($"Local companion {trial}");
+        await Assert.That(result.StandardOutput).Contains(Path.Combine(paths.PersistentData, "Player-prev.log"));
+        if (trial == "exact")
+            await Assert.That(result.StandardOutput).Contains("EXPANSION1_ID registrations (Local product 1, Local companion 0, other 1)");
     }
 
     private static async Task<CommandInvocation> InvokeWithoutProfileAsync(string[] arguments)

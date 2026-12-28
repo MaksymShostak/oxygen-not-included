@@ -12,9 +12,29 @@ internal sealed class RetailAttemptLease : IDisposable
     internal RetailAttemptLease(string path)
     {
         SmokeWorkspace.CheckPath(path);
-        registration = Path.Combine(Path.GetDirectoryName(path)!, "active-attempt.json");
+        registration = RegistrationPath(path);
         SmokeWorkspace.CheckPath(registration);
         writer = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private static string RegistrationPath(string path) => Path.Combine(Path.GetDirectoryName(path)!, "active-attempt.json");
+
+    /// <summary>Observe an existing writer and both record formats. This snapshot cannot reserve the profile.</summary>
+    internal static void RequireIdle(string path)
+    {
+        using var lease = ReadExisting(path);
+        using var record = ReadExisting(RegistrationPath(path));
+        if ((record != null && PriorAttempt(record, requireUnambiguousIdle: true) != null) ||
+            (lease is { Length: > 0 } && PriorAttempt(lease, requireUnambiguousIdle: true) != null))
+            throw new InvalidDataException("A previous retail attempt needs recovery.");
+
+        static FileStream? ReadExisting(string file)
+        {
+            SmokeWorkspace.CheckPath(file);
+            try { return File.OpenRead(file); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
     }
 
     internal void Reconcile(string? confirmedAttempt)
@@ -37,14 +57,20 @@ internal sealed class RetailAttemptLease : IDisposable
         Clear();
     }
 
-    private static string? PriorAttempt(Stream file)
+    private static string? PriorAttempt(Stream file, bool requireUnambiguousIdle = false)
     {
         if (file.Length is <= 0 or > 4096) throw new InvalidDataException("Invalid QA authorization record; inspect it before recovery.");
         file.Position = 0;
-        using var document = JsonDocument.Parse(file);
+        using var document = JsonDocument.Parse(file, new JsonDocumentOptions { AllowDuplicateProperties = !requireUnambiguousIdle });
         var item = document.RootElement;
         if (item.GetProperty("schemaVersion").GetInt32() != 1) throw new InvalidDataException("Unknown QA authorization version.");
-        if (SmokeEvidence.Text(item, "state") == "idle") return null;
+        if (SmokeEvidence.Text(item, "state") == "idle")
+        {
+            // Inspection can rely only on the exact idle shape published by Clear.
+            if (requireUnambiguousIdle && item.EnumerateObject().Count() != 2)
+                throw new InvalidDataException("Ambiguous idle attempt record.");
+            return null;
+        }
         var prior = SmokeEvidence.Text(item, "attemptId");
         return Guid.TryParseExact(prior, "N", out _) ? prior : throw new InvalidDataException("Invalid prior QA attempt ID.");
     }

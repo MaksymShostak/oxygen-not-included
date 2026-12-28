@@ -11,9 +11,26 @@ internal sealed record RetailLaunch(ProcessStartInfo Start)
 
     internal static RetailLaunch Select(string player, string log, GameInstallationCandidateSource system, string mode = "windowed")
     {
+        var root = RegisteredSteamRoot(player, system);
+        var start = new ProcessStartInfo(Path.Combine(root, "steam.exe")) { UseShellExecute = false };
+        start.WorkingDirectory = root;
+        start.WindowStyle = ProcessWindowStyle.Hidden;
+        start.ArgumentList.Add("-applaunch");
+        start.ArgumentList.Add(AppId);
+        // Only the authenticated game's independently observed attempt log can authorize fixture selection.
+        string[] graphics = mode switch { "windowed" => ["-screen-fullscreen", "0"], "batch" => ["-batchmode"],
+            "batch-nographics" => ["-batchmode", "-nographics"], _ => throw new InvalidDataException("Unknown retail player mode.") };
+        foreach (var arg in graphics) start.ArgumentList.Add(arg);
+        start.ArgumentList.Add("-logFile");
+        start.ArgumentList.Add(log);
+        return new(start);
+    }
+
+    /// <summary>Return the unique registered owner without preparing a launch.</summary>
+    internal static string RegisteredSteamRoot(string player, GameInstallationCandidateSource system)
+    {
         string game = Path.GetDirectoryName(player)!;
         var roots = system.SteamRoots.Where(root => File.Exists(Path.Combine(root, "steam.exe"))).ToArray();
-        var start = new ProcessStartInfo(player) { UseShellExecute = false, WorkingDirectory = game };
         var owners = new List<(string Root, string Game)>();
         foreach (string root in roots)
         {
@@ -36,29 +53,27 @@ internal sealed record RetailLaunch(ProcessStartInfo Start)
         }
         if (owners.Count != 1 || !SmokeEvidence.SamePath(owners[0].Game, game))
             throw new InvalidDataException("Steam has not uniquely registered the selected ONI directory as its active installation.");
-        start.FileName = Path.Combine(owners[0].Root, "steam.exe");
-        SmokeWorkspace.CheckPath(start.FileName);
-        start.WorkingDirectory = owners[0].Root;
-        start.WindowStyle = ProcessWindowStyle.Hidden;
-        start.ArgumentList.Add("-applaunch");
-        start.ArgumentList.Add(AppId);
-        // Only the authenticated game's independently observed attempt log can authorize fixture selection.
-        string[] graphics = mode switch { "windowed" => ["-screen-fullscreen", "0"], "batch" => ["-batchmode"],
-            "batch-nographics" => ["-batchmode", "-nographics"], _ => throw new InvalidDataException("Unknown retail player mode.") };
-        foreach (var arg in graphics) start.ArgumentList.Add(arg);
-        start.ArgumentList.Add("-logFile");
-        start.ArgumentList.Add(log);
-        return new(start);
+        var steam = Path.Combine(owners[0].Root, "steam.exe");
+        SmokeWorkspace.CheckPath(steam);
+        return owners[0].Root;
     }
 
-    internal void CheckRunningClient(int session)
+    internal void CheckRunningClient(int session) => IsClientRunning(Start.FileName, session);
+
+    internal static bool IsClientRunning(string steam, int session)
     {
+        bool running = false;
         foreach (var client in Process.GetProcessesByName("steam"))
         {
             using (client)
-                if (!client.HasExited && client.SessionId == session && !SmokeEvidence.SamePath(client.MainModule?.FileName, Start.FileName))
+            {
+                if (client.HasExited || client.SessionId != session) continue;
+                if (!SmokeEvidence.SamePath(client.MainModule?.FileName, steam))
                     throw new InvalidDataException("The active Steam client differs from the registered launch owner.");
+                running = true;
+            }
         }
+        return running;
     }
 
     private static IReadOnlyList<VdfEntry> Read(string path)

@@ -13,13 +13,14 @@ internal sealed class SmokeWorkspace
     internal const string ProductId = "MaksymShostak.DeliveryTemperatureLimit";
     internal const string CompanionId = "MaksymShostak.OniPlayerTests";
     private static readonly string[] CompanionFiles = ["OniPlayerTests.dll", "mod.yaml", "mod_info.yaml"];
-    internal string KleiRoot { get; }
-    internal string PersistentData { get; }
+    private readonly RetailProfilePaths paths;
+    internal string KleiRoot => paths.KleiRoot;
+    internal string PersistentData => paths.PersistentData;
     internal string PrivateDirectory { get; }
     internal string ResultDirectory { get; }
     internal string FixtureCopy => Path.Combine(PrivateDirectory, "colony.sav");
-    internal string ProductDirectory => Path.Combine(KleiRoot, "mods", "Local", RetailAcceptanceCandidate.ProductDirectoryName);
-    internal string CompanionDirectory => Path.Combine(KleiRoot, "mods", "Local", "OniPlayerTests");
+    internal string ProductDirectory => paths.ProductDirectory;
+    internal string CompanionDirectory => paths.CompanionDirectory;
     internal string PlayerExecutable { get; }
     internal string Scope { get; }
     internal string CompanionHash { get; private set; } = "";
@@ -57,14 +58,9 @@ internal sealed class SmokeWorkspace
             StorageBinFallback.Scenario => "shared-profile-storage-bin-fallback",
             _ => "shared-profile-storage-bin"
         };
-        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (new[] { profile, documents, appData }.Any(string.IsNullOrWhiteSpace))
-            throw new InvalidDataException("The Windows user profile and known folders must be available.");
-        KleiRoot = Path.Combine(documents, "Klei", "OxygenNotIncluded");
-        PersistentData = Path.Combine(profile, "AppData", "LocalLow", "Klei", "Oxygen Not Included");
-        var privateRoot = Path.Combine(appData, "MaksymShostak", "OniPlayerTests", "attempts");
+        paths = RetailProfilePaths.Current();
+        var (profile, documents, appData) = paths;
+        var privateRoot = Path.Combine(paths.LeaseRoot, "attempts");
         PrivateDirectory = Path.Combine(privateRoot, attempt);
         var results = Path.GetFullPath(resultRoot);
         PlayerExecutable = PlayerPath(gameDirectory);
@@ -181,11 +177,14 @@ internal sealed class SmokeWorkspace
     internal Task VerifyProductAsync(CancellationToken token)
     {
         var marker = Scope != "isolated" || File.Exists(Path.Combine(ProductDirectory, ModInstaller.OwnershipMarkerFileName))
-            ? new OwnershipMarker(1, ProductId, "DeliveryTemperatureLimit", inputs.Candidate.ContentDigest) : null;
+            ? ProductMarker(inputs.Candidate) : null;
         return VerifyTreeAsync(ProductDirectory, inputs.Candidate.RuntimeFiles, marker, token);
     }
 
-    private static async Task VerifyTreeAsync(string root, IReadOnlyList<ModInstaller.RuntimeFileIdentity> files,
+    internal static OwnershipMarker ProductMarker(ModInstaller.CandidateInstallSource source) =>
+        new(1, ProductId, RetailAcceptanceCandidate.ProductDirectoryName, source.ContentDigest);
+
+    internal static async Task VerifyTreeAsync(string root, IReadOnlyList<ModInstaller.RuntimeFileIdentity> files,
         OwnershipMarker? marker, CancellationToken token)
     {
         CheckPath(root);
