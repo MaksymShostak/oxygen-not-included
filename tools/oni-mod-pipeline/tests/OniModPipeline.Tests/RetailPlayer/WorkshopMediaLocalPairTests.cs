@@ -13,6 +13,9 @@ public sealed class WorkshopMediaLocalPairTests
     [Test]
     [Arguments("exact")]
     [Arguments("upgrade")]
+    [Arguments("replace-product")]
+    [Arguments("replace-companion")]
+    [Arguments("replace-nested")]
     [Arguments("digest")]
     [Arguments("bundle")]
     [Arguments("receipt-target")]
@@ -35,9 +38,19 @@ public sealed class WorkshopMediaLocalPairTests
         if (!OperatingSystem.IsWindows()) Skip.Test("Local media planning requires Windows file identities.");
         using var temp = new TemporaryDirectory();
         var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath("Local"));
-        using var prior = new PreparationFixture(initializeWorktree: root => RetailAcceptanceEvidenceTests.WriteReleaseInputs(root));
+        using var prior = new PreparationFixture(initializeWorktree: root =>
+        {
+            RetailAcceptanceEvidenceTests.WriteReleaseInputs(root);
+            if (trial == "replace-nested")
+                File.WriteAllText(Path.Combine(root, "mods", "example", "labels.txt"), "synthetic labels");
+        });
         var request = await CandidateFixture.RetailRequestAsync(prior, includeUploader: true);
-        request = request with
+        if (trial == "replace-nested")
+            request = request with { Profile = request.Profile with
+            {
+                PackageFiles = [.. request.Profile.PackageFiles, new("labels.txt", "assets/text/labels.txt")]
+            } };
+        else request = request with
         {
             Profile = request.Profile with
             {
@@ -56,7 +69,7 @@ public sealed class WorkshopMediaLocalPairTests
         var prepared = await prior.Preparer.PrepareAsync(request, CancellationToken.None);
         await Assert.That(prepared.IsSuccess).IsTrue().Because(CandidateFixture.Render(prepared.Diagnostics));
         await using var current = await CandidateFixture.CreateMixedAsync();
-        var selected = await ReadAsync(current.Root);
+        var selected = await ReadAsync(trial == "replace-nested" ? prepared.Value!.Layout.CandidateDirectory : current.Root);
         var original = trial is "upgrade" or "changed-path-set" ? await ReadAsync(prepared.Value!.Layout.CandidateDirectory) : selected;
         if (trial == "upgrade")
             await Assert.That(() => RetailAcceptanceCandidate.From(original)).Throws<InvalidDataException>();
@@ -111,7 +124,7 @@ public sealed class WorkshopMediaLocalPairTests
         if (trial == "extra-directory") Directory.CreateDirectory(Path.Combine(paths.CompanionDirectory, "extra"));
 
         Task<WorkshopMediaLocalPair> Plan() => WorkshopMediaLocalPair.ReadAsync(paths, baseline, inputs, CancellationToken.None);
-        if (trial is not ("exact" or "upgrade"))
+        if (trial is not ("exact" or "upgrade" or "replace-product" or "replace-companion" or "replace-nested"))
         {
             await Assert.That(async () => { await Plan(); }).Throws<InvalidDataException>();
             await Assert.That(MediaFileStamp.Inspect(receipt)).IsEqualTo(receiptStamp);
@@ -120,6 +133,29 @@ public sealed class WorkshopMediaLocalPairTests
 
         var plan = await Plan();
         plan.RequireOriginal();
+        if (trial.StartsWith("replace-", StringComparison.Ordinal))
+        {
+            plan.RequireSelected();
+            string directory = trial switch
+            {
+                "replace-product" => paths.ProductDirectory,
+                "replace-companion" => paths.CompanionDirectory,
+                _ => Path.Combine(paths.ProductDirectory, "assets", "text")
+            };
+            string held = temp.GetPath("held-directory");
+            var originalDirectory = plan.Directories.Single(stamp => stamp.Path == directory);
+            Directory.Move(directory, held);
+            Directory.CreateDirectory(directory);
+            foreach (string file in Directory.GetFiles(held))
+                File.Move(file, Path.Combine(directory, Path.GetFileName(file)));
+            await Assert.That(WorkshopMediaLocalPair.DirectoryStamp.Capture(directory).Identity)
+                .IsNotEqualTo(originalDirectory.Identity);
+            foreach (var leaf in plan.Leaves)
+                await Assert.That(MediaFileStamp.Inspect(leaf.Path)).IsEqualTo(leaf.Original);
+            await Assert.That(() => plan.RequireOriginal()).Throws<InvalidDataException>();
+            await Assert.That(() => plan.RequireSelected()).Throws<InvalidDataException>();
+            return;
+        }
         await Assert.That(plan.Changes.Length).IsEqualTo(trial == "upgrade" ? 3 : 0);
         if (trial == "upgrade")
         {

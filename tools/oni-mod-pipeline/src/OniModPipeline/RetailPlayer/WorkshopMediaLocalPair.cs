@@ -14,6 +14,17 @@ internal enum MediaLocalRole { Product, Companion, OwnershipMarker }
 /// <summary>Read-only evidence for an existing pair. The owner must hold the attempt lease through restoration.</summary>
 internal sealed class WorkshopMediaLocalPair
 {
+    internal sealed record DirectoryStamp(string Path, string Identity)
+    {
+        internal static DirectoryStamp Capture(string path)
+        {
+            SmokeWorkspace.CheckPath(path);
+            using var handle = WorkshopDirectoryHandle.Open(path);
+            WorkshopDirectoryHandle.RequireSame(handle, path);
+            return new(path, MediaFileStamp.RequireObjectIdentity(handle, path));
+        }
+    }
+
     internal sealed record Leaf(MediaLocalRole Role, string RelativePath, string Path, MediaFileStamp Original,
         MediaFileStamp Selected, ImmutableArray<byte> Replacement)
     {
@@ -26,17 +37,19 @@ internal sealed class WorkshopMediaLocalPair
     internal string PriorReleaseRoot { get; }
     internal string ReceiptPath { get; }
     internal MediaFileStamp Receipt { get; }
+    internal ImmutableArray<DirectoryStamp> Directories { get; }
     internal ImmutableArray<Leaf> Leaves { get; }
     internal ImmutableArray<Leaf> Changes { get; }
 
     private WorkshopMediaLocalPair(RetailProfilePaths paths, MediaLocalSources prior, string priorReleaseRoot, string receiptPath,
-        MediaFileStamp receipt, ImmutableArray<Leaf> leaves)
+        MediaFileStamp receipt, ImmutableArray<DirectoryStamp> directories, ImmutableArray<Leaf> leaves)
     {
         this.paths = paths;
         Prior = prior;
         PriorReleaseRoot = priorReleaseRoot;
         ReceiptPath = receiptPath;
         Receipt = receipt;
+        Directories = directories;
         Leaves = leaves;
         RequireOriginal();
         Changes = [.. leaves.Where(leaf => leaf.Original != leaf.Selected)];
@@ -49,6 +62,8 @@ internal sealed class WorkshopMediaLocalPair
         token.ThrowIfCancellationRequested();
         RequireRoot(paths.ProductDirectory);
         RequireRoot(paths.CompanionDirectory);
+        var productRoot = DirectoryStamp.Capture(paths.ProductDirectory);
+        var companionRoot = DirectoryStamp.Capture(paths.CompanionDirectory);
         foreach (var source in new[] { prior.CandidateDirectory, prior.CompanionBundle,
             inputs.Sources.Candidate.Layout.CandidateDirectory, inputs.CompanionBundle })
         {
@@ -84,6 +99,12 @@ internal sealed class WorkshopMediaLocalPair
             throw new InvalidDataException("The selected companion inventory changed.");
 
         var oldMarker = SmokeWorkspace.ProductMarker(old);
+        var directories = ImmutableArray.CreateBuilder<DirectoryStamp>();
+        directories.Add(productRoot);
+        directories.Add(companionRoot);
+        CaptureParents(paths.ProductDirectory, old.RuntimeFiles);
+        CaptureParents(paths.CompanionDirectory, before.Inventory);
+        RequireDirectories(directories);
         await SmokeWorkspace.VerifyTreeAsync(paths.ProductDirectory, old.RuntimeFiles, oldMarker, token).ConfigureAwait(false);
         await SmokeWorkspace.VerifyTreeAsync(paths.CompanionDirectory, before.Inventory, null, token).ConfigureAwait(false);
         var leaves = ImmutableArray.CreateBuilder<Leaf>();
@@ -98,7 +119,23 @@ internal sealed class WorkshopMediaLocalPair
         leaves.Add(new(MediaLocalRole.OwnershipMarker, ModInstaller.OwnershipMarkerFileName, markerPath,
             marker, selectedMarker, marker == selectedMarker ? [] : [.. replacement]));
         token.ThrowIfCancellationRequested();
-        return new(paths, prior, old.Layout.ReleaseCandidatesDirectory, receiptPath, receiptStamp, leaves.ToImmutable());
+        return new(paths, prior, old.Layout.ReleaseCandidatesDirectory, receiptPath, receiptStamp,
+            directories.ToImmutable(), leaves.ToImmutable());
+
+        void CaptureParents(string root, IReadOnlyList<RuntimeFile> originals)
+        {
+            var parents = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var file in originals)
+            {
+                string destination = Path.GetFullPath(file.RelativePath, root);
+                for (string? parent = Path.GetDirectoryName(destination); parent != root; parent = Path.GetDirectoryName(parent))
+                {
+                    if (parent == null) throw new InvalidDataException("Unexpected Local path.");
+                    parents.Add(parent);
+                }
+            }
+            foreach (string parent in parents) directories.Add(DirectoryStamp.Capture(parent));
+        }
 
         void AddRuntime(MediaLocalRole role, string root, IReadOnlyList<RuntimeFile> originals, IReadOnlyList<RuntimeFile> selected)
         {
@@ -152,21 +189,21 @@ internal sealed class WorkshopMediaLocalPair
         SmokeWorkspace.CheckPath(directory);
     }
 
+    private static void RequireDirectories(IEnumerable<DirectoryStamp> directories)
+    {
+        foreach (var directory in directories)
+            if (DirectoryStamp.Capture(directory.Path) != directory)
+                throw new InvalidDataException("A Local directory changed identity.");
+    }
+
     private void RequirePair(bool selected)
     {
+        RequireDirectories(Directories);
         if (Inspect(ReceiptPath) != Receipt) throw new InvalidDataException("Formal installation receipt changed.");
         var files = new HashSet<string>(StringComparer.Ordinal);
-        var directories = new HashSet<string>(StringComparer.Ordinal);
+        var directories = Directories.Select(directory => directory.Path).ToHashSet(StringComparer.Ordinal);
         foreach (var leaf in Leaves)
-        {
             if (!files.Add(leaf.Path)) throw new InvalidDataException("Duplicate Local path.");
-            var root = leaf.Role == MediaLocalRole.Companion ? paths.CompanionDirectory : paths.ProductDirectory;
-            for (string? parent = Path.GetDirectoryName(leaf.Path); parent != root; parent = Path.GetDirectoryName(parent))
-            {
-                if (parent == null) throw new InvalidDataException("Unexpected Local path.");
-                directories.Add(parent);
-            }
-        }
         Visit(paths.ProductDirectory);
         Visit(paths.CompanionDirectory);
         if (files.Count != 0 || directories.Count != 0)
@@ -174,19 +211,18 @@ internal sealed class WorkshopMediaLocalPair
         foreach (var leaf in Leaves)
             if (Inspect(leaf.Path) != (selected ? leaf.Selected : leaf.Original))
                 throw new InvalidDataException("A Local file changed identity or contents.");
+        RequireDirectories(Directories);
 
         void Visit(string directory)
         {
+            if (!directories.Remove(directory)) throw new InvalidDataException("Unexpected Local directory.");
             SmokeWorkspace.CheckPath(directory);
             foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
             {
                 var attributes = File.GetAttributes(entry);
                 if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException("Linked Local entry.");
                 if (attributes.HasFlag(FileAttributes.Directory))
-                {
-                    if (!directories.Remove(entry)) throw new InvalidDataException("Unexpected Local directory.");
                     Visit(entry);
-                }
                 else if (!files.Remove(entry)) throw new InvalidDataException("Unexpected Local file.");
             }
         }
