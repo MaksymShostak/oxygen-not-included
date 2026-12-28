@@ -74,6 +74,9 @@ public sealed class WorkshopProfileDeltasTests
 
     [Test]
     [Arguments("strings: {}", "strings: {SaveFilenameKey/: VALUE}")]
+    [Arguments("strings: { }", "strings: {SaveFilenameKey/: VALUE }")]
+    [Arguments("strings: {name: old.sav}", "strings: {SaveFilenameKey/: VALUE, name: old.sav}")]
+    [Arguments("strings: {name: old.sav,}", "strings: {SaveFilenameKey/: VALUE, name: old.sav,}")]
     [Arguments("strings:\n    last: 't'", "strings:\n    last: 't'\n    SaveFilenameKey/: VALUE")]
     public async Task InsertsIntoFinalMapWithoutAddingTerminalNewline(string original, string expected)
     {

@@ -140,6 +140,13 @@ internal static class WorkshopProfileDeltas
             if (save.Start.Line != save.End.Line) throw new InvalidDataException();
             edited = text[..(int)save.Start.Index] + scalar + text[(int)save.End.Index..];
         }
+        else if (before.Strings.Style == MappingStyle.Flow)
+        {
+            int start = (int)before.Strings.Start.Index;
+            if (!text.AsSpan(start).StartsWith("{", StringComparison.Ordinal)) throw new InvalidDataException();
+            string separator = before.LastKey is null ? "" : ", ";
+            edited = text.Insert(start + 1, $"{SaveKey}: {scalar}{separator}");
+        }
         else if (before.LastKey is { } key && before.LastValue is { } value)
         {
             int start = (int)key.Start.Index;
@@ -152,12 +159,7 @@ internal static class WorkshopProfileDeltas
                 throw new InvalidDataException();
             edited = text.Insert(end, $"{newline}{indent}{SaveKey}: {scalar}");
         }
-        else
-        {
-            int start = (int)before.Strings.Start.Index;
-            if (!text.AsSpan(start).StartsWith("{}", StringComparison.Ordinal)) throw new InvalidDataException();
-            edited = text.Insert(start + 1, $"{SaveKey}: {scalar}");
-        }
+        else throw new InvalidDataException();
 
         byte[] proposed = StrictUtf8.GetBytes(bytes.Span.StartsWith(Encoding.UTF8.Preamble) ? "\uFEFF" + edited : edited);
         var after = ParseSnapshot(proposed);
