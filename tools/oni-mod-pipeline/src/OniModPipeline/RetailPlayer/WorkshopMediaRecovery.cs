@@ -139,14 +139,30 @@ internal sealed partial class RetailAttemptLease
             return sha;
         }
 
+        /// <summary>Publish only a complete revision. Keep interrupted writes as private evidence off the retry path.</summary>
+        internal static void PublishInventory(string path, string sha, Stream source)
+        {
+            if (MediaFileStamp.Inspect(path) is { } existing)
+            {
+                // A previous publication may have stopped between the inventory and registration renames.
+                if (existing.Sha256 != sha) throw new InvalidDataException("Media inventory changed.");
+                return;
+            }
+
+            string temporary = Path.Combine(Path.GetDirectoryName(path)!, $"{Guid.NewGuid():N}.tmp");
+            var prepared = WritePrivate(temporary, source);
+            if (prepared.Sha256 != sha) throw new InvalidDataException("Incomplete media inventory.");
+            MediaFileStamp.MoveOrRemoveCreation(temporary, prepared, static () => { }, path);
+        }
+
         // Immutable revisions allow a crash on either side of the atomic registration rename.
         private void Publish(Row[] rows)
         {
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Inventory(AttemptId, paths, rows));
             string next = MediaFileStamp.Hash(bytes);
             string path = Path.Combine(root, next + ".json");
-            // An interrupted publication may already have flushed this precise revision.
-            if (MediaFileStamp.Inspect(path) == null) WritePrivate(path, new MemoryStream(bytes));
+            using var source = new MemoryStream(bytes);
+            PublishInventory(path, next, source);
             _ = ReadInventory(next);
             requireClosed();
             if (digest.Length == 0) RequireIdleWriter();
@@ -166,8 +182,11 @@ internal sealed partial class RetailAttemptLease
         {
             string path = Path.Combine(root, sha + ".json");
             SmokeWorkspace.CheckPath(path);
-            byte[] bytes = File.ReadAllBytes(path);
-            if (MediaFileStamp.Hash(bytes) != sha) throw new InvalidDataException("Media inventory changed.");
+            using var file = File.OpenRead(path);
+            if (MediaFileStamp.Read(file, path).Sha256 != sha) throw new InvalidDataException("Media inventory changed.");
+            file.Position = 0;
+            byte[] bytes = new byte[file.Length];
+            file.ReadExactly(bytes);
             var inventory = JsonSerializer.Deserialize<Inventory>(bytes);
             var roles = Enum.GetValues<MediaFile>();
             if (inventory?.AttemptId != AttemptId || inventory.Profile != paths || inventory.Files.Length != roles.Length ||

@@ -36,6 +36,45 @@ public sealed class WorkshopMediaRecoveryTests
     private static MediaSurfaceChecks Verified(string id) => new(id, LocalTrees: true, UnityPreferences: true,
         SavesAndHistory: true, ProcessesAndSteam: true);
 
+    private sealed class InterruptedCopy(byte[] prefix) : MemoryStream(prefix)
+    {
+        public override void CopyTo(Stream destination, int bufferSize)
+        {
+            base.CopyTo(destination, bufferSize);
+            throw new IOException("Interrupted after writing a prefix.");
+        }
+    }
+
+    [Test]
+    public async Task InventoryPublication_PreservesPartialEvidenceAndRetriesOnlyWithVerifiedBytes()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var temp = new TemporaryDirectory();
+        byte[] bytes = """{"revision":1}"""u8.ToArray();
+        string sha = Convert.ToHexString(SHA256.HashData(bytes));
+        string path = temp.GetPath(sha + ".json");
+        using var interrupted = new InterruptedCopy(bytes[..4]);
+        await Assert.That(() => Recovery.PublishInventory(path, sha, interrupted)).Throws<IOException>();
+        await Assert.That(File.Exists(path)).IsFalse();
+        string partial = Directory.GetFiles(temp.Path).Single();
+
+        using var prefix = new MemoryStream(bytes[..4]);
+        await Assert.That(() => Recovery.PublishInventory(path, sha, prefix)).Throws<InvalidDataException>();
+        await Assert.That(File.Exists(path)).IsFalse();
+        using var complete = new MemoryStream(bytes);
+        Recovery.PublishInventory(path, sha, complete);
+        await Assert.That(File.ReadAllBytes(path).SequenceEqual(bytes)).IsTrue();
+        await Assert.That(File.ReadAllBytes(partial).SequenceEqual(bytes[..4])).IsTrue();
+        // A crash after rename but before registration leaves a reusable, immutable revision.
+        using (var locked = File.OpenRead(path))
+            Recovery.PublishInventory(path, sha, Stream.Null);
+
+        File.WriteAllText(path, "foreign");
+        complete.Position = 0;
+        await Assert.That(() => Recovery.PublishInventory(path, sha, complete)).Throws<InvalidDataException>();
+        await Assert.That(File.ReadAllText(path)).IsEqualTo("foreign");
+    }
+
     [Test]
     public async Task Begin_DoesNotAdoptAnAmbiguousIdleRecord()
     {
