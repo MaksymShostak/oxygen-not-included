@@ -172,6 +172,15 @@ if ($displayType::IsWindowed('Windowed', 'Null', $false) -or $displayType::IsWin
     throw 'Headless or batch graphics were accepted as a windowed media player.'
 }
 $proofType = $assembly.GetType('OniPlayerTests.MediaLoadProof', $true)
+$loader = [object]::new()
+$copyPath = 'attempt\colony.sav'
+if (!$proofType::PinnedProbe($copyPath, $copyPath, [IO.FileMode]::Open, $loader, $loader) -or
+    $proofType::PinnedProbe($copyPath, 'other\colony.sav', [IO.FileMode]::Open, $loader, $loader) -or
+    $proofType::PinnedProbe($copyPath, $copyPath, [IO.FileMode]::OpenOrCreate, $loader, $loader) -or
+    $proofType::PinnedProbe($copyPath, $copyPath, [IO.FileMode]::Open, $loader, [object]::new()) -or
+    $proofType::PinnedProbe($copyPath, $copyPath, [IO.FileMode]::Open, $null, $null)) {
+    throw 'The read-only media probe must match the pinned path, open mode and bound loader.'
+}
 # Deliver the final reply and go straight to native quit, with no Update or clock change.
 # Both transient pairs restore the sampled state before the final pause proof is read.
 foreach ($trial in 'unchanged', 'release-reacquire', 'modal-open-close', 'replacement-owner') {

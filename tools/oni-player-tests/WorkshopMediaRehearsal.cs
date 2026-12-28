@@ -267,8 +267,8 @@ namespace OniPlayerTests
         {
             RequireWindowed();
             if (!guard.IsSelected) throw new InvalidOperationException("The private selection changed.");
-            if (Game.Instance == null || !Game.Instance.GameStarted()) return;
             guard.RequireInstalled();
+            if (Game.Instance == null || !Game.Instance.GameStarted()) return;
             guard.RequireLoaded();
             RequireOwner();
             controls!.AcknowledgeCompanionNotice();

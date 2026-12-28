@@ -1,8 +1,10 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 
 namespace OniPlayerTests
@@ -17,6 +19,10 @@ namespace OniPlayerTests
         public void Read(bool ok) => state = ok && state == State.Waiting ? State.Read : State.Refused;
         public void Complete(bool ok) => state = ok && state == State.Read ? State.Loaded : State.Refused;
         public void Refuse() => state = State.Refused;
+
+        public static bool PinnedProbe(string pinned, string requested, FileMode mode, object? bound, object? current) =>
+            mode == FileMode.Open && bound != null && ReferenceEquals(bound, current) &&
+            string.Equals(pinned, requested, StringComparison.OrdinalIgnoreCase);
 
         // Load and notice handling may change the pause before the hold. Once held, even a
         // balanced transition between Unity callbacks permanently invalidates the load proof.
@@ -52,6 +58,7 @@ namespace OniPlayerTests
         private readonly MethodInfo[] methods;
         private readonly MethodInfo[] transitions = FixtureLoadControls.PauseTransitions;
         private static readonly MethodInfo TransitionPrefix = AccessTools.DeclaredMethod(typeof(MediaSaveGuard), nameof(ObserveTransition));
+        private static readonly MethodInfo ProbeTranspiler = AccessTools.DeclaredMethod(typeof(MediaSaveGuard), nameof(ReplaceProbeOpen));
 
         private MediaSaveGuard(string attempt, FileStream copy, PrivateSaveHistory history)
         {
@@ -69,9 +76,12 @@ namespace OniPlayerTests
                 AccessTools.DeclaredMethod(typeof(SaveLoader), "Save", new[] { typeof(string), typeof(bool), typeof(bool) }),
                 AccessTools.DeclaredMethod(typeof(GameClock), "DoAutoSave", new[] { typeof(int) }),
                 AccessTools.DeclaredMethod(typeof(GameClock), "AddTime", new[] { typeof(float) }),
-                AccessTools.DeclaredMethod(typeof(SaveLoader), "SetActiveSaveFilePath", new[] { typeof(string) })
+                AccessTools.DeclaredMethod(typeof(SaveLoader), "SetActiveSaveFilePath", new[] { typeof(string) }),
+                AccessTools.DeclaredMethod(typeof(ProcGenGame.WorldGen), "CanLoad", new[] { typeof(string) })
             };
             if (methods.Any(m => m == null || Harmony.GetPatchInfo(m)?.Owners.Any() == true) ||
+                !methods[9].IsStatic || methods[9].ReturnType != typeof(bool) ||
+                methods[9].Module.ModuleVersionId != new Guid("41e84cff-1b2c-485b-a1a3-f7235d6240d6") ||
                 transitions.Any(m => m == null))
                 throw new InvalidOperationException("The native media save path is unavailable.");
             // Hold exclusively to process exit, including any late native callbacks after observer destruction.
@@ -95,6 +105,7 @@ namespace OniPlayerTests
             h.Patch(m[6], prefix: Hook(nameof(BlockAutoSave)));
             h.Patch(m[7], prefix: Hook(nameof(ObserveTime)));
             h.Patch(m[8], prefix: Hook(nameof(ObserveSelection)));
+            h.Patch(m[9], transpiler: new HarmonyMethod(ProbeTranspiler));
             foreach (var target in guard.transitions)
                 h.Patch(target, prefix: new HarmonyMethod(TransitionPrefix));
             guard.RequireInstalled();
@@ -105,9 +116,33 @@ namespace OniPlayerTests
         {
             if (failed || !copyPin.CanRead || !history.Installed ||
                 methods.Any(m => Harmony.GetPatchInfo(m)?.Owners.SingleOrDefault() != harmony.Id) ||
+                Harmony.GetPatchInfo(methods[9])?.Transpilers.SingleOrDefault()?.PatchMethod != ProbeTranspiler ||
                 transitions.Any(m => Harmony.GetPatchInfo(m)?.Prefixes.Any(p =>
                     p.owner == harmony.Id && p.PatchMethod == TransitionPrefix) != true))
                 throw new InvalidOperationException("Media protection was refused or changed.");
+        }
+
+        // Build 766861 probes readability with an exclusive read/write open. Keep the native
+        // existence check, BinaryReader, disposal and result, including labels on the call.
+        private static IEnumerable<CodeInstruction> ReplaceProbeOpen(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = instructions.ToList();
+            var open = typeof(File).GetMethod(nameof(File.Open), new[] { typeof(string), typeof(FileMode) });
+            var call = code.Single(c => c.opcode == OpCodes.Call && Equals(c.operand, open));
+            int index = code.IndexOf(call);
+            if (index < 2 || code[index - 2].opcode != OpCodes.Ldarg_0 || code[index - 1].opcode != OpCodes.Ldc_I4_3)
+                throw new InvalidOperationException("The native save probe has changed.");
+            call.operand = AccessTools.DeclaredMethod(typeof(MediaSaveGuard), nameof(OpenProbe));
+            return code;
+        }
+
+        private static FileStream OpenProbe(string fileName, FileMode mode)
+        {
+            var guard = active;
+            if (guard != null && !guard.failed && guard.copyPin.CanRead && guard.loader != null &&
+                MediaLoadProof.PinnedProbe(guard.path, fileName, mode, guard.loader, SaveLoader.Instance) && guard.IsSelected)
+                return File.OpenRead(fileName);
+            return File.Open(fileName, mode);
         }
 
         // A void prefix only records loss. Never interrupt a native pause or modal operation with outcome I/O.
