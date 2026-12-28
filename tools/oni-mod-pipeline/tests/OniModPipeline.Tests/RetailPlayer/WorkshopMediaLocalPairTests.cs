@@ -61,6 +61,7 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Arguments("after-first")]
     [Arguments("drift")]
     [Arguments("registry")]
+    [Arguments("registry-and-added-save")]
     [Arguments("replacement")]
     [Arguments("edited")]
     [Arguments("missing-backup")]
@@ -283,9 +284,9 @@ public sealed partial class WorkshopMediaLocalPairTests
                     await Assert.That(() => { using var writer = File.OpenWrite(file); }).Throws<IOException>();
                 owner.RevokeMedia();
                 if (scenario == "missing-backup") File.Delete(backups[0]);
-                if (scenario == "registry") File.WriteAllBytes(registry, [3]);
+                if (scenario is "registry" or "registry-and-added-save") File.WriteAllBytes(registry, [3]);
                 if (scenario == "edited") File.WriteAllBytes(plan.Changes[0].Path, [8]);
-                if (scenario == "added-save") File.WriteAllBytes(save, [7]);
+                if (scenario is "added-save" or "registry-and-added-save") File.WriteAllBytes(save, [7]);
                 if (scenario == "replacement")
                 {
                     string path = plan.Changes[0].Path;
@@ -314,7 +315,15 @@ public sealed partial class WorkshopMediaLocalPairTests
         }
         else
         {
-            await Assert.That(Finish).Throws<InvalidDataException>();
+            var conflict = await Assert.That(Finish).Throws<InvalidDataException>()
+                ?? throw new InvalidOperationException("Expected a recovery conflict.");
+            if (scenario == "registry-and-added-save")
+            {
+                await Assert.That(conflict.Message).Contains("Registry");
+                await Assert.That(conflict.Message).Contains("Local pair");
+                foreach (var leaf in plan.Leaves)
+                    await Assert.That(MediaFileStamp.Inspect(leaf.Path)).IsEqualTo(leaf.Original);
+            }
             await Assert.That(File.ReadAllText(registration)).Contains("media-recovery");
             if (scenario == "edited")
             {
@@ -324,12 +333,12 @@ public sealed partial class WorkshopMediaLocalPairTests
                 await Assert.That(MediaFileStamp.Inspect(leaf.Path)).IsEqualTo(leaf.Selected);
             }
             await Assert.That(Finish).Throws<InvalidDataException>();
-            if (scenario == "added-save") await Assert.That(File.ReadAllBytes(save).Single()).IsEqualTo((byte)7);
+            if (scenario is "added-save" or "registry-and-added-save") await Assert.That(File.ReadAllBytes(save).Single()).IsEqualTo((byte)7);
             if (scenario == "registry") plan.RequireOriginal();
             if (scenario is "directory" or "replacement" or "missing-backup" or "edited")
                 await Assert.That(plan.Changes.Count(leaf => MediaFileStamp.Inspect(leaf.Path) == leaf.Original)).IsEqualTo(2);
         }
-        await Assert.That(File.ReadAllBytes(registry).Single()).IsEqualTo((byte)(scenario is "registry" or "drift" ? 3 : 1));
+        await Assert.That(File.ReadAllBytes(registry).Single()).IsEqualTo((byte)(scenario is "registry" or "registry-and-added-save" or "drift" ? 3 : 1));
         await Assert.That(MediaFileStamp.Inspect(plan.ReceiptPath)).IsEqualTo(plan.Receipt);
     }
 

@@ -217,7 +217,7 @@ internal sealed partial class RetailAttemptLease
                     conflicts.Add($"{row.Role}/{row.RelativePath}");
                 }
             }
-            if (conflicts.Count == 0) VerifyLocal(Load().Local!, staged: false);
+            VerifyLocal(Load().Local!, staged: false);
         }
     }
 }
