@@ -178,12 +178,17 @@ internal sealed partial class RetailAttemptLease
             return ReadInventory(digest);
         }
 
-        private Row[] ReadInventory(string sha)
+        private FileStream OpenInventory(string sha)
         {
             string path = Path.Combine(root, sha + ".json");
             SmokeWorkspace.CheckPath(path);
-            using var file = File.OpenRead(path);
-            if (MediaFileStamp.Read(file, path).Sha256 != sha) throw new InvalidDataException("Media inventory changed.");
+            return File.OpenRead(path);
+        }
+
+        private Row[] ReadInventory(string sha)
+        {
+            using var file = OpenInventory(sha);
+            if (MediaFileStamp.Read(file, file.Name).Sha256 != sha) throw new InvalidDataException("Media inventory changed.");
             file.Position = 0;
             byte[] bytes = new byte[file.Length];
             file.ReadExactly(bytes);
@@ -267,14 +272,15 @@ internal sealed partial class RetailAttemptLease
         }
 
         /// <summary>Deny writes and deletion from validation until the caller finishes its transition.</summary>
-        private FileStream OpenVerifiedBackup(Row row)
+        private FileStream OpenVerifiedBackup(Row row) => OpenVerified(BackupPath(row.Role), row.Backup!);
+
+        private static FileStream OpenVerified(string path, MediaFileStamp expected)
         {
-            string path = BackupPath(row.Role);
             SmokeWorkspace.CheckPath(path);
             var file = File.OpenRead(path);
             try
             {
-                if (MediaFileStamp.Read(file, path) != row.Backup) throw new InvalidDataException("Backup changed.");
+                if (MediaFileStamp.Read(file, path) != expected) throw new InvalidDataException("Protected file or backup changed.");
                 return file;
             }
             catch { file.Dispose(); throw; }
@@ -301,10 +307,61 @@ internal sealed partial class RetailAttemptLease
             if (checkOtherSurfaces(AttemptId) != new MediaSurfaceChecks(AttemptId, true, true, true, true))
                 throw new InvalidDataException("Other profile recovery checks remain outstanding.");
             requireClosed();
-            Verify(Load(), staged: false);
-            requireClosed();
-            _ = Load();
-            lease.PublishRecord(new { schemaVersion = 1, state = "idle" });
+            PublishIdle(Load());
+        }
+
+        /// <summary>Keep verified bytes immutable through the switch. Absence can only be checked at the boundary.</summary>
+        private void PublishIdle(Row[] rows)
+        {
+            List<FileStream> held = [];
+            List<string> absent = [];
+            try
+            {
+                foreach (var row in rows)
+                {
+                    Protect(BackupPath(row.Role), row.Backup);
+                    Protect(row.Path, row.Original);
+                }
+                requireClosed();
+                ObjectDisposedException.ThrowIf(!lease.writer.CanWrite, this);
+                RequireBoundPath(lease.writer);
+                // Keep the revision revalidated by Load immutable while the idle record is flushed.
+                held.Add(OpenInventory(digest));
+                _ = Load();
+                lease.PublishRecord(new { schemaVersion = 1, state = "idle" }, () =>
+                {
+                    // A change to a parent directory must not detach the writer or a verified file from its path.
+                    foreach (var file in held) RequireBoundPath(file);
+                    RequireBoundPath(lease.writer);
+                    if (RegisteredDigest() != digest) throw new InvalidDataException("Media obligation changed.");
+                    foreach (string path in absent) RequireAbsent(path);
+                });
+            }
+            finally
+            {
+                foreach (var file in held) file.Dispose();
+            }
+
+            void Protect(string path, MediaFileStamp? expected)
+            {
+                if (expected != null) held.Add(OpenVerified(path, expected));
+                else
+                {
+                    RequireAbsent(path);
+                    absent.Add(path);
+                }
+            }
+
+            static void RequireAbsent(string path)
+            {
+                if (MediaFileStamp.Inspect(path) != null) throw new InvalidDataException("Unexpected protected file or backup.");
+            }
+
+            static void RequireBoundPath(FileStream file)
+            {
+                SmokeWorkspace.CheckPath(file.Name);
+                _ = MediaFileStamp.RequireIdentity(file, file.Name);
+            }
         }
 
         private void Restore(Row[] rows, Row row)

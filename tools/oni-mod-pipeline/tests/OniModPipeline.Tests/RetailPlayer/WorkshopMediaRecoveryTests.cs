@@ -207,6 +207,63 @@ public sealed class WorkshopMediaRecoveryTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Reconcile_ProtectsRestoredFilesAndRechecksAbsenceAtIdlePublication(bool createLog)
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
+        using var p = new Profile();
+        string id;
+        using (var first = Recovery.Begin(p.Paths, p.CheckClosed))
+        {
+            id = first.AttemptId;
+            first.Stage(MediaFile.Options, "original"u8.ToArray(), "temporary"u8.ToArray());
+        }
+        string backup = Path.Combine(p.Root(id), "Options.bak");
+        int checks = 0;
+        bool surfacesChecked = false, optionsProtected = false, backupProtected = false;
+        string? obligation = null;
+        using (var retry = Recovery.Resume(p.Paths, id, () =>
+        {
+            if (!surfacesChecked || ++checks != 2) return;
+            obligation = File.ReadAllText(p.Record);
+            optionsProtected = WriteDenied(p.Options);
+            backupProtected = WriteDenied(backup);
+            if (createLog) File.WriteAllText(p.Log, "foreign");
+        }))
+        {
+            MediaSurfaceChecks CheckSurfaces(string key)
+            {
+                surfacesChecked = true;
+                return Verified(key);
+            }
+            if (createLog)
+                await Assert.That(() => retry.Reconcile(CheckSurfaces)).Throws<InvalidDataException>();
+            else retry.Reconcile(CheckSurfaces);
+        }
+        await Assert.That(optionsProtected).IsTrue();
+        await Assert.That(backupProtected).IsTrue();
+        await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("original");
+        await Assert.That(File.ReadAllText(backup)).IsEqualTo("original");
+        if (createLog)
+        {
+            await Assert.That(File.ReadAllText(p.Log)).IsEqualTo("foreign");
+            await Assert.That(File.ReadAllText(p.Record)).IsEqualTo(obligation);
+            await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
+            File.Delete(p.Log);
+            using var retry = Recovery.Resume(p.Paths, id, p.CheckClosed);
+            retry.Reconcile(Verified);
+        }
+        RetailAttemptLease.RequireIdle(p.Lease);
+
+        static bool WriteDenied(string path)
+        {
+            try { File.WriteAllText(path, "foreign"); return false; }
+            catch (IOException ex) when ((ex.HResult & 0xffff) == 32) { return true; }
+        }
+    }
+
+    [Test]
     public async Task Conflicts_KeepForeignFilesAndRecoverIndependentRows()
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");

@@ -115,7 +115,8 @@ internal sealed partial class RetailAttemptLease : IDisposable
         PublishRecord(value);
     }
 
-    private void PublishRecord(object value)
+    /// <summary>Check any final preconditions after flushing, while the prepared record is still exclusive.</summary>
+    private void PublishRecord(object value, Action? beforeRename = null)
     {
         ObjectDisposedException.ThrowIf(!writer.CanWrite, this);
         SmokeWorkspace.CheckPath(registration);
@@ -124,6 +125,7 @@ internal sealed partial class RetailAttemptLease : IDisposable
         {
             JsonSerializer.Serialize(file, value);
             file.Flush(true);
+            beforeRename?.Invoke();
         }
         // A crash on either side of the rename leaves one complete authorization as the recovery authority.
         File.Move(temporary, registration, overwrite: true);

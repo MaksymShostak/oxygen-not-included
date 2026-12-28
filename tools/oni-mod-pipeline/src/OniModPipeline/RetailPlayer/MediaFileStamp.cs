@@ -26,6 +26,14 @@ internal sealed record MediaFileStamp(string Identity, string Sha256)
     /// <summary>Check the actual handle, including redirection and hard links, before reading or modifying bytes.</summary>
     internal static MediaFileStamp Read(FileStream file, string path)
     {
+        string identity = RequireIdentity(file, path);
+        file.Position = 0;
+        return new(identity, Convert.ToHexString(SHA256.HashData(file)));
+    }
+
+    /// <summary>Recheck location and links without rehashing bytes held against writes.</summary>
+    internal static string RequireIdentity(FileStream file, string path)
+    {
         var handle = file.SafeFileHandle;
         var name = new StringBuilder(32768);
         uint length = GetFinalPathNameByHandle(handle, name, (uint)name.Capacity, 0);
@@ -36,8 +44,7 @@ internal sealed record MediaFileStamp(string Identity, string Sha256)
             throw new Win32Exception(Marshal.GetLastWin32Error());
         if (info.Links != 1 || info.DeletePending != 0 || info.Directory != 0)
             throw new InvalidDataException("A single ordinary file is required.");
-        file.Position = 0;
-        return new($"{id.Volume:X16}{id.Id:N}", Convert.ToHexString(SHA256.HashData(file)));
+        return $"{id.Volume:X16}{id.Id:N}";
     }
 
     /// <summary>Hold the verified target exclusively through the durable acknowledgement of its new bytes.</summary>
