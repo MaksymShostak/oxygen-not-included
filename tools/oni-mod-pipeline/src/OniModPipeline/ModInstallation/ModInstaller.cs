@@ -110,17 +110,22 @@ internal sealed class ModInstallationOperations : IModInstallationOperations
     public void DeleteDirectory(string path) =>
         Directory.Delete(Path.GetFullPath(path), recursive: true);
 
+    internal static byte[] SerializeJson<T>(T value)
+    {
+        var serialized = JsonSerializer.Serialize(value, JsonOptions)
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .TrimEnd('\n') + "\n";
+        return Utf8WithoutBom.GetBytes(serialized);
+    }
+
     public async Task WriteJsonCreateNewAsync<T>(
         string path,
         T value,
         CancellationToken cancellationToken)
     {
         var destination = Path.GetFullPath(path);
-        var serialized = JsonSerializer.Serialize(value, JsonOptions)
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n')
-            .TrimEnd('\n') + "\n";
-        var bytes = Utf8WithoutBom.GetBytes(serialized);
+        var bytes = SerializeJson(value);
         var created = false;
         try
         {

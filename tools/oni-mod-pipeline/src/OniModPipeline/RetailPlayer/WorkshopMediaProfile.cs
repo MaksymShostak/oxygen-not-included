@@ -123,21 +123,7 @@ internal sealed record WorkshopMediaProfile(RetailProfilePaths Paths, GameInstal
 
     private static void ReportRegistrations(Stream file, TextWriter output)
     {
-        using var document = JsonDocument.Parse(file, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        var registry = document.RootElement;
-        if (registry.GetProperty("version").GetInt32() != 1 || registry.GetProperty("mod_load_in_progress").GetBoolean())
-            throw new InvalidDataException();
-        int product = 0, companion = 0, other = 0;
-        foreach (var mod in registry.GetProperty("mods").EnumerateArray())
-        {
-            if (!mod.GetProperty("enabledForDlc").EnumerateArray().Any(id => id.GetString() == "EXPANSION1_ID")) continue;
-            var label = mod.GetProperty("label");
-            bool local = label.GetProperty("distribution_platform").GetInt32() == 0;
-            var id = label.GetProperty("id").GetString();
-            if (local && id == RetailAcceptanceCandidate.ProductDirectoryName && mod.GetProperty("staticID").GetString() == SmokeWorkspace.ProductId) product++;
-            else if (local && id == "OniPlayerTests" && mod.GetProperty("staticID").GetString() == SmokeWorkspace.CompanionId) companion++;
-            else other++;
-        }
+        var (product, companion, other) = WorkshopMediaActivation.Inspect(file);
         output.WriteLine($"EXPANSION1_ID registrations (Local product {product}, Local companion {companion}, other {other})");
     }
 }
