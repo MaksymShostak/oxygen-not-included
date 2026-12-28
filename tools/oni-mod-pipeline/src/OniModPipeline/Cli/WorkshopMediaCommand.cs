@@ -193,7 +193,7 @@ internal static class WorkshopMediaCommand
             }
             catch (Exception error)
             {
-                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error));
+                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error) + (sha != null ? " --restored-registry-sha256 " + sha : ""));
                 return (int)PipelineExitCode.EnvironmentUnavailable;
             }
         });
