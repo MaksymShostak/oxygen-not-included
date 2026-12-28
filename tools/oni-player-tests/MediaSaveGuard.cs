@@ -15,6 +15,7 @@ namespace OniPlayerTests
         private enum State { Waiting, Read, Loaded, Refused }
         private State state;
         private object? pauseOwner;
+        private int? cleanBoundary;
         public bool Loaded => state == State.Loaded;
         internal string Diagnostic => state.ToString();
         public void Read(bool ok) => state = ok && state == State.Waiting ? State.Read : State.Refused;
@@ -25,6 +26,14 @@ namespace OniPlayerTests
             mode == FileMode.Open && bound != null && ReferenceEquals(bound, current) &&
             string.Equals(pinned, requested, StringComparison.OrdinalIgnoreCase);
 
+        // Two consecutive clean frame ends bracket a whole frame after initialization.
+        public bool EndLoadFrame(int frame, bool clear)
+        {
+            bool ready = Loaded && pauseOwner == null && clear && cleanBoundary == frame - 1;
+            cleanBoundary = clear ? frame : (int?)null;
+            return ready;
+        }
+
         // Load and notice handling may change the pause before the hold. Once held, even a
         // balanced transition between Unity callbacks permanently invalidates the load proof.
         public void WatchPause(object owner)
@@ -34,6 +43,7 @@ namespace OniPlayerTests
         }
         public void ObserveTransition()
         {
+            cleanBoundary = null;
             if (pauseOwner != null) Refuse();
         }
         public bool HoldsPause(object owner) => Loaded && pauseOwner != null && ReferenceEquals(pauseOwner, owner);
@@ -165,6 +175,8 @@ namespace OniPlayerTests
             }
             catch (Exception) { } // Diagnostic reads must not interrupt the native transition.
         }
+
+        internal bool EndLoadFrame(bool clear) => proof.EndLoadFrame(UnityEngine.Time.frameCount, clear);
 
         internal void WatchPause(SpeedControlScreen owner)
         {

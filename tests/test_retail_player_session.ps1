@@ -181,6 +181,24 @@ if (!$proofType::PinnedProbe($copyPath, $copyPath, [IO.FileMode]::Open, $loader,
     $proofType::PinnedProbe($copyPath, $copyPath, [IO.FileMode]::Open, $null, $null)) {
     throw 'The read-only media probe must match the pinned path, open mode and bound loader.'
 }
+# A balanced initialization dialog interrupts the clean frame, even between samples.
+$proof = [Activator]::CreateInstance($proofType, $true)
+$owner = [object]::new()
+$proof.Read($true)
+$proof.Complete($true)
+if ($proof.EndLoadFrame(10, $true)) { throw 'The initialization frame armed the hold.' }
+$proof.ObserveTransition()
+$proof.ObserveTransition()
+if ($proof.EndLoadFrame(11, $true) -or !$proof.EndLoadFrame(12, $true)) {
+    throw 'Expected a full clean frame after the balanced load dialog.'
+}
+$proof.WatchPause($owner)
+if (!$proof.HoldsPause($owner)) { throw 'The settled load pause was refused.' }
+$proof.ObserveTransition()
+$proof.ObserveTransition()
+if ($proof.Loaded -or $proof.EndLoadFrame(13, $true) -or $proof.EndLoadFrame(14, $true)) {
+    throw 'A balanced dialog after arming must permanently refuse the hold.'
+}
 # Deliver the final reply and go straight to native quit, with no Update or clock change.
 # Both transient pairs restore the sampled state before the final pause proof is read.
 foreach ($trial in 'unchanged', 'release-reacquire', 'modal-open-close', 'replacement-owner') {

@@ -58,7 +58,7 @@ namespace OniPlayerTests
     /// <summary>One main-thread media rehearsal. No QA dispatcher, tick sampling or gameplay resume.</summary>
     internal sealed class WorkshopMediaRehearsal : MonoBehaviour
     {
-        private enum Phase { Identify, Authorize, Menu, Loading, Held }
+        private enum Phase { Identify, Authorize, Menu, Loading, Settling, Held }
         private Phase phase;
         private SmokeConnection channel = null!;
         private RunPermit permit = null!;
@@ -78,6 +78,7 @@ namespace OniPlayerTests
         private WorkshopBinView? view;
         private int step = 3;
         private bool rendering, preparing, quitting;
+        private bool clearAtUpdate;
         private long timeBits, generation;
         private static string LocalData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
@@ -118,6 +119,9 @@ namespace OniPlayerTests
                         break;
                     case Phase.Loading:
                         CheckLoad();
+                        break;
+                    case Phase.Settling:
+                        clearAtUpdate = CheckColony();
                         break;
                     case Phase.Held:
                         // Never let an outstanding pipe read hide a transient change of scene or simulation state.
@@ -210,6 +214,16 @@ namespace OniPlayerTests
                 if (!enabled || quitting) yield break;
                 try
                 {
+                    if (phase == Phase.Settling)
+                    {
+                        if (!guard.EndLoadFrame(CheckColony() && clearAtUpdate)) continue;
+                        guard.WatchPause(speed!);
+                        RequireHeld();
+                        phase = Phase.Held;
+                        request = channel.ExchangeAsync(Observation("media-held", 4));
+                        step = 5;
+                        continue;
+                    }
                     if (view == null)
                     {
                         RequireHeld();
@@ -280,6 +294,12 @@ namespace OniPlayerTests
             return args[0]!;
         }
 
+        private static long Generation(object current)
+        {
+            var value = AccessTools.Property(current.GetType(), "Generation").GetValue(current);
+            return (long)AccessTools.Property(value.GetType(), "Value").GetValue(value);
+        }
+
         private void CheckLoad()
         {
             RequireWindowed();
@@ -291,22 +311,23 @@ namespace OniPlayerTests
             controls!.AcknowledgeCompanionNotice();
             guard.RequireLoaded();
             productSession = CaptureSession();
-            var value = AccessTools.Property(productSession.GetType(), "Generation").GetValue(productSession);
-            generation = (long)AccessTools.Property(value.GetType(), "Value").GetValue(value);
+            generation = Generation(productSession);
             scheduler = GameScheduler.Instance;
             cluster = ClusterManager.Instance;
             speed = SpeedControlScreen.Instance;
             world = cluster.activeWorldId;
             timeBits = BitConverter.DoubleToInt64Bits(GameClock.Instance.GetTimeAsDouble());
-            guard.WatchPause(speed);
-            RequireHeld();
-            phase = Phase.Held;
-            request = channel.ExchangeAsync(Observation("media-held", 4));
-            step = 5;
+            phase = Phase.Settling;
+            clearAtUpdate = CheckColony();
             StartCoroutine(RenderViews());
         }
 
         private void RequireHeld()
+        {
+            if (!CheckColony()) throw new InvalidOperationException("A modal interrupted the media hold.");
+        }
+
+        private bool CheckColony()
         {
             RequireOwner();
             RequireWindowed();
@@ -315,10 +336,12 @@ namespace OniPlayerTests
             if (!Game.Instance.GameStarted() || scheduler == null || !ReferenceEquals(scheduler, GameScheduler.Instance) ||
                 cluster == null || !ReferenceEquals(cluster, ClusterManager.Instance) || cluster.activeWorldId != world ||
                 speed == null || !ReferenceEquals(speed, SpeedControlScreen.Instance) || !speed.IsPaused ||
-                !controls!.OwnsLoadPause(speed) || FixtureLoadControls.ActiveModal() != null ||
                 BitConverter.DoubleToInt64Bits(GameClock.Instance.GetTimeAsDouble()) != timeBits ||
-                !ReferenceEquals(CaptureSession(), productSession))
+                !ReferenceEquals(CaptureSession(), productSession) || Generation(productSession!) != generation)
                 throw new InvalidOperationException("The media colony lost its verified load pause.");
+            if (FixtureLoadControls.ActiveModal() != null) return false;
+            if (!controls!.OwnsLoadPause(speed)) throw new InvalidOperationException("The load pause is not owned.");
+            return true;
         }
 
         private JObject Observation(string kind, int number)
