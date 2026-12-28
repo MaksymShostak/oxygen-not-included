@@ -21,7 +21,7 @@ internal sealed class WorkshopMediaOutput : IDisposable
     {
         DirectoryPath = destination;
         parentPath = existingParent;
-        parent = WorkshopDirectoryHandle.OpenOrdinary(existingParent);
+        parent = WorkshopDirectoryHandle.Open(existingParent);
     }
 
     /// <summary>Pin an existing ordinary parent before staging. Selection never creates output.</summary>

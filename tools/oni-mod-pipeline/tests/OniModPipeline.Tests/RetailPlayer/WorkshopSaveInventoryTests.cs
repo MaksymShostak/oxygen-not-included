@@ -17,6 +17,29 @@ public sealed class WorkshopSaveInventoryTests
     }
 
     [Test]
+    public async Task OrdinaryDirectoryPinAllowsInboundReplacementButPreventsRelocation()
+    {
+        using var temp = new TemporaryDirectory();
+        Setup(temp);
+        string directory = Directory.CreateDirectory(temp.GetPath("Local")).FullName;
+        string original = Path.Combine(directory, "occupied.bin");
+        string copy = temp.GetPath("copy"), backup = temp.GetPath("backup"), moved = temp.GetPath("moved");
+        File.WriteAllText(original, "same");
+        File.Copy(original, copy);
+        var prior = MediaFileStamp.Inspect(original)!;
+        var replacement = MediaFileStamp.Inspect(copy)!;
+        using (var pin = WorkshopDirectoryHandle.Open(directory))
+        {
+            File.Replace(copy, original, backup);
+            await Assert.That(MediaFileStamp.Inspect(original)).IsEqualTo(replacement);
+            await Assert.That(MediaFileStamp.Inspect(backup)).IsEqualTo(prior);
+            await Assert.That(() => Directory.Move(directory, moved)).Throws<IOException>();
+            WorkshopDirectoryHandle.RequireSame(pin, directory);
+        }
+        Directory.Move(directory, moved);
+    }
+
+    [Test]
     public async Task OriginalSavesStayReadableAndProtectedUntilRelease()
     {
         using var temp = new TemporaryDirectory();

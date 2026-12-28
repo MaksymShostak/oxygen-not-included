@@ -8,11 +8,12 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal static class WorkshopDirectoryHandle
 {
     private const uint ListAndReadAttributes = 0x81; // Include data access so the no-delete share applies.
-    internal static SafeFileHandle Open(string path) => Open(path, FileShare.Read);
 
     // NTFS needs write sharing on the destination directory for child renames and replacements.
     // Keep list access and deny deletion so the directory itself cannot move.
-    internal static SafeFileHandle OpenOrdinary(string path) => Open(path, FileShare.ReadWrite);
+    internal static SafeFileHandle Open(string path) => Open(path, FileShare.ReadWrite);
+
+    internal static SafeFileHandle OpenLink(string path) => Open(path, FileShare.Read);
 
     private static SafeFileHandle Open(string path, FileShare share)
     {
@@ -69,7 +70,7 @@ internal static class WorkshopDirectoryHandle
     internal static void RequireSame(SafeFileHandle held, string path)
     {
         SmokeWorkspace.CheckPath(path);
-        using var current = OpenOrdinary(path);
+        using var current = Open(path);
         if (MediaFileStamp.RequireObjectIdentity(held, path) != MediaFileStamp.RequireObjectIdentity(current, path) ||
             (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             throw new InvalidDataException("The selected workshop directory is no longer an ordinary directory at its original path.");
