@@ -273,8 +273,10 @@ internal sealed class WorkshopSaveInventory : IDisposable
     {
         const uint backupSemantics = 0x02000000, openReparsePoint = 0x00200000, openExisting = 3;
         uint flags = (directory ? backupSemantics : 0) | (follow ? 0 : openReparsePoint);
-        var handle = directory && !follow ? WorkshopDirectoryHandle.Open(path) :
-            CreateFile(@"\\?\" + path, 0x80000000, FileShare.Read, IntPtr.Zero, openExisting, flags, IntPtr.Zero);
+        var handle = directory && !follow
+            ? (symlink ? WorkshopDirectoryHandle.Open(path) : WorkshopDirectoryHandle.OpenOrdinary(path))
+            : CreateFile(@"\\?\" + path, 0x80000000, directory ? FileShare.ReadWrite : FileShare.Read,
+                IntPtr.Zero, openExisting, flags, IntPtr.Zero);
         if (handle.IsInvalid || !GetTag(handle, 9, out AttributeTag info, 8) ||
             info.Attributes.HasFlag(FileAttributes.Directory) != directory ||
             info.Attributes.HasFlag(FileAttributes.ReparsePoint) != symlink ||

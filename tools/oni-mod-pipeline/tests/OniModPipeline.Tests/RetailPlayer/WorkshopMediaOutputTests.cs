@@ -108,6 +108,18 @@ public sealed class WorkshopMediaOutputTests
     }
 
     [Test]
+    public async Task PairReadbackRefusesWrongCaseEvenWithTheOriginalFileIdentity()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows file identities.");
+        using var temp = new TemporaryDirectory();
+        using var output = Output.Select(temp.GetPath("take"), [temp.GetPath("source.sav")]);
+        output.Create();
+        // The private directory denies inbound renames. Create the unexpected spelling directly.
+        var pair = WritePair(output, "BEFORE.png");
+        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task PairReadbackRefusesAnIdenticalReplacementAndUnknownEntries()
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows file identities.");
@@ -115,26 +127,27 @@ public sealed class WorkshopMediaOutputTests
         using var output = Output.Select(temp.GetPath("take"), [temp.GetPath("source.sav")]);
         output.Create();
         string first = Path.Combine(output.DirectoryPath, "before.png");
+        var pair = WritePair(output, "before.png");
+        output.RequirePair(pair);
+        string extra = Path.Combine(output.DirectoryPath, "other");
+        File.WriteAllText(extra, "unexpected");
+        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
+        File.Move(extra, temp.GetPath("other"));
+        output.RequirePair(pair);
+        File.Move(first, temp.GetPath("original"));
+        File.Copy(temp.GetPath("original"), first);
+        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
+    }
+
+    private static WorkshopStillRecorder.Pair WritePair(Output output, string firstName)
+    {
+        string first = Path.Combine(output.DirectoryPath, firstName);
         string second = Path.Combine(output.DirectoryPath, "after.png");
         File.WriteAllBytes(first, [1]);
         File.WriteAllBytes(second, [2]);
         var a = MediaFileStamp.Inspect(first)!;
         var b = MediaFileStamp.Inspect(second)!;
-        var pair = new WorkshopStillRecorder.Pair(1, 1, new("before.png", 1, a, new("a", "b")),
+        return new(1, 1, new("before.png", 1, a, new("a", "b")),
             new("after.png", 1, b, new("c", "d")), a, b);
-        output.RequirePair(pair);
-        string wrongCase = Path.Combine(output.DirectoryPath, "BEFORE.png");
-        File.Move(first, temp.GetPath("held"));
-        File.Move(temp.GetPath("held"), wrongCase);
-        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
-        File.Move(wrongCase, temp.GetPath("held"));
-        File.Move(temp.GetPath("held"), first);
-        string extra = Path.Combine(output.DirectoryPath, "other");
-        File.WriteAllText(extra, "unexpected");
-        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
-        File.Move(extra, temp.GetPath("other"));
-        File.Move(first, temp.GetPath("original"));
-        File.Copy(temp.GetPath("original"), first);
-        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
     }
 }

@@ -8,12 +8,16 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 internal static class WorkshopDirectoryHandle
 {
     private const uint ListAndReadAttributes = 0x81; // Include data access so the no-delete share applies.
-    private const uint ShareRead = 1;
+    internal static SafeFileHandle Open(string path) => Open(path, FileShare.Read);
 
-    internal static SafeFileHandle Open(string path)
+    // NTFS needs write sharing on the destination directory for child renames and replacements.
+    // Keep list access and deny deletion so the directory itself cannot move.
+    internal static SafeFileHandle OpenOrdinary(string path) => Open(path, FileShare.ReadWrite);
+
+    private static SafeFileHandle Open(string path, FileShare share)
     {
         // OPEN_EXISTING with FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT.
-        var handle = CreateFile(@"\\?\" + path, ListAndReadAttributes, ShareRead, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        var handle = CreateFile(@"\\?\" + path, ListAndReadAttributes, share, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (!handle.IsInvalid) return handle;
         int error = Marshal.GetLastWin32Error();
         handle.Dispose();
@@ -45,8 +49,9 @@ internal static class WorkshopDirectoryHandle
                     Name = descriptor, Flags = 0x40 // OBJ_CASE_INSENSITIVE
                 };
                 // SYNCHRONIZE, FILE_CREATE, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT.
+                // Keep the new empty output strict against redirection before the first pathname write.
                 int status = NtCreateFile(out var handle, ListAndReadAttributes | 0x100000, ref attributes, out _,
-                    IntPtr.Zero, 0, ShareRead, 2, 0x21, IntPtr.Zero, 0);
+                    IntPtr.Zero, 0, FileShare.Read, 2, 0x21, IntPtr.Zero, 0);
                 if (status == 0 && !handle.IsInvalid) return handle;
                 handle.Dispose();
                 throw new IOException($"Exclusive workshop directory creation failed (NTSTATUS 0x{status:X8}).");
@@ -64,7 +69,7 @@ internal static class WorkshopDirectoryHandle
     internal static void RequireSame(SafeFileHandle held, string path)
     {
         SmokeWorkspace.CheckPath(path);
-        using var current = Open(path);
+        using var current = OpenOrdinary(path);
         if (MediaFileStamp.RequireObjectIdentity(held, path) != MediaFileStamp.RequireObjectIdentity(current, path) ||
             (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             throw new InvalidDataException("The selected workshop directory is no longer an ordinary directory at its original path.");
@@ -87,10 +92,10 @@ internal static class WorkshopDirectoryHandle
 
     [DllImport("ntdll.dll")]
     private static extern int NtCreateFile(out SafeFileHandle file, uint access, ref ObjectAttributes attributes,
-        out IoStatus status, IntPtr allocation, uint fileAttributes, uint share, uint disposition, uint options,
+        out IoStatus status, IntPtr allocation, uint fileAttributes, FileShare share, uint disposition, uint options,
         IntPtr extendedAttributes, uint size);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
         uint creation, uint flags, IntPtr template);
 }

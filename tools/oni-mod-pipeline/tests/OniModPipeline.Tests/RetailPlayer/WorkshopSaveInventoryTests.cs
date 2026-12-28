@@ -42,6 +42,44 @@ public sealed class WorkshopSaveInventoryTests
     }
 
     [Test]
+    public async Task AncestorReplacementAndHistoryRenamesPreserveSaveAndDirectoryProtection()
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = Setup(temp);
+        string root = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files")).FullName;
+        string empty = Directory.CreateDirectory(Path.Combine(root, "empty")).FullName;
+        string save = Path.Combine(root, "colony.sav"), history = Path.Combine(root, "preview.bin");
+        File.WriteAllText(save, "save");
+        File.WriteAllText(history, "preview");
+        string original = temp.GetPath("other"), copy = temp.GetPath("copy"), backup = temp.GetPath("backup");
+        File.WriteAllText(original, "same");
+        File.Copy(original, copy);
+        var prior = MediaFileStamp.Inspect(original)!;
+        var replacement = MediaFileStamp.Inspect(copy)!;
+        string digest;
+        using (var inventory = WorkshopSaveInventory.Capture(paths, null, default))
+        {
+            digest = inventory.BaselineSha256;
+            File.Replace(copy, original, backup);
+            await Assert.That(MediaFileStamp.Inspect(original)).IsEqualTo(replacement);
+            await Assert.That(MediaFileStamp.Inspect(backup)).IsEqualTo(prior);
+            inventory.Verify(default);
+        }
+        using (var resumed = WorkshopSaveInventory.Resume(paths, null, digest, default))
+        {
+            File.Move(history, history + ".moved");
+            await Assert.That(() => resumed.Verify(default)).Throws<InvalidDataException>();
+            await Assert.That(() => File.Move(save, save + ".moved")).Throws<IOException>();
+            await Assert.That(() => File.WriteAllText(save, "changed")).Throws<IOException>();
+            await Assert.That(() => Directory.Move(empty, empty + ".moved")).Throws<IOException>();
+            File.Move(history + ".moved", history);
+            resumed.Verify(default);
+        }
+        Directory.Move(empty, empty + ".moved");
+        File.Move(save, save + ".moved");
+    }
+
+    [Test]
     [Arguments("bytes")]
     [Arguments("identity")]
     [Arguments("rename")]
@@ -182,6 +220,10 @@ public sealed class WorkshopSaveInventoryTests
         using (var inventory = WorkshopSaveInventory.Capture(paths, target, default))
         {
             digest = inventory.BaselineSha256;
+            inventory.Verify(default);
+            File.Move(file, file + ".moved");
+            await Assert.That(() => inventory.Verify(default)).Throws<InvalidDataException>();
+            File.Move(file + ".moved", file);
             inventory.Verify(default);
             File.WriteAllText(file, "b");
             await Assert.That(() => inventory.Verify(default)).Throws<InvalidDataException>();
