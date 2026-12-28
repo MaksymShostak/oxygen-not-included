@@ -188,8 +188,8 @@ public sealed class WorkshopMediaRecoveryTests
         if (foreignEdit)
         {
             File.WriteAllText(p.Options, "temporary");
-            using var interrupted = Recovery.Resume(p.Paths, id, p.CheckClosed);
-            await Assert.That(() => interrupted.Reconcile(Verified)).Throws<InvalidDataException>();
+            using (var interrupted = Recovery.Resume(p.Paths, id, p.CheckClosed))
+                await Assert.That(() => interrupted.Reconcile(Verified)).Throws<InvalidDataException>();
             await Assert.That(File.ReadAllText(p.Options)).IsEqualTo("temporary");
             await Assert.That(File.Exists(p.Log)).IsFalse();
             await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
@@ -337,14 +337,15 @@ public sealed class WorkshopMediaRecoveryTests
         {
             await Assert.That(() => retry.Stage(MediaFile.Options, "original"u8.ToArray(), [6])).Throws<InvalidOperationException>();
             if (foreignEdit)
-            {
                 await Assert.That(() => retry.Reconcile(Verified)).Throws<InvalidDataException>();
-                await Assert.That(File.ReadAllBytes(p.Options)).IsEquivalentTo(new byte[] { 6 });
-                await Assert.That(File.Exists(p.Log)).IsFalse();
-                await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
-                return;
-            }
-            retry.Reconcile(Verified);
+            else retry.Reconcile(Verified);
+        }
+        if (foreignEdit)
+        {
+            await Assert.That(File.ReadAllBytes(p.Options)).IsEquivalentTo(new byte[] { 6 });
+            await Assert.That(File.Exists(p.Log)).IsFalse();
+            await Assert.That(() => RetailAttemptLease.RequireIdle(p.Lease)).Throws<InvalidDataException>();
+            return;
         }
         RetailAttemptLease.RequireIdle(p.Lease);
     }
