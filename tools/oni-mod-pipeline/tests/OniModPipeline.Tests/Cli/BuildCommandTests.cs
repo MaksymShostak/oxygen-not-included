@@ -91,12 +91,12 @@ internal sealed class PipelineCommandFixture : IDisposable
             new ModProfileLoader(),
             new ModProfileValidator(),
             new OniMetadataReader(),
-            new EnvironmentDiscoveryService(
+            new Lazy<EnvironmentDiscoveryService>(() => new EnvironmentDiscoveryService(
                 ProcessRunner,
                 new EnvironmentVariableSource(
                     new Dictionary<string, string?>()),
                 candidateSource,
-                new SteamLibraryCatalog()),
+                new SteamLibraryCatalog())),
             gitRepositoryInspector,
             new WorkshopListingValidator(),
             ReleaseCandidatePreparer.CreateDefault(

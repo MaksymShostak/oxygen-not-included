@@ -13,7 +13,7 @@ internal sealed record PipelineServices(
     ModProfileLoader ProfileLoader,
     ModProfileValidator ProfileValidator,
     OniMetadataReader MetadataReader,
-    EnvironmentDiscoveryService EnvironmentDiscovery,
+    Lazy<EnvironmentDiscoveryService> EnvironmentDiscovery,
     GitRepositoryInspector GitRepositoryInspector,
     WorkshopListingValidator WorkshopListingValidator,
     IReleaseCandidatePreparer ReleaseCandidatePreparer,

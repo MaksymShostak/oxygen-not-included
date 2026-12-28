@@ -15,6 +15,30 @@ namespace MaksymShostak.OniModPipeline.Tests.Cli;
 public sealed class DiagnoseCommandTests
 {
     [Test]
+    public async Task Diagnose_DefaultServicesResolveInstallationCandidatesOnceOnDemand()
+    {
+        using var fixture = new CliCommandFixture(sourceIsDirty: false);
+        var calls = 0;
+        var services = CliApplication.CreateDefaultServices(() =>
+        {
+            calls++;
+            return new GameInstallationCandidateSource(
+                HostOperatingSystem.Windows,
+                Path.Combine(fixture.RootPath, "home"),
+                Path.Combine(fixture.RootPath, "documents"),
+                []);
+        }, fixture.ProcessRunner);
+        var command = CliApplication.CreateRootCommand(services);
+        await Assert.That(calls).IsEqualTo(0);
+
+        var result = await InvokeAsync(command, fixture.CreateArguments("diagnose"));
+
+        await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.StandardError);
+        await Assert.That(result.StandardOutput).Contains(fixture.ManagedDirectory);
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Diagnose_WhenEnvironmentIsValid_PrintsResolvedPathsWithoutCreatingArtifacts()
     {
         using var fixture = new CliCommandFixture(sourceIsDirty: false);
@@ -149,12 +173,12 @@ internal sealed class CliCommandFixture : IDisposable
             new ModProfileLoader(),
             new ModProfileValidator(),
             new OniMetadataReader(),
-            new EnvironmentDiscoveryService(
+            new Lazy<EnvironmentDiscoveryService>(() => new EnvironmentDiscoveryService(
                 ProcessRunner,
                 new EnvironmentVariableSource(
                     new Dictionary<string, string?>()),
                 candidateSource,
-                new SteamLibraryCatalog()),
+                new SteamLibraryCatalog())),
             gitRepositoryInspector,
             new WorkshopListingValidator(),
             ReleaseCandidatePreparer.CreateDefault(

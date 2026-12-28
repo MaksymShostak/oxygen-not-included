@@ -22,7 +22,7 @@ internal static class CliApplication
     private const int MaximumGameBuildMetadataBytes = 64 * 1024;
 
     internal static RootCommand CreateRootCommand() =>
-        CreateRootCommand(CreateDefaultServices());
+        CreateRootCommand(CreateDefaultServices(GameInstallationCandidateSource.CreateDefault));
 
     internal static RootCommand CreateRootCommand(PipelineServices services)
     {
@@ -46,21 +46,23 @@ internal static class CliApplication
         return rootCommand;
     }
 
-    internal static PipelineServices CreateDefaultServices()
+    /// <summary>Defer profile folder and Steam registry reads until a command needs environment discovery.</summary>
+    internal static PipelineServices CreateDefaultServices(
+        Func<GameInstallationCandidateSource> createCandidateSource,
+        IExternalProcessRunner? processRunner = null)
     {
-        var processRunner = new ExternalProcessRunner();
-        var candidateSource = GameInstallationCandidateSource.CreateDefault();
+        processRunner ??= new ExternalProcessRunner();
         var gitRepositoryInspector = new GitRepositoryInspector();
         return new PipelineServices(
             new ModProfileLocator(),
             new ModProfileLoader(),
             new ModProfileValidator(),
             new OniMetadataReader(),
-            new EnvironmentDiscoveryService(
+            new Lazy<EnvironmentDiscoveryService>(() => new EnvironmentDiscoveryService(
                 processRunner,
                 new EnvironmentVariableSource(),
-                candidateSource,
-                new SteamLibraryCatalog()),
+                createCandidateSource(),
+                new SteamLibraryCatalog())),
             gitRepositoryInspector,
             new WorkshopListingValidator(),
             ReleaseCandidatePreparer.CreateDefault(
@@ -875,7 +877,7 @@ internal static class CliApplication
         if (candidateDirectory is not null)
         {
             var resolvedCandidateDirectory = Path.GetFullPath(candidateDirectory);
-            var environmentResult = await services.EnvironmentDiscovery.DiscoverAsync(
+            var environmentResult = await services.EnvironmentDiscovery.Value.DiscoverAsync(
                 resolvedCandidateDirectory,
                 environmentRequest,
                 cancellationToken).ConfigureAwait(false);
@@ -983,7 +985,7 @@ internal static class CliApplication
             return ConvertFailure<ModProfile, ReadOnlyContext>(validationResult);
         }
 
-        var environmentResult = await services.EnvironmentDiscovery.DiscoverAsync(
+        var environmentResult = await services.EnvironmentDiscovery.Value.DiscoverAsync(
             profile,
             environmentRequest,
             cancellationToken).ConfigureAwait(false);

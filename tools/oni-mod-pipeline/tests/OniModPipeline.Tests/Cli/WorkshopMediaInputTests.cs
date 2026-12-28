@@ -15,6 +15,15 @@ namespace MaksymShostak.OniModPipeline.Tests.Cli;
 public sealed class WorkshopMediaInputTests
 {
     [Test]
+    public async Task InspectInputs_HelpDoesNotRequireAProfile()
+    {
+        var result = await InvokeWithoutProfileAsync(["capture-workshop-media", "inspect-inputs", "--help"]);
+
+        await Assert.That(result.ExitCode).IsEqualTo(0);
+        await Assert.That(result.StandardOutput).Contains("--companion-sha256");
+    }
+
+    [Test]
     [Arguments("intervening", "blueprints-delivery")]
     [Arguments("candidate", "Candidate digest")]
     [Arguments("fixture", "Fixture SHA-256")]
@@ -56,7 +65,7 @@ public sealed class WorkshopMediaInputTests
         var wrong = new string('0', 64);
         var saveHash = Hash(save);
         var companionHash = Hash(dll);
-        var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(),
+        var result = await InvokeWithoutProfileAsync(
             ["capture-workshop-media", "inspect-inputs",
              "--candidate", candidate.Root, "--candidate-digest", trial == "candidate" ? wrong : provenance.ReleaseContentDigest,
              "--fixture", save, "--fixture-sha256", trial == "fixture" ? wrong : saveHash,
@@ -88,6 +97,19 @@ public sealed class WorkshopMediaInputTests
         await Assert.That(facts.GetProperty("retailFixtureManifestSha256").GetString()).IsEqualTo(Hash(policy));
         await Assert.That(facts.GetProperty("gameAssemblySha256").GetString()).IsEqualTo(Hash(game));
         await Assert.That(facts.GetProperty("companionSha256").GetString()).IsEqualTo(companionHash);
+    }
+
+    private static async Task<CommandInvocation> InvokeWithoutProfileAsync(string[] arguments)
+    {
+        var calls = 0;
+        var services = CliApplication.CreateDefaultServices(() =>
+        {
+            calls++;
+            throw new InvalidOperationException("The current profile is unavailable.");
+        });
+        var result = await DiagnoseCommandTests.InvokeAsync(CliApplication.CreateRootCommand(services), arguments);
+        await Assert.That(calls).IsEqualTo(0);
+        return result;
     }
 
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
