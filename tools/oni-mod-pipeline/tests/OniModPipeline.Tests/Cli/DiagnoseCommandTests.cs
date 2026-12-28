@@ -15,6 +15,36 @@ namespace MaksymShostak.OniModPipeline.Tests.Cli;
 public sealed class DiagnoseCommandTests
 {
     [Test]
+    [Arguments("diagnose")]
+    [Arguments("install")]
+    public async Task Discovery_WhenCandidateSourceCreationFails_ReportsInternalFailure(string commandName)
+    {
+        using var fixture = new CliCommandFixture(sourceIsDirty: false);
+        var services = CliApplication.CreateDefaultServices(
+            () => throw new IOException("Cannot read Steam roots."),
+            fixture.ProcessRunner);
+        var command = CliApplication.CreateRootCommand(services);
+        string[] arguments = commandName == "diagnose"
+            ? fixture.CreateArguments("diagnose")
+            : [
+                "install",
+                "--candidate", Directory.CreateDirectory(Path.Combine(fixture.ArtifactsDirectory, "candidate")).FullName,
+                "--target", "dev",
+                "--game-directory", fixture.GameDirectory,
+                "--user-data-directory", fixture.UserDataDirectory,
+                "--artifacts-directory", fixture.ArtifactsDirectory
+            ];
+
+        var result = await InvokeAsync(command, arguments);
+
+        await Assert.That(result.ExitCode).IsEqualTo(10).Because(result.StandardError);
+        await Assert.That(result.StandardError).Contains("ONIP9001 [error]");
+        await Assert.That(result.StandardError).Contains("System.IO.IOException: Cannot read Steam roots.");
+        await Assert.That(result.StandardOutput).IsEqualTo(string.Empty);
+        await Assert.That(fixture.ProcessRunner.Requests.Count).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Diagnose_DefaultServicesResolveInstallationCandidatesOnceOnDemand()
     {
         using var fixture = new CliCommandFixture(sourceIsDirty: false);

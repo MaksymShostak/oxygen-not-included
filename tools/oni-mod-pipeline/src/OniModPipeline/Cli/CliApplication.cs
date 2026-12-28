@@ -100,13 +100,8 @@ internal static class CliApplication
         }
         catch (Exception exception)
         {
-            var result = new OperationResult<object>(
-                null,
-                [DiagnosticCatalog.UnexpectedFailure(exception)],
-                PipelineExitCode.InternalFailure);
-
             return DiagnosticRenderer.Render(
-                result,
+                UnexpectedFailure<object>(exception),
                 OutputFormat.Human,
                 Console.Out,
                 Console.Error);
@@ -877,7 +872,8 @@ internal static class CliApplication
         if (candidateDirectory is not null)
         {
             var resolvedCandidateDirectory = Path.GetFullPath(candidateDirectory);
-            var environmentResult = await services.EnvironmentDiscovery.Value.DiscoverAsync(
+            var environmentResult = await DiscoverEnvironmentAsync(
+                services,
                 resolvedCandidateDirectory,
                 environmentRequest,
                 cancellationToken).ConfigureAwait(false);
@@ -985,8 +981,9 @@ internal static class CliApplication
             return ConvertFailure<ModProfile, ReadOnlyContext>(validationResult);
         }
 
-        var environmentResult = await services.EnvironmentDiscovery.Value.DiscoverAsync(
-            profile,
+        var environmentResult = await DiscoverEnvironmentAsync(
+            services,
+            profile.ModRoot,
             environmentRequest,
             cancellationToken).ConfigureAwait(false);
         if (!environmentResult.IsSuccess)
@@ -998,6 +995,27 @@ internal static class CliApplication
             profile,
             metadata,
             environmentResult.Value!));
+    }
+
+    /// <summary>Keep deferred service creation failures on the pipeline's startup diagnostic path.</summary>
+    private static async Task<OperationResult<PipelineEnvironment>> DiscoverEnvironmentAsync(
+        PipelineServices services,
+        string contextDirectory,
+        EnvironmentDiscoveryRequest request,
+        CancellationToken cancellationToken)
+    {
+        EnvironmentDiscoveryService discovery;
+        try
+        {
+            // System.CommandLine handles exceptions inside actions before InvokeAsync can classify them.
+            discovery = services.EnvironmentDiscovery.Value;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return UnexpectedFailure<PipelineEnvironment>(exception);
+        }
+
+        return await discovery.DiscoverAsync(contextDirectory, request, cancellationToken).ConfigureAwait(false);
     }
 
     private static string? TryReadGameBuildMetadata(string gameDirectory)
@@ -1064,6 +1082,10 @@ internal static class CliApplication
             staticId,
             runId));
     }
+
+    /// <summary>Classify unexpected startup failures consistently for eager and deferred services.</summary>
+    private static OperationResult<T> UnexpectedFailure<T>(Exception exception) =>
+        new(default, [DiagnosticCatalog.UnexpectedFailure(exception)], PipelineExitCode.InternalFailure);
 
     private static OperationResult<T> Success<T>(T value) =>
         new(value, [], PipelineExitCode.Success);
