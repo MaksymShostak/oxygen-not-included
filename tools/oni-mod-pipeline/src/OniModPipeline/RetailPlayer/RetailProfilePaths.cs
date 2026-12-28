@@ -9,6 +9,17 @@ internal sealed record RetailProfilePaths(string Profile, string Documents, stri
     internal string ProductDirectory => Path.Combine(KleiRoot, "mods", "Local", RetailAcceptanceCandidate.ProductDirectoryName);
     internal string CompanionDirectory => Path.Combine(KleiRoot, "mods", "Local", "OniPlayerTests");
 
+    /// <summary>The complete file set shared by media inspection and private recovery.</summary>
+    internal string ProtectedFile(MediaFile role) => role switch
+    {
+        MediaFile.Registry => Path.Combine(KleiRoot, "mods", "mods.json"),
+        MediaFile.Options => Path.Combine(KleiRoot, "mods", "config", RetailAcceptanceCandidate.ProductDirectoryName, "config.json"),
+        MediaFile.Preferences => Path.Combine(KleiRoot, "kplayerprefs.yaml"),
+        MediaFile.PlayerLog => Path.Combine(PersistentData, "Player.log"),
+        MediaFile.PreviousLog => Path.Combine(PersistentData, "Player-prev.log"),
+        _ => throw new ArgumentOutOfRangeException(nameof(role))
+    };
+
     internal static RetailProfilePaths Current()
     {
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

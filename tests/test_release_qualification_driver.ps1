@@ -64,6 +64,14 @@ try {
     [IO.File]::WriteAllText($leaseRecord, ('{"schemaVersion":1,"state":"recovery","attemptId":"' + $prior + '"}'))
     Expect-Failure { New-ConstructionOptions } 'explicit reconciliation'
     if (Test-Path -LiteralPath $optionsPath) { throw 'Options were written with an unresolved lease.' }
+    $mediaRecord = @{ schemaVersion = 2; state = 'media-recovery'; attemptId = $prior; inventorySha256 = 'a' * 64 } | ConvertTo-Json
+    [IO.File]::WriteAllText($leaseRecord, $mediaRecord)
+    Expect-Failure { Assert-ProfileReady $prior } 'Unknown QA lease state'
+    $script:pendingRecovery = $prior
+    try { Expect-Failure { New-ConstructionOptions } 'Unknown QA lease state' }
+    finally { $script:pendingRecovery = '' }
+    if (Test-Path -LiteralPath $optionsDirectory) { throw 'Qualification staged options during media recovery.' }
+    if ([IO.File]::ReadAllText($leaseRecord) -cne $mediaRecord) { throw 'Qualification altered media recovery.' }
     [IO.File]::WriteAllText($leaseRecord, '{"schemaVersion":1,"state":"idle"}')
     $held = Enter-ProfileGuard
     try { Expect-Failure { New-ConstructionOptions } 'profile.lock' }

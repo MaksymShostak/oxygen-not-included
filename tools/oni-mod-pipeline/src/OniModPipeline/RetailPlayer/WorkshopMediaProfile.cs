@@ -61,20 +61,14 @@ internal sealed record WorkshopMediaProfile(RetailProfilePaths Paths, GameInstal
             bool conflict = product == "conflict" || companion == "conflict";
             if (conflict) error.WriteLine("Local tree conflict. Preserve occupied paths and reconcile the installation before staging.");
 
-            var mods = Path.Combine(Paths.KleiRoot, "mods");
-            var registry = Path.Combine(mods, "mods.json");
+            var registry = Paths.ProtectedFile(MediaFile.Registry);
             remedy = $"Check registry access, DLC selections and interrupted mod loading at {registry}.";
             using (var file = InspectFile(registry, output))
                 if (file != null) ReportRegistrations(file, output);
             output.WriteLine("A shoot requires only the two verified Local mods enabled. Back up and restore all original registry choices.");
-            foreach (var path in new[]
+            foreach (var role in Enum.GetValues<MediaFile>().Where(role => role != MediaFile.Registry))
             {
-                Path.Combine(mods, "config", RetailAcceptanceCandidate.ProductDirectoryName, "config.json"),
-                Path.Combine(Paths.KleiRoot, "kplayerprefs.yaml"),
-                Path.Combine(Paths.PersistentData, "Player.log"),
-                Path.Combine(Paths.PersistentData, "Player-prev.log")
-            })
-            {
+                string path = Paths.ProtectedFile(role);
                 remedy = $"Verify access to the protected file at {path}.";
                 using var file = InspectFile(path, output);
             }

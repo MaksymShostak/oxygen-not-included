@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
 /// <summary>The account-local writer lock protects an atomically published game authorization and recovery record.</summary>
-internal sealed class RetailAttemptLease : IDisposable
+internal sealed partial class RetailAttemptLease : IDisposable
 {
     private readonly FileStream writer;
     private readonly string registration;
@@ -40,13 +40,11 @@ internal sealed class RetailAttemptLease : IDisposable
     internal void Reconcile(string? confirmedAttempt)
     {
         string? prior = null;
-        if (File.Exists(registration))
+        using (var file = OpenRegistration())
         {
-            SmokeWorkspace.CheckPath(registration);
-            using var file = new FileStream(registration, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            prior = PriorAttempt(file);
+            if (file != null) prior = PriorAttempt(file);
+            else if (writer.Length != 0) prior = PriorAttempt(writer); // An interrupted pre-split lease remains recoverable.
         }
-        else if (writer.Length != 0) prior = PriorAttempt(writer); // An interrupted pre-split lease remains recoverable.
         if (prior == null)
         {
             if (confirmedAttempt != null) throw new InvalidDataException("There is no previous attempt to reconcile.");
@@ -61,7 +59,7 @@ internal sealed class RetailAttemptLease : IDisposable
     {
         if (file.Length is <= 0 or > 4096) throw new InvalidDataException("Invalid QA authorization record; inspect it before recovery.");
         file.Position = 0;
-        using var document = JsonDocument.Parse(file, new JsonDocumentOptions { AllowDuplicateProperties = !requireUnambiguousIdle });
+        using var document = JsonDocument.Parse(file, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var item = document.RootElement;
         if (item.GetProperty("schemaVersion").GetInt32() != 1) throw new InvalidDataException("Unknown QA authorization version.");
         if (SmokeEvidence.Text(item, "state") == "idle")
@@ -89,8 +87,24 @@ internal sealed class RetailAttemptLease : IDisposable
         if (writer.Length != 0) { writer.SetLength(0); writer.Flush(true); }
     }
 
+    private FileStream? OpenRegistration()
+    {
+        SmokeWorkspace.CheckPath(registration);
+        try { return new FileStream(registration, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
+        catch (FileNotFoundException) { return null; }
+    }
+
     private void Publish(object value)
     {
+        // Even direct QA cleanup and arming must preserve a media obligation.
+        using (var current = OpenRegistration())
+            if (current != null) _ = PriorAttempt(current);
+        PublishRecord(value);
+    }
+
+    private void PublishRecord(object value)
+    {
+        ObjectDisposedException.ThrowIf(!writer.CanWrite, this);
         SmokeWorkspace.CheckPath(registration);
         string temporary = registration + "." + Guid.NewGuid().ToString("N") + ".partial";
         using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
