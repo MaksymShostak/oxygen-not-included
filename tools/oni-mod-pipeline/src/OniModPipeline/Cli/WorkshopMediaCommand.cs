@@ -172,7 +172,8 @@ internal static class WorkshopMediaCommand
             if (!OperatingSystem.IsWindows() || !result.GetValue(consent) || !result.GetValue(settled) ||
                 !Guid.TryParseExact(id, "N", out var guid) || guid.ToString("N") != id)
             {
-                console.Error.WriteLine("Use the exact registered attempt ID on Windows and confirm Steam and recorder settlement.");
+                console.Error.WriteLine("On Windows, use the exact registered attempt ID and pass both " +
+                    "--shared-profile-workshop-media and --confirm-no-pending-steam-launch-and-recorder-finished.");
                 return (int)PipelineExitCode.InvalidInput;
             }
             try
