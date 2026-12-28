@@ -129,8 +129,11 @@ internal static class WorkshopRehearsalOperator
             }).Distinct().ToArray();
             detail = $"Inspect {string.Join(", ", surfaces)}.";
             if (surfaces.Any(name => name is "Preferences" or "display" or "display restore"))
-                detail += " For a windowed 1080p attempt, add --confirm-1080p-session-changes only after verifying " +
-                    "the exact display and session changes belong to this rehearsal.";
+                detail += " For a windowed 1080p attempt, use --confirm-1080p-session-changes only for deferred " +
+                    "Preferences still marked Applied or a display change you have confirmed belongs to this rehearsal. " +
+                    "Preserve unfamiliar edits. Before any manual restore, confirm that every edit you would replace " +
+                    "belongs to this rehearsal. If Preferences is already marked Restoring and ownership is confirmed, " +
+                    "manually restore the original bytes to the original file from a verified backup and check them before retrying.";
         }
         return $"Reconciliation incomplete. {detail} Preserve backups and saves. Only after all ONI sessions close, " +
             $"Steam has no pending launch and recording has ended, run capture-workshop-media reconcile-blueprints --shared-profile-workshop-media " +
