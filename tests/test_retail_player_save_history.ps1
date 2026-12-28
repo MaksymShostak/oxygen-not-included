@@ -63,17 +63,26 @@ foreach ($row in @(
     @($false,$false,$true,$true,$true,$false),
     @($false,$false,$false,$false,$true,$false))) {
     $null = $bind.Invoke($ordinary, [object[]]@($scene,$saveActor,$null))
-    $currentGame = if ($row[3]) { $scene } elseif ($row[2]) { $foreignScene }
+    # A branch with no output can leave AutomationNull.Value in the reflection arguments.
+    $currentGame = if ($row[3]) { $scene } elseif ($row[2]) { $foreignScene } else { $null }
     $currentSave = if ($row[4]) { $saveActor } else { $foreignSave }
-    if ($owned.Invoke($ordinary, [object[]]@($row[0],$row[1],$currentGame,$currentSave,$null)) -ne $row[5]) { throw 'Private history ownership was lost or assigned to another save.' }
+    $ownershipArguments = [object[]]@($row[0],$row[1],$currentGame,$currentSave,$null)
+    if (!$row[2] -and !$row[3] -and [Array]::IndexOf($ownershipArguments, $null, 2, 1) -ne 2) {
+        throw 'Ordinary history fixture expected CLR null for the missing game in OwnedHistory argument 3.'
+    }
+    if ($owned.Invoke($ordinary, $ownershipArguments) -ne $row[5]) { throw 'Private history ownership was lost or assigned to another save.' }
 }
 # Native writers may run before Load(string) returns and before the observer sees the scene.
 $loader = [object]::new()
 $otherLoader = [object]::new()
 foreach ($gameAtSpawn in $true,$false) {
     $loading = [Activator]::CreateInstance($ownership, [object[]]@($true))
-    $initial = if ($gameAtSpawn) { $scene }
-    if (!$bind.Invoke($loading, [object[]]@($initial,$null,$loader))) { throw 'Could not register the spawning media loader.' }
+    $initial = if ($gameAtSpawn) { $scene } else { $null }
+    $bindArguments = [object[]]@($initial,$null,$loader)
+    if (!$gameAtSpawn -and [Array]::IndexOf($bindArguments, $null, 0, 1) -ne 0) {
+        throw 'Media loader fixture expected CLR null for the missing game in Bind argument 1.'
+    }
+    if (!$bind.Invoke($loading, $bindArguments)) { throw 'Could not register the spawning media loader.' }
     if ($owned.Invoke($loading, [object[]]@($true,$false,$foreignScene,$foreignSave,$otherLoader))) { throw 'A different live scene acquired private history during load.' }
     foreach ($actors in @(
         @($true,$false,$null,$saveActor,$loader),
