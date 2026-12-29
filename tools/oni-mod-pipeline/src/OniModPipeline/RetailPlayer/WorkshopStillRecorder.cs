@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
@@ -11,8 +12,17 @@ internal static class WorkshopStillRecorder
     private const string Probe = "FF181A5B52664AAE7A9F673C3A718440706B33511E8A3E38064FF4F21F1A7BED";
     private const int TextLimit = 65536;
 
-    internal sealed record Frame(string Name, long Size, MediaFileStamp Stamp, Fields RgbSha256);
-    internal sealed record Pair(int Width, int Height, Frame Before, Frame After, MediaFileStamp Ffmpeg, MediaFileStamp Ffprobe);
+    internal interface IStill
+    {
+        string Name { get; }
+        long Size { get; }
+        MediaFileStamp Stamp { get; }
+    }
+
+    internal sealed record Frame(string Name, long Size, MediaFileStamp Stamp, Fields RgbSha256) : IStill;
+    internal sealed record SceneFrame(string Name, long Size, MediaFileStamp Stamp, string RgbSha256) : IStill;
+    internal sealed record Pair(int Width, int Height, Frame Before, Frame After, MediaFileStamp Ffmpeg, MediaFileStamp Ffprobe,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SceneFrame? Scene = null);
 
     /// <summary>Both field regions must change. Only visual review can establish readable values and ordinary colour.</summary>
     internal sealed record Fields(string Minimum, string Maximum)
@@ -29,14 +39,15 @@ internal static class WorkshopStillRecorder
     /// top-left client coordinates and one acknowledged edit at the same layout under the host deadline.
     /// </summary>
     internal static async Task<Pair> CaptureAsync(WorkshopMediaWindow window, string recorderDirectory,
-        string attemptDirectory, Rectangle minimum, Rectangle maximum, Func<Task> editAndHold,
+        string attemptDirectory, bool proofOfConcept, Func<Task<WorkshopBinEvidence>> prepareAndHold, Func<Task> editAndHold,
         RetailAttemptLease.MediaRecovery.CaptureCommands commands)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var lifetime = commands.Capture;
         Check();
         int width = window.Width, height = window.Height;
-        var layout = new Layout(width, height, minimum, maximum);
+        // Allow filter bytes, compression overhead and chunk headers even for incompressible RGB.
+        long maxPngBytes = checked(6L * width * height + 65536);
         string tools = RequireDirectory(recorderDirectory), root = attemptDirectory;
         RequireDestination(tools, root);
         string encoder = Path.Combine(tools, "ffmpeg.exe"), probe = Path.Combine(tools, "ffprobe.exe");
@@ -44,6 +55,21 @@ internal static class WorkshopStillRecorder
         using var ffprobe = OpenPhysical(probe);
         var (encoderStamp, probeStamp) = VerifyTools(ffmpeg, ffprobe);
 
+        string original = Path.Combine(root, "scene.png");
+        using var sceneOutput = proofOfConcept ? commands.ReserveOutput(original) : null;
+        var sceneStamp = sceneOutput == null ? null : await WriteAsync(sceneOutput);
+        using var sceneInput = sceneStamp == null ? null : OpenPhysical(original);
+        SceneFrame? scene = null;
+        if (sceneInput != null)
+        {
+            string decoded = await DecodeAsync(sceneInput, sceneStamp!, ["-map", "0:v:0"]);
+            scene = new("scene.png", sceneInput.Length, sceneStamp!, ReadSceneHash(decoded, width, height));
+        }
+
+        Check();
+        var view = await prepareAndHold();
+        Check();
+        var layout = new Layout(width, height, view.Minimum, view.Maximum);
         string first = Path.Combine(root, "before.png"), second = Path.Combine(root, "after.png");
         using var beforeOutput = commands.ReserveOutput(first);
         using var afterOutput = commands.ReserveOutput(second);
@@ -57,10 +83,11 @@ internal static class WorkshopStillRecorder
         using var afterInput = OpenPhysical(second);
         var after = await VerifyAsync(afterInput, afterStamp);
         before.RgbSha256.RequireBothChanged(after.RgbSha256);
+        if (scene != null) RequireUnchanged(sceneInput!, scene.Stamp);
         RequireUnchanged(beforeInput, beforeStamp);
         RequireUnchanged(afterInput, afterStamp);
         Check();
-        return new(width, height, before, after, encoderStamp, probeStamp);
+        return new(width, height, before, after, encoderStamp, probeStamp, scene);
 
         void Check()
         {
@@ -72,7 +99,7 @@ internal static class WorkshopStillRecorder
         async Task<MediaFileStamp> WriteAsync(FileStream output)
         {
             Check();
-            await EncodeAsync(encoder, window.Handle, output, layout.MaxPngBytes, commands);
+            await EncodeAsync(encoder, window.Handle, output, maxPngBytes, commands);
             Check();
             output.Flush(true);
             RequireEnd(output);
@@ -84,15 +111,21 @@ internal static class WorkshopStillRecorder
 
         async Task<Frame> VerifyAsync(FileStream file, MediaFileStamp expected)
         {
+            string decoded = await DecodeAsync(file, expected,
+                ["-filter_complex", layout.Graph, "-map", "[minimum]", "-map", "[maximum]"]);
+            return new(Path.GetFileName(file.Name), file.Length, expected, layout.ReadHashes(decoded));
+        }
+
+        async Task<string> DecodeAsync(FileStream file, MediaFileStamp expected, string[] mapping)
+        {
             RequireUnchanged(file, expected);
             string metadata = await RunAsync(probe, ["-v", "error", "-protocol_whitelist", "file",
                 "-count_frames", "-count_packets", "-show_streams", "-of", "json", "-i", file.Name]);
             RequireStream(metadata, width, height);
-            string decoded = await RunAsync(encoder, ["-nostdin", "-v", "error", "-xerror", "-err_detect",
-                "crccheck+explode", "-protocol_whitelist", "file", "-i", file.Name, "-filter_complex", layout.Graph,
-                "-map", "[minimum]", "-map", "[maximum]", "-an", "-c:v", "rawvideo", "-pix_fmt", "rgb24",
+            return await RunAsync(encoder, ["-nostdin", "-v", "error", "-xerror", "-err_detect",
+                "crccheck+explode", "-protocol_whitelist", "file", "-i", file.Name, .. mapping,
+                "-an", "-c:v", "rawvideo", "-pix_fmt", "rgb24",
                 "-f", "framehash", "-hash", "sha256", "pipe:1"]);
-            return new(Path.GetFileName(file.Name), file.Length, expected, layout.ReadHashes(decoded));
         }
 
         async Task<string> RunAsync(string program, string[] arguments)
@@ -202,7 +235,6 @@ internal static class WorkshopStillRecorder
     {
         private readonly long minimumBytes, maximumBytes;
         internal string Graph { get; }
-        internal long MaxPngBytes { get; }
 
         internal Layout(int width, int height, Rectangle minimum, Rectangle maximum)
         {
@@ -212,31 +244,37 @@ internal static class WorkshopStillRecorder
                 throw new InvalidDataException("Expected two distinct client fields.");
             minimumBytes = checked(3L * minimum.Width * minimum.Height);
             maximumBytes = checked(3L * maximum.Width * maximum.Height);
-            // Allow filter bytes, compression overhead and chunk headers even for incompressible RGB.
-            MaxPngBytes = checked(6L * width * height + 65536);
             static string Crop(Rectangle r) => FormattableString.Invariant($"crop={r.Width}:{r.Height}:{r.X}:{r.Y}");
             Graph = $"[0:v:0]format=rgb24,split=2[a][b];[a]{Crop(minimum)}[minimum];[b]{Crop(maximum)}[maximum]";
         }
 
         internal Fields ReadHashes(string text)
         {
-            string?[] hashes = new string?[2];
-            foreach (string line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (line.StartsWith('#')) continue;
-                string[] cells = line.Split(',', StringSplitOptions.TrimEntries);
-                if (cells.Length != 6 || cells[0] is not ("0" or "1"))
-                    throw new InvalidDataException("Unexpected workshop decode output.");
-                int index = cells[0][0] - '0';
-                long size = index == 0 ? minimumBytes : maximumBytes;
-                if (hashes[index] != null || cells[4] != size.ToString(CultureInfo.InvariantCulture) ||
-                    cells[5].Length != 64 || !cells[5].All(char.IsAsciiHexDigit))
-                    throw new InvalidDataException("Unexpected field packet.");
-                hashes[index] = cells[5].ToUpperInvariant();
-            }
-            return hashes[0] is string min && hashes[1] is string max ? new(min, max)
-                : throw new InvalidDataException("Missing workshop field pixels.");
+            var hashes = ReadPackets(text, minimumBytes, maximumBytes);
+            return new(hashes[0], hashes[1]);
         }
+    }
+
+    internal static string ReadSceneHash(string text, int width, int height) =>
+        ReadPackets(text, checked(3L * width * height))[0];
+
+    private static string[] ReadPackets(string text, params long[] sizes)
+    {
+        var hashes = new string[sizes.Length];
+        foreach (string line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (line.StartsWith('#')) continue;
+            string[] cells = line.Split(',', StringSplitOptions.TrimEntries);
+            if (cells.Length != 6 || cells[0] is not ("0" or "1"))
+                throw new InvalidDataException("Unexpected workshop decode output.");
+            int index = cells[0][0] - '0';
+            if (index >= sizes.Length || hashes[index] != null || cells[4] != sizes[index].ToString(CultureInfo.InvariantCulture) ||
+                cells[5].Length != 64 || !cells[5].All(char.IsAsciiHexDigit))
+                throw new InvalidDataException("Unexpected workshop packet.");
+            hashes[index] = cells[5].ToUpperInvariant();
+        }
+        if (hashes.Any(hash => hash == null)) throw new InvalidDataException("Missing workshop pixels.");
+        return hashes;
     }
 
     internal static string[] CaptureArguments(ulong handle)

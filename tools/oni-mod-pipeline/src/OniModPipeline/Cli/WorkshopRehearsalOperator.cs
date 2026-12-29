@@ -74,7 +74,7 @@ internal static class WorkshopRehearsalOperator
         remedy("Profile reconciled. Check the private stills and result directory. No verified result was published.");
         token.ThrowIfCancellationRequested();
         if (result.AttemptId != owner.AttemptId) throw new InvalidDataException();
-        output.RequirePair(result.Stills);
+        output.RequirePair(result.Stills, proofOfConcept);
         string path = Path.Combine(output.DirectoryPath, "result.json");
         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
@@ -87,7 +87,9 @@ internal static class WorkshopRehearsalOperator
             }, JsonSerializerOptions.Web);
             file.Flush(true);
         }
-        progress.WriteLine($"Profile reconciled. Inspect both private PNGs for pixel quality. Result {path}");
+        progress.WriteLine(proofOfConcept
+            ? $"Profile reconciled. Inspect the private colony, before and after PNGs. Result {path}"
+            : $"Profile reconciled. Inspect both private PNGs for pixel quality. Result {path}");
     }
 
     internal static void Resume(WorkshopMediaProfile profile, WorkshopRehearsalHost host, string id, TextWriter progress,

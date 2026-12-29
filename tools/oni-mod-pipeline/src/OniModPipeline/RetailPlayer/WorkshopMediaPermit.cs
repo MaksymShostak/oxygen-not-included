@@ -524,10 +524,15 @@ internal sealed partial class RetailAttemptLease
                         return commands.Settle(() => scene.AcceptView(view, window.Width, window.Height));
                     }
 
-                    var before = await ViewAsync(scene.Prepare).ConfigureAwait(false);
-                    Report("Capturing the before still.");
+                    if (proofOfConcept) Report("Capturing the paused colony before opening the bin.");
                     var result = await WorkshopStillRecorder.CaptureAsync(window, recorderDirectory, attemptDirectory,
-                        before.Minimum, before.Maximum, async () =>
+                        proofOfConcept, async () =>
+                        {
+                            if (proofOfConcept) Report("Verified the private colony still. Preparing the bin.");
+                            var before = await ViewAsync(scene.Prepare).ConfigureAwait(false);
+                            Report("Capturing the before still.");
+                            return before;
+                        }, async () =>
                         {
                             // The recorder has flushed, reopened and decoded before.png and still pins it.
                             await ViewAsync(scene.Confirm).ConfigureAwait(false);
@@ -562,8 +567,8 @@ internal sealed partial class RetailAttemptLease
                     throw new InvalidDataException("Incomplete workshop capture.");
                 return Authorized(() =>
                 {
-                    foreach (var still in new[] { pair.Before, pair.After })
-                        if (MediaFileStamp.Inspect(Path.Combine(attemptDirectory, still.Name)) != still.Stamp)
+                    foreach (var still in new WorkshopStillRecorder.IStill?[] { pair.Before, pair.After, pair.Scene })
+                        if (still != null && MediaFileStamp.Inspect(Path.Combine(attemptDirectory, still.Name)) != still.Stamp)
                             throw new InvalidDataException("Workshop output changed before exit.");
                     lifetime.Work.ThrowIfCancellationRequested();
                     if (DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidDataException("Media permit expired.");

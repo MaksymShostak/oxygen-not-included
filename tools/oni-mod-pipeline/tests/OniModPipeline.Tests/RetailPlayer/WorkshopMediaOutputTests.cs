@@ -120,6 +120,31 @@ public sealed class WorkshopMediaOutputTests
     }
 
     [Test]
+    public async Task OnlyProofOfConceptRequiresTheOriginalSceneAndExactlyThreeEntries()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows file identities.");
+        using var temp = new TemporaryDirectory();
+        using var output = Output.Select(temp.GetPath("take"), [temp.GetPath("source.sav")]);
+        output.Create();
+        var pair = WritePair(output, "before.png");
+        await Assert.That(System.Text.Json.JsonSerializer.Serialize(pair, System.Text.Json.JsonSerializerOptions.Web))
+            .DoesNotContain("\"scene\"");
+        await Assert.That(() => output.RequirePair(pair, true)).Throws<InvalidDataException>();
+        string path = Path.Combine(output.DirectoryPath, "scene.png");
+        File.WriteAllBytes(path, [3]);
+        var scene = new WorkshopStillRecorder.SceneFrame("scene.png", 1, MediaFileStamp.Inspect(path)!, new string('A', 64));
+        var proof = pair with { Scene = scene };
+        output.RequirePair(proof, true);
+        await Assert.That(() => output.RequirePair(proof)).Throws<InvalidDataException>();
+        await Assert.That(() => output.RequirePair(pair)).Throws<InvalidDataException>();
+        foreach (var bad in new[] { scene with { Name = "before.png" }, scene with { Size = 2 },
+            scene with { Stamp = pair.Before.Stamp } })
+            await Assert.That(() => output.RequirePair(pair with { Scene = bad }, true)).Throws<InvalidDataException>();
+        File.WriteAllBytes(Path.Combine(output.DirectoryPath, "extra.png"), [4]);
+        await Assert.That(() => output.RequirePair(proof, true)).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task PairReadbackRefusesAnIdenticalReplacementAndUnknownEntries()
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows file identities.");

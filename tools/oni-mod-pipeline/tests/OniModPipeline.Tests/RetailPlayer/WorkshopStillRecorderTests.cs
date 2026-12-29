@@ -82,6 +82,17 @@ public sealed class WorkshopStillRecorderTests
     }
 
     [Test]
+    public async Task SceneDecodeRequiresOneEntireNativeRgbFrame()
+    {
+        string packet = $"0, 0, 0, 1, 54, {new string('a', 64)}\n";
+        await Assert.That(Recorder.ReadSceneHash("#format: frame checksums\n" + packet, 6, 3))
+            .IsEqualTo(new string('A', 64));
+        foreach (string invalid in new[] { "", packet + packet, "1" + packet[1..], packet.Replace("54", "53"),
+            packet.Replace('a', 'x'), packet[..^2] })
+            await Assert.That(() => Recorder.ReadSceneHash(invalid, 6, 3)).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task DecodeMustCoverBothDistinctClientFieldsExactlyOnce()
     {
         Rectangle lower = new(0, 0, 2, 1), upper = new(3, 1, 3, 2);

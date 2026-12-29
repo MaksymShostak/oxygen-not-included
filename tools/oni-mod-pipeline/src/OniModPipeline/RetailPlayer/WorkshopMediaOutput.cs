@@ -96,18 +96,21 @@ internal sealed class WorkshopMediaOutput : IDisposable
         WorkshopDirectoryHandle.RequireSame(attempt, DirectoryPath);
     }
 
-    /// <summary>Before adding an inventory, bind both closed outputs to the recorder's fixed roles and bytes.</summary>
-    internal void RequirePair(WorkshopStillRecorder.Pair pair)
+    /// <summary>Before adding an inventory, bind all closed outputs to the recorder's fixed roles and bytes.</summary>
+    internal void RequirePair(WorkshopStillRecorder.Pair pair, bool proofOfConcept = false)
     {
         RequireCurrent();
+        if (proofOfConcept != (pair.Scene != null)) throw new InvalidDataException("Unexpected workshop scene role.");
         using var before = Reopen("before.png", pair.Before);
         using var after = Reopen("after.png", pair.After);
-        if (!Directory.EnumerateFileSystemEntries(DirectoryPath).Take(3).Select(Path.GetFileName)
-            .Order(StringComparer.Ordinal).SequenceEqual(["after.png", "before.png"], StringComparer.Ordinal))
+        using var scene = pair.Scene == null ? null : Reopen("scene.png", pair.Scene);
+        string[] expected = proofOfConcept ? ["after.png", "before.png", "scene.png"] : ["after.png", "before.png"];
+        if (!Directory.EnumerateFileSystemEntries(DirectoryPath).Take(expected.Length + 1).Select(Path.GetFileName)
+            .Order(StringComparer.Ordinal).SequenceEqual(expected, StringComparer.Ordinal))
             throw new InvalidDataException("Unexpected workshop capture contents.");
         RequireCurrent();
 
-        FileStream Reopen(string name, WorkshopStillRecorder.Frame frame)
+        FileStream Reopen(string name, WorkshopStillRecorder.IStill frame)
         {
             if (frame.Name != name || frame.Size <= 0) throw new InvalidDataException("Invalid workshop frame.");
             string path = Path.Combine(DirectoryPath, name);
