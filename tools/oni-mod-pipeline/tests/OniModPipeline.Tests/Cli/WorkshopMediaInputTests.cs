@@ -238,6 +238,31 @@ public sealed class WorkshopMediaInputTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Reconcile_PreferenceConflictMatchesRetryMode(bool preserveCounter)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = new RootCommand();
+        root.Subcommands.Add(WorkshopMediaCommand.Create(() =>
+            throw new InvalidDataException("Inspect protected files: Preferences")));
+        string[] counter = preserveCounter ? ["--accept-current-next-unique-id", "123456"] : [];
+        var result = await DiagnoseCommandTests.InvokeAsync(root,
+            ["capture-workshop-media", "reconcile-blueprints", "--shared-profile-workshop-media",
+             "--confirm-no-pending-steam-launch-and-recorder-finished", "--reconcile-attempt", Guid.NewGuid().ToString("N"),
+             "--confirm-1080p-session-changes", .. counter]);
+
+        await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.EnvironmentUnavailable);
+        await Assert.That(result.StandardError.Contains("manually restore the original bytes", StringComparison.Ordinal)).IsEqualTo(!preserveCounter);
+        if (preserveCounter)
+        {
+            await Assert.That(result.StandardError).Contains("Do not write Preferences");
+            await Assert.That(result.StandardError).Contains("--accept-current-next-unique-id 123456 --confirm-1080p-session-changes");
+        }
+        else await Assert.That(result.StandardError.Contains("--accept-current-next-unique-id", StringComparison.Ordinal)).IsFalse();
+    }
+
+    [Test]
     [Arguments("no-consent", "--shared-profile-workshop-media")]
     [Arguments("no-confirmation", "--confirm-no-pending-steam-launch-and-recorder-finished")]
     [Arguments("bad-id", "exact registered attempt ID")]

@@ -224,7 +224,7 @@ internal static class WorkshopMediaCommand
             }
             catch (Exception error)
             {
-                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error) +
+                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error, preserveCounter: accepted != null) +
                     (sha != null ? " --restored-registry-sha256 " + sha : "") +
                     (accepted != null ? " --accept-current-next-unique-id " + accepted : "") +
                     (confirmed ? " --confirm-1080p-session-changes" : ""));

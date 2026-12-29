@@ -123,7 +123,7 @@ internal static class WorkshopRehearsalOperator
         }
     }
 
-    internal static string RecoveryFailure(string id, Exception error)
+    internal static string RecoveryFailure(string id, Exception error, bool preserveCounter = false)
     {
         const string prefix = "Inspect protected files: ";
         string detail = "Check the registered attempt, original Steam session and protected files.";
@@ -136,13 +136,16 @@ internal static class WorkshopRehearsalOperator
                 _ => "Local pair"
             }).Distinct().ToArray();
             detail = $"Inspect {string.Join(", ", surfaces)}.";
-            if (surfaces.Any(name => name is "Preferences" or "display" or "display restore"))
+            if (!preserveCounter && surfaces.Any(name => name is "Preferences" or "display" or "display restore"))
                 detail += " For a windowed 1080p attempt, use --confirm-1080p-session-changes only for deferred " +
                     "Preferences still marked Applied or a display change you have confirmed belongs to this rehearsal. " +
                     "Preserve unfamiliar edits. Before any manual restore, confirm that every edit you would replace " +
                     "belongs to this rehearsal. If Preferences is already marked Restoring and ownership is confirmed, " +
                     "manually restore the original bytes to the original file from a verified backup and check them before retrying.";
         }
+        if (preserveCounter)
+            detail += " Do not write Preferences. Inspect any differences against the verified backup. " +
+                "Retry only when the accepted ints.NextUniqueID is the sole difference and any display change belongs to this rehearsal.";
         return $"Reconciliation incomplete. {detail} Preserve backups and saves. Only after all ONI sessions close, " +
             $"Steam has no pending launch and recording has ended, run capture-workshop-media reconcile-blueprints --shared-profile-workshop-media " +
             $"--reconcile-attempt {id} --confirm-no-pending-steam-launch-and-recorder-finished";
