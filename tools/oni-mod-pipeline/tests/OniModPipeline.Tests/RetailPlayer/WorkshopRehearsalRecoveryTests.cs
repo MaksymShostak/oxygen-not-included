@@ -11,6 +11,11 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Test]
     [Arguments("absent")]
     [Arguments("windowed-exit")]
+    [Arguments("counter")]
+    [Arguments("counter-wrong")]
+    [Arguments("counter-pointer")]
+    [Arguments("counter-drift")]
+    [Arguments("counter-replaced")]
     [Arguments("restart")]
     [Arguments("merged")]
     [Arguments("wrong-hash")]
@@ -69,11 +74,14 @@ public sealed partial class WorkshopMediaLocalPairTests
              {"label":{"distribution_platform":0,"id":"DeliveryTemperatureLimit"},"enabledForDlc":[""],"staticID":"MaksymShostak.DeliveryTemperatureLimit","status":1},
              {"label":{"distribution_platform":0,"id":"OniPlayerTests"},"enabledForDlc":[],"staticID":"MaksymShostak.OniPlayerTests","status":1}]}
             """);
-        bool windowed = scenario == "windowed-exit";
+        bool counter = scenario.StartsWith("counter", StringComparison.Ordinal);
+        bool windowed = scenario == "windowed-exit" || counter;
         File.WriteAllText(prefs, windowed
             ? "strings:\n  SaveFilenameKey/: personal.sav\nints:\n  FullScreen: 0\n  ResolutionWidth: 800\n" +
-              "  ResolutionHeight: 600\n  SESSION_ID: 9\n  RefreshRateNumerator: 60\nfloats: {}\n"
+              "  ResolutionHeight: 600\n  SESSION_ID: 9\n  RefreshRateNumerator: 60\n" +
+              (counter ? "  NextUniqueID: 99\n" : "") + "floats: {}\n"
             : $"strings:\n  {(scenario == "absent" ? "Other" : "SaveFilenameKey/")}: 'personal.sav'\nints: {{}}\nfloats: {{}}\n");
+        string originalPreferences = File.ReadAllText(prefs);
         string source = Path.Combine(home, "qa.sav");
         File.WriteAllText(source, "delivery source");
         string manifest = Path.Combine(home, "manifest.json");
@@ -213,6 +221,32 @@ public sealed partial class WorkshopMediaLocalPairTests
                 await Assert.That(() => strict.ReconcileRehearsal(profile, display)).Throws<InvalidDataException>();
                 await Assert.That(MediaFileStamp.Inspect(prefs)).IsEqualTo(unconfirmed);
                 await Assert.That(File.ReadAllText(registration)).Contains("media-recovery");
+            }
+            if (counter)
+            {
+                string current = originalPreferences.Replace("NextUniqueID: 99", "NextUniqueID: 100", StringComparison.Ordinal);
+                if (scenario == "counter-pointer") current = current.Replace("personal.sav", "other.sav", StringComparison.Ordinal);
+                if (scenario == "counter-drift") current = current.Replace("SESSION_ID: 9", "SESSION_ID: 10", StringComparison.Ordinal);
+                File.WriteAllText(prefs, current);
+                if (scenario == "counter-replaced") Replace(prefs);
+                var target = MediaFileStamp.Inspect(prefs);
+                string priorRegistration = File.ReadAllText(registration);
+                using var recovery = Recovery.Resume(paths, id, static () => { }, acceptCurrentNextUniqueId: scenario == "counter-wrong" ? 101 : 100);
+                void Recover() => recovery.ReconcileRehearsal(profile, display, confirm1080pSessionChanges: true);
+                if (scenario == "counter")
+                {
+                    Recover();
+                    await Assert.That(File.ReadAllText(registration)).Contains("idle");
+                }
+                else
+                {
+                    await Assert.That(Recover).Throws<InvalidDataException>();
+                    await Assert.That(File.ReadAllText(registration)).IsEqualTo(priorRegistration);
+                }
+                await Assert.That(MediaFileStamp.Inspect(prefs)).IsEqualTo(target);
+                await Assert.That(File.ReadAllText(Path.Combine(Path.GetDirectoryName(copy)!, "media", "Preferences.bak"))).IsEqualTo(originalPreferences);
+                pair.RequireOriginal();
+                return;
             }
             using var resumed = Recovery.Resume(paths, id, static () => { });
             await Assert.That(() => resumed.Reconcile(key => new(key, true, true, true, true))).Throws<InvalidOperationException>();

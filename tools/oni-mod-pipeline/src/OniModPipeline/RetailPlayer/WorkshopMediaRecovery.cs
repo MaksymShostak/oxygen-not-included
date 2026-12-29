@@ -37,6 +37,7 @@ internal sealed partial class RetailAttemptLease
         private bool canStage;
         private bool resumedAttempt;
         private MediaFileStamp? restoredRegistry;
+        private MediaFileStamp? acceptedPreferences;
         internal string AttemptId { get; }
 
         private MediaRecovery(RetailProfilePaths profile, string attempt, Action check)
@@ -89,7 +90,7 @@ internal sealed partial class RetailAttemptLease
 
         /// <summary>Reopen only the registered inventory on the original profile. Never infer changes from current bytes.</summary>
         internal static MediaRecovery Resume(RetailProfilePaths profile, string attempt, Action check,
-            string? restoredRegistrySha256 = null)
+            string? restoredRegistrySha256 = null, int? acceptCurrentNextUniqueId = null)
         {
             var guard = new MediaRecovery(profile, attempt, check);
             try
@@ -104,6 +105,23 @@ internal sealed partial class RetailAttemptLease
                         restoredRegistrySha256.Length != 64 || !restoredRegistrySha256.All(char.IsAsciiHexDigit))
                         throw new InvalidDataException("Expected a disarmed rehearsal and restored registry digest.");
                     guard.restoredRegistry = original with { Sha256 = restoredRegistrySha256.ToUpperInvariant() };
+                }
+                if (acceptCurrentNextUniqueId is int counter)
+                {
+                    var row = rows.Files[(int)MediaFile.Preferences];
+                    if (guard.armed != null || rows.Rehearsal is not { Windowed1080p: true } binding ||
+                        row.State is not (Phase.Applied or Phase.Restoring or Phase.Restored) ||
+                        row.Original == null || row.Backup == null || row.Temporary == null ||
+                        row.Temporary.Sha256 != binding.PreferencesDigest)
+                        throw new InvalidDataException("Expected a disarmed 1080p rehearsal with staged preferences.");
+                    using var backup = guard.OpenVerifiedBackup(row);
+                    backup.Position = 0;
+                    byte[] baseline = new byte[backup.Length];
+                    backup.ReadExactly(baseline);
+                    var selected = WorkshopProfileDeltas.PlanPrivateSave(baseline, profile, attempt);
+                    if (MediaFileStamp.Hash(WorkshopProfileDeltas.PlanWindowed1080p(selected)) != binding.PreferencesDigest)
+                        throw new InvalidDataException("Unexpected staged preferences.");
+                    guard.acceptedPreferences = row.Original with { Sha256 = WorkshopProfileDeltas.CounterDigest(baseline, counter) };
                 }
                 guard.RevokeMedia();
                 guard.resumedAttempt = true;
@@ -423,11 +441,24 @@ internal sealed partial class RetailAttemptLease
             _ = MediaFileStamp.RequireIdentity(file, file.Name);
         }
 
-        private MediaFileStamp? RestoreTarget(Row row) =>
-            row.Role == MediaFile.Registry && restoredRegistry != null ? restoredRegistry : row.Original;
+        private MediaFileStamp? RestoreTarget(Row row) => row.Role switch
+        {
+            MediaFile.Registry => restoredRegistry ?? row.Original,
+            MediaFile.Preferences => acceptedPreferences ?? row.Original,
+            _ => row.Original
+        };
 
         private void Restore(Inventory rows, Row row, bool allowWindowExit)
         {
+            if (row.Role == MediaFile.Preferences && acceptedPreferences != null)
+            {
+                // Verify before spending the row. This lease may never write these preferences.
+                if (!allowWindowExit) throw new InvalidDataException();
+                using var backup = OpenVerifiedBackup(row);
+                using var accepted = OpenVerified(row.Path, acceptedPreferences);
+                if (row.State != Phase.Restored) Restored();
+                return;
+            }
             // Defer a changed windowed preference row until the operator can confirm ownership.
             // The ordinary post-checkpoint checks still apply to unchanged staged bytes.
             if (!allowWindowExit && row.Role == MediaFile.Preferences && row.State == Phase.Applied &&

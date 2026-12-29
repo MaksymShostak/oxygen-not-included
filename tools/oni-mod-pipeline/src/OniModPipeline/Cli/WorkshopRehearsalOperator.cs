@@ -93,9 +93,10 @@ internal static class WorkshopRehearsalOperator
     }
 
     internal static void Resume(WorkshopMediaProfile profile, WorkshopRehearsalHost host, string id, TextWriter progress,
-        string? restoredRegistrySha256 = null, bool confirm1080pSessionChanges = false)
+        string? restoredRegistrySha256 = null, bool confirm1080pSessionChanges = false, int? acceptCurrentNextUniqueId = null)
     {
-        using var owner = RetailAttemptLease.MediaRecovery.Resume(profile.Paths, id, RequireClosed, restoredRegistrySha256);
+        using var owner = RetailAttemptLease.MediaRecovery.Resume(profile.Paths, id, RequireClosed, restoredRegistrySha256,
+            acceptCurrentNextUniqueId);
         progress.WriteLine($"Reconciling private rehearsal {id}. Save verification may take several minutes.");
         progress.Flush();
         owner.ReconcileRehearsal(profile, host.Display(RequireClosed), confirm1080pSessionChanges: confirm1080pSessionChanges);

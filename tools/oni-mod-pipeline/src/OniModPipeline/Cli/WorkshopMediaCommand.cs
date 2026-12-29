@@ -175,6 +175,8 @@ internal static class WorkshopMediaCommand
         var attempt = new Option<string>("--reconcile-attempt") { Required = true };
         var restored = new Option<string>("--restored-registry-sha256")
             { Description = "Verify an already restored mods.json against this SHA-256 and the original mod choices." };
+        var counter = new Option<string>("--accept-current-next-unique-id")
+            { Description = "Verify original 1080p rehearsal preferences with only this positive NextUniqueID value changed." };
         var settled = new Option<bool>("--confirm-no-pending-steam-launch-and-recorder-finished")
             { Required = true, Arity = ArgumentArity.Zero };
         var sessionChanges = new Option<bool>("--confirm-1080p-session-changes")
@@ -182,6 +184,7 @@ internal static class WorkshopMediaCommand
         command.Options.Add(consent);
         command.Options.Add(attempt);
         command.Options.Add(restored);
+        command.Options.Add(counter);
         command.Options.Add(settled);
         command.Options.Add(sessionChanges);
         command.SetAction(result =>
@@ -190,6 +193,17 @@ internal static class WorkshopMediaCommand
             var id = result.GetValue(attempt);
             var sha = result.GetValue(restored);
             bool confirmed = result.GetValue(sessionChanges);
+            int? accepted = null;
+            if (result.GetValue(counter) is string value)
+            {
+                if (!confirmed || value.StartsWith('0') || !value.All(char.IsAsciiDigit) ||
+                    !int.TryParse(value, out int number) || number <= 0)
+                {
+                    console.Error.WriteLine("Supply a positive integer for --accept-current-next-unique-id and pass --confirm-1080p-session-changes.");
+                    return (int)PipelineExitCode.InvalidInput;
+                }
+                accepted = number;
+            }
             if (sha != null && (sha.Length != 64 || !sha.All(char.IsAsciiHexDigit)))
             {
                 console.Error.WriteLine("Supply 64 hexadecimal digits for --restored-registry-sha256.");
@@ -205,13 +219,14 @@ internal static class WorkshopMediaCommand
             try
             {
                 WorkshopRehearsalOperator.Resume((resolveProfile ?? WorkshopMediaProfile.Current)(),
-                    host ?? WorkshopRehearsalHost.Current(), id, console.Output, sha, confirmed);
+                    host ?? WorkshopRehearsalHost.Current(), id, console.Output, sha, confirmed, accepted);
                 return (int)PipelineExitCode.Success;
             }
             catch (Exception error)
             {
                 console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error) +
                     (sha != null ? " --restored-registry-sha256 " + sha : "") +
+                    (accepted != null ? " --accept-current-next-unique-id " + accepted : "") +
                     (confirmed ? " --confirm-1080p-session-changes" : ""));
                 return (int)PipelineExitCode.EnvironmentUnavailable;
             }

@@ -205,6 +205,22 @@ internal static class WorkshopProfileDeltas
         return proposed;
     }
 
+    /// <summary>Derive the expected digest from the registered backup without producing a writable recovery file.</summary>
+    internal static string CounterDigest(ReadOnlyMemory<byte> bytes, int expected)
+    {
+        var before = ParseSnapshot(bytes);
+        if (expected <= 0 || before.Counter is not { } value || value.Value.StartsWith('0') ||
+            !value.Value.All(char.IsAsciiDigit) || !int.TryParse(value.Value, out int original) || original <= 0)
+            throw new InvalidDataException("Expected one plain positive ints.NextUniqueID.");
+        int start = (int)value.Start.Index, end = (int)value.End.Index;
+        if (end > before.Text.Length || before.Text[start..end] != value.Value) throw new InvalidDataException();
+        string replacement = expected.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string text = before.Text[..start] + replacement + before.Text[end..];
+        byte[] proposed = StrictUtf8.GetBytes(bytes.Span.StartsWith(Encoding.UTF8.Preamble) ? "\uFEFF" + text : text);
+        if (ParseSnapshot(proposed).Counter?.Value != replacement) throw new InvalidDataException();
+        return MediaFileStamp.Hash(proposed);
+    }
+
     /// <summary>Splice only existing native window dimensions in the proposed private-save preferences.</summary>
     internal static byte[] PlanWindowed1080p(ReadOnlyMemory<byte> bytes)
     {
@@ -284,7 +300,7 @@ internal static class WorkshopProfileDeltas
 
     // Consume YamlDotNet events before anchor resolution or implicit scalar conversion can erase distinctions.
     private sealed record Preferences(string Text, MappingStart Strings, Scalar? LastKey, Scalar? LastValue,
-        Scalar? Save, List<Field> Fields);
+        Scalar? Save, List<Field> Fields, Scalar? Counter);
 
     private static Preferences ReadPreferences(ReadOnlyMemory<byte> bytes, Dictionary<string, Scalar>? window = null)
     {
@@ -298,7 +314,7 @@ internal static class WorkshopProfileDeltas
         var tables = new HashSet<string>(StringComparer.Ordinal);
         var fields = new List<Field>();
         MappingStart? strings = null;
-        Scalar? save = null, lastKey = null, lastValue = null;
+        Scalar? save = null, lastKey = null, lastValue = null, counter = null;
         while (!parser.TryConsume<MappingEnd>(out _))
         {
             var table = ReadScalar(parser);
@@ -316,6 +332,9 @@ internal static class WorkshopProfileDeltas
                 if (string.IsNullOrWhiteSpace(key.Value) || key.Value == "<<" || key.Value.Any(UnsafeCharacter) ||
                     (plainKey && key.Value is "~" or "null" or "Null" or "NULL") || !keys.Add(key.Value))
                     throw new InvalidDataException();
+                if (table.Value == "ints" && key.Value == "NextUniqueID" && mapping.Style == MappingStyle.Block &&
+                    plainKey && value.Style == ScalarStyle.Plain && key.Start.Line == value.End.Line)
+                    counter = value;
                 if (window != null && table.Value == "ints" &&
                     key.Value is "FullScreen" or "ResolutionWidth" or "ResolutionHeight")
                 {
@@ -338,7 +357,7 @@ internal static class WorkshopProfileDeltas
         parser.Consume<DocumentEnd>();
         parser.Consume<StreamEnd>();
         if (strings == null || tables.Count != 3) throw new InvalidDataException();
-        return new(text, strings, lastKey, lastValue, save, fields);
+        return new(text, strings, lastKey, lastValue, save, fields, counter);
     }
 
     private static MappingStart ReadMapping(IParser parser)

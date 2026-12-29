@@ -242,6 +242,8 @@ public sealed class WorkshopMediaInputTests
     [Arguments("no-confirmation", "--confirm-no-pending-steam-launch-and-recorder-finished")]
     [Arguments("bad-id", "exact registered attempt ID")]
     [Arguments("mixed", "--capture")]
+    [Arguments("zero-counter", "--accept-current-next-unique-id")]
+    [Arguments("unconfirmed-counter", "--confirm-1080p-session-changes")]
     public async Task Reconcile_RefusesInvalidControlsBeforeResolvingProfile(string trial, string refusal)
     {
         var calls = 0;
@@ -253,7 +255,13 @@ public sealed class WorkshopMediaInputTests
         }));
         string[] consent = trial == "no-consent" ? [] : ["--shared-profile-workshop-media"];
         string[] confirmation = trial == "no-confirmation" ? [] : ["--confirm-no-pending-steam-launch-and-recorder-finished"];
-        string[] capture = trial == "mixed" ? ["--capture"] : [];
+        string[] capture = trial switch
+        {
+            "mixed" => ["--capture"],
+            "zero-counter" => ["--accept-current-next-unique-id", "0", "--confirm-1080p-session-changes"],
+            "unconfirmed-counter" => ["--accept-current-next-unique-id", "100"],
+            _ => []
+        };
         var result = await DiagnoseCommandTests.InvokeAsync(root,
             ["capture-workshop-media", "reconcile-blueprints", .. consent, .. confirmation,
              "--reconcile-attempt", trial == "bad-id" ? "invalid" : Guid.NewGuid().ToString("N"), .. capture]);

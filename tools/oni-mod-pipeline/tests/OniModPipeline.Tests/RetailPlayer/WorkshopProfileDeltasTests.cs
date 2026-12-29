@@ -25,6 +25,18 @@ public sealed class WorkshopProfileDeltasTests
     private static string Quoted => "'" + Selected.Replace("'", "''", StringComparison.Ordinal) + "'";
 
     [Test]
+    [Arguments("Other: 1")]
+    [Arguments("NextUniqueID: '9'")]
+    [Arguments("'NextUniqueID': 9")]
+    [Arguments("NextUniqueID: 09")]
+    [Arguments("NextUniqueID: 9\n  NextUniqueID: 10")]
+    public async Task CounterRequiresOnePlainInteger(string entry)
+    {
+        var bytes = Bytes($"strings: {{}}\nints:\n  {entry}\nfloats: {{}}\n");
+        await Assert.That(() => WorkshopProfileDeltas.CounterDigest(bytes, 10)).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task WindowedCapturePreservesOtherNativeBytesAndPrivateSelection()
     {
         const string prefix = "\uFEFFstrings:\r\n  title: 'ResolutionWidth: 3840'\r\n  SaveFilenameKey/: old.sav\r\n";
