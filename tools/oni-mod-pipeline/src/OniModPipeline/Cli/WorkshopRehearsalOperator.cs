@@ -14,9 +14,12 @@ internal static class WorkshopRehearsalOperator
     internal static async Task CaptureAsync(WorkshopRehearsalPlan plan, WorkshopMediaProfile profile,
         WorkshopRehearsalHost host, WorkshopMediaDisplay display, WorkshopSaveInventory saves,
         WorkshopMediaOutput output, TextWriter progress, Func<Task<WorkshopMediaInputs>> reread,
-        Action<string> remedy, Action beginExecution, bool windowed1080p, CancellationToken token)
+        Action<string> remedy, Action beginExecution, bool windowed1080p, CancellationToken token,
+        bool proofOfConcept = false)
     {
         plan.Report(progress, capture: true);
+        if (proofOfConcept)
+            progress.WriteLine("Private proof of concept at the native client size. Ineligible for QA or publication.");
         if (windowed1080p)
             progress.WriteLine("Temporarily stage ResolutionWidth=1920 and ResolutionHeight=1080 in kplayerprefs.yaml and request 1920x1080 through Steam. Restore the original dimensions during reconciliation after ONI exits.");
         remedy("Recheck the candidate, fixture, game, companion and recorder after the save scan.");
@@ -52,7 +55,7 @@ internal static class WorkshopRehearsalOperator
             token.ThrowIfCancellationRequested();
             owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(10));
             remedy("Player capture stopped. Inspect the private player log and any partial stills.");
-            result = await owner.RunPlayerAsync(inputs, profile, output, progress, token).ConfigureAwait(false);
+            result = await owner.RunPlayerAsync(inputs, profile, output, progress, token, proofOfConcept).ConfigureAwait(false);
         }
         finally
         {
@@ -77,8 +80,10 @@ internal static class WorkshopRehearsalOperator
         {
             JsonSerializer.Serialize(file, new
             {
-                schemaVersion = 1, kind = "private-blueprints-rehearsal", profileReconciled = true,
-                pixelAssessment = "pending", result
+                schemaVersion = 1,
+                kind = proofOfConcept ? "private-blueprints-proof-of-concept" : "private-blueprints-rehearsal",
+                profileReconciled = true,
+                pixelAssessment = proofOfConcept ? "ineligible-for-qa-or-publication" : "pending", result
             }, JsonSerializerOptions.Web);
             file.Flush(true);
         }

@@ -314,13 +314,13 @@ internal sealed partial class RetailAttemptLease
         }
 
         internal async Task<WorkshopStillResult> RunPlayerAsync(WorkshopMediaInputs inputs, WorkshopMediaProfile profile,
-            WorkshopMediaOutput output, TextWriter progress, CancellationToken token)
+            WorkshopMediaOutput output, TextWriter progress, CancellationToken token, bool proofOfConcept = false)
         {
             var context = RehearsalContext ?? throw new InvalidOperationException("Prepare the rehearsal before launch.");
             try
             {
-                return await RehearseMediaAsync(inputs, context.Recorder, context.Destination, token, Launch, progress, output)
-                    .ConfigureAwait(false);
+                return await RehearseMediaAsync(inputs, context.Recorder, context.Destination, token, Launch, progress,
+                    output, proofOfConcept).ConfigureAwait(false);
             }
             catch (Exception failure)
             {
@@ -362,7 +362,7 @@ internal sealed partial class RetailAttemptLease
         /// <summary>Listen before launch. Pin both saves through peer exit. Never remove even a partial copy.</summary>
         private async Task<WorkshopStillResult> RehearseMediaAsync(WorkshopMediaInputs inputs,
             string recorderDirectory, string attemptDirectory, CancellationToken token, Action<CancellationToken>? launch,
-            TextWriter progress, WorkshopMediaOutput? output)
+            TextWriter progress, WorkshopMediaOutput? output, bool proofOfConcept = false)
         {
             void Report(string message)
             {
@@ -543,7 +543,7 @@ internal sealed partial class RetailAttemptLease
                 WorkshopStillRecorder.Pair pair;
                 try
                 {
-                    var window = Authorized(() => new WorkshopMediaWindow(player));
+                    var window = Authorized(() => new WorkshopMediaWindow(player, proofOfConcept));
                     pair = await custody.WithCleanupAsync(() => ObserveAsync(window), () =>
                     {
                         window.Dispose();

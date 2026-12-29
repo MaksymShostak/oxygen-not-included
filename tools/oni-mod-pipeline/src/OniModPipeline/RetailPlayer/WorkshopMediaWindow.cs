@@ -30,7 +30,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
     internal CancellationToken Lost { get; }
 
     /// <summary>Bind only after hooks, queue round trip and a second matching snapshot. Never owns the caller's Process.</summary>
-    internal WorkshopMediaWindow(Process authenticatedPlayer)
+    internal WorkshopMediaWindow(Process authenticatedPlayer, bool proofOfConcept = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var host = Process.GetCurrentProcess();
@@ -43,7 +43,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
             (uint)host.SessionId);
         if (ReadPeer(authenticatedPlayer.SafeHandle) != player)
             throw new InvalidDataException("Authenticated process handle does not match the player.");
-        lifetime = new(player);
+        lifetime = new(player, proofOfConcept);
         Lost = lifetime.Lost;
         worker = new Thread(ObservePlayer) { IsBackground = true, Name = "Workshop window observer" };
         var ready = pending!;

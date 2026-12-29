@@ -23,11 +23,28 @@ public sealed class WorkshopMediaWindowTests
     }
 
     [Test]
-    public async Task RejectsAbsentAmbiguousOrUnusableClients()
+    [Arguments(1280, 720)]
+    [Arguments(2256, 1504)]
+    public async Task OnlyProofOfConceptAcceptsStableNativeSize(int width, int height)
+    {
+        var client = Original with { Width = width, Height = height };
+        using var strict = new WorkshopWindowLifetime(Player);
+        await Assert.That(() => strict.Observe(Player, [client])).Throws<InvalidDataException>();
+        using var proof = new WorkshopWindowLifetime(Player, proofOfConcept: true);
+        await Assert.That(proof.Observe(Player, [client])).IsEqualTo(client);
+        await Assert.That(proof.Observe(Player, [client])).IsEqualTo(client);
+        await Assert.That(() => proof.Observe(Player, [Original])).Throws<InvalidDataException>();
+        await Assert.That(() => proof.Observe(Player, [client])).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RejectsAbsentAmbiguousOrUnusableClients(bool proofOfConcept)
     {
         async Task Reject(params Client[] clients)
         {
-            using var lifetime = new WorkshopWindowLifetime(Player);
+            using var lifetime = new WorkshopWindowLifetime(Player, proofOfConcept);
             await Assert.That(() => lifetime.Observe(Player, clients)).Throws<InvalidDataException>();
             await Assert.That(lifetime.Lost.IsCancellationRequested).IsTrue();
         }
@@ -37,8 +54,8 @@ public sealed class WorkshopMediaWindowTests
         await Reject(Original with { Handle = 0 });
         await Reject(Original with { ThreadId = 0 });
         await Reject(Original with { ProcessId = 40189 });
-        await Reject(Original with { Width = 1280, Height = 720 });
-        await Reject(Original with { Width = 1921 });
+        await Reject(Original with { Width = 0 });
+        await Reject(Original with { Height = 0 });
         await Reject(Original with { Enabled = false });
         await Reject(Original with { Minimized = true });
         await Reject(Original with { Cloaked = true });
@@ -46,11 +63,13 @@ public sealed class WorkshopMediaWindowTests
     }
 
     [Test]
-    public async Task SnapshotDriftEndsTakePermanently()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SnapshotDriftEndsTakePermanently(bool proofOfConcept)
     {
         async Task Drift(Peer peer, Client client)
         {
-            using var lifetime = new WorkshopWindowLifetime(Player);
+            using var lifetime = new WorkshopWindowLifetime(Player, proofOfConcept);
             lifetime.Observe(Player, [Original]);
             await Assert.That(() => lifetime.Observe(peer, [client])).Throws<InvalidDataException>();
             await Assert.That(lifetime.Lost.IsCancellationRequested).IsTrue();

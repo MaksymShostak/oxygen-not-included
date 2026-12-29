@@ -267,6 +267,8 @@ public sealed class WorkshopMediaInputTests
     [Arguments("valid", "")]
     [Arguments("no-consent", "--shared-profile-workshop-media")]
     [Arguments("capture-no-consent", "--shared-profile-workshop-media")]
+    [Arguments("proof-without-capture", "--proof-of-concept requires --capture")]
+    [Arguments("proof-capture", "game build supported by the media companion")]
     [Arguments("unsupported-runtime", "game build supported by the media companion")]
     [Arguments("prior", "receipt")]
     [Arguments("unsafe", "destination")]
@@ -432,6 +434,8 @@ public sealed class WorkshopMediaInputTests
         {
             "no-consent" => [],
             "capture-no-consent" => ["--capture"],
+            "proof-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept"],
+            "proof-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept"],
             "unsupported-runtime" => ["--shared-profile-workshop-media", "--capture"],
             _ => ["--shared-profile-workshop-media"]
         };
@@ -453,7 +457,7 @@ public sealed class WorkshopMediaInputTests
         if (junction) await Assert.That(new DirectoryInfo(attempts).LinkTarget).IsEqualTo(linkTarget);
         await Assert.That(before.SequenceEqual(Snapshot())).IsTrue();
         await Assert.That(Directory.EnumerateFileSystemEntries(output.Path).Any()).IsFalse();
-        await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "capture-no-consent" or "alias" ? 0 : 1);
+        await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "capture-no-consent" or "proof-without-capture" or "alias" ? 0 : 1);
         await Assert.That((result.StandardOutput + result.StandardError).Contains("personal.sav", StringComparison.Ordinal)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains(oldId, StringComparison.OrdinalIgnoreCase)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains("Campaign~Winter", StringComparison.OrdinalIgnoreCase)).IsFalse();

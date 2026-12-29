@@ -81,11 +81,16 @@ internal static class WorkshopMediaCommand
         var capture = new Option<bool>("--capture") { Arity = ArgumentArity.Zero,
             Description = "Temporarily stage the Local pair, activation and save pointer, launch ONI and capture private stills." };
         command.Options.Add(capture);
+        var proofOfConcept = new Option<bool>("--proof-of-concept") { Arity = ArgumentArity.Zero,
+            Description = "With --capture, accept any stable native client size for private proof only. Ineligible for QA or publication." };
+        command.Options.Add(proofOfConcept);
         var windowed1080p = new Option<bool>("--windowed-1080p") { Arity = ArgumentArity.Zero,
             Description = "With --capture, temporarily request 1920x1080 in windowed ONI and restore the original dimensions after exit." };
         command.Options.Add(windowed1080p);
         command.Validators.Add(result =>
         {
+            if (result.GetValue(proofOfConcept) && !result.GetValue(capture))
+                result.AddError("--proof-of-concept requires --capture.");
             if (result.GetValue(windowed1080p) && !result.GetValue(capture))
                 result.AddError("--windowed-1080p requires --capture.");
         });
@@ -137,7 +142,7 @@ internal static class WorkshopMediaCommand
                         return WorkshopRehearsalOperator.CaptureAsync(
                             snapshot, account, desktop, display, saves, output, console.Output,
                             () => sources.ReadAsync(result, token), message => remedy = message,
-                            () => executing = true, result.GetValue(windowed1080p), token);
+                            () => executing = true, result.GetValue(windowed1080p), token, result.GetValue(proofOfConcept));
                     } : null).ConfigureAwait(false);
                 if (!live) plan.Report(console.Output);
                 return (int)PipelineExitCode.Success;

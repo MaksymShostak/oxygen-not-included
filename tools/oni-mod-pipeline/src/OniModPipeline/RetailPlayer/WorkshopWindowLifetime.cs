@@ -1,7 +1,7 @@
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
 /// <summary>One take's irreversible binding. Only the observer thread feeds snapshots and events.</summary>
-internal sealed class WorkshopWindowLifetime(WorkshopWindowLifetime.Peer authenticated) : IDisposable
+internal sealed class WorkshopWindowLifetime(WorkshopWindowLifetime.Peer authenticated, bool proofOfConcept = false) : IDisposable
 {
     /// <summary>Windows PID, creation FILETIME and interactive session of the live peer.</summary>
     internal readonly record struct Peer(uint ProcessId, long Started, uint Session);
@@ -23,7 +23,8 @@ internal sealed class WorkshopWindowLifetime(WorkshopWindowLifetime.Peer authent
             var client = visible[0];
             if (client.ProcessId == authenticated.ProcessId && client.Handle != 0 && client.ThreadId != 0 &&
                 client.Enabled && !client.Minimized && !client.Cloaked && !client.Owned &&
-                client.Width >= 1920 && client.Height >= 1080 && 9L * client.Width == 16L * client.Height &&
+                client.Width > 0 && client.Height > 0 &&
+                (proofOfConcept || (client.Width >= 1920 && client.Height >= 1080 && 9L * client.Width == 16L * client.Height)) &&
                 (bound is null || bound == client))
             {
                 bound = client;
@@ -31,7 +32,9 @@ internal sealed class WorkshopWindowLifetime(WorkshopWindowLifetime.Peer authent
             }
         }
         Invalidate();
-        throw new InvalidDataException("A single stable 16:9 player client of at least 1920x1080 is required.");
+        throw new InvalidDataException(proofOfConcept
+            ? "A single stable player client with positive dimensions is required."
+            : "A single stable 16:9 player client of at least 1920x1080 is required.");
     }
 
     /// <summary>Process-scoped WinEvents can invalidate a binding even between identical observations.</summary>
