@@ -37,6 +37,7 @@ internal sealed partial class RetailAttemptLease
         private bool canStage;
         private bool resumedAttempt;
         private MediaFileStamp? restoredRegistry;
+        private int? requestedCounter;
         private MediaFileStamp? acceptedPreferences;
         internal string AttemptId { get; }
 
@@ -114,14 +115,7 @@ internal sealed partial class RetailAttemptLease
                         row.Original == null || row.Backup == null || row.Temporary == null ||
                         row.Temporary.Sha256 != binding.PreferencesDigest)
                         throw new InvalidDataException("Expected a disarmed 1080p rehearsal with staged preferences.");
-                    using var backup = guard.OpenVerifiedBackup(row);
-                    backup.Position = 0;
-                    byte[] baseline = new byte[backup.Length];
-                    backup.ReadExactly(baseline);
-                    var selected = WorkshopProfileDeltas.PlanPrivateSave(baseline, profile, attempt);
-                    if (MediaFileStamp.Hash(WorkshopProfileDeltas.PlanWindowed1080p(selected)) != binding.PreferencesDigest)
-                        throw new InvalidDataException("Unexpected staged preferences.");
-                    guard.acceptedPreferences = row.Original with { Sha256 = WorkshopProfileDeltas.CounterDigest(baseline, counter) };
+                    guard.requestedCounter = counter;
                 }
                 guard.RevokeMedia();
                 guard.resumedAttempt = true;
@@ -444,18 +438,26 @@ internal sealed partial class RetailAttemptLease
         private MediaFileStamp? RestoreTarget(Row row) => row.Role switch
         {
             MediaFile.Registry => restoredRegistry ?? row.Original,
-            MediaFile.Preferences => acceptedPreferences ?? row.Original,
+            MediaFile.Preferences when requestedCounter != null => acceptedPreferences ?? throw new InvalidDataException(),
             _ => row.Original
         };
 
         private void Restore(Inventory rows, Row row, bool allowWindowExit)
         {
-            if (row.Role == MediaFile.Preferences && acceptedPreferences != null)
+            if (row.Role == MediaFile.Preferences && requestedCounter is int counter)
             {
                 // Verify before spending the row. This lease may never write these preferences.
-                if (!allowWindowExit) throw new InvalidDataException();
+                if (!allowWindowExit || row.Original == null) throw new InvalidDataException();
                 using var backup = OpenVerifiedBackup(row);
-                using var accepted = OpenVerified(row.Path, acceptedPreferences);
+                backup.Position = 0;
+                byte[] baseline = new byte[backup.Length];
+                backup.ReadExactly(baseline);
+                var selected = WorkshopProfileDeltas.PlanPrivateSave(baseline, paths, AttemptId);
+                if (MediaFileStamp.Hash(WorkshopProfileDeltas.PlanWindowed1080p(selected)) != rows.Rehearsal?.PreferencesDigest)
+                    throw new InvalidDataException("Unexpected staged preferences.");
+                var expected = row.Original with { Sha256 = WorkshopProfileDeltas.CounterDigest(baseline, counter) };
+                using var accepted = OpenVerified(row.Path, expected);
+                acceptedPreferences = expected;
                 if (row.State != Phase.Restored) Restored();
                 return;
             }

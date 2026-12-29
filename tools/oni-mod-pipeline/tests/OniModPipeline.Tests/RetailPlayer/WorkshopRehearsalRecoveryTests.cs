@@ -13,6 +13,7 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Arguments("windowed-exit")]
     [Arguments("counter")]
     [Arguments("counter-wrong")]
+    [Arguments("counter-backup")]
     [Arguments("counter-pointer")]
     [Arguments("counter-drift")]
     [Arguments("counter-replaced")]
@@ -214,6 +215,24 @@ public sealed partial class WorkshopMediaLocalPairTests
             if (scenario == "steam") File.Move(steam, steam + ".old");
             changed = scenario is "display" or "multiple";
             running = scenario != "session";
+            if (scenario == "counter-backup")
+            {
+                // Block the first recovery while the registry and local pair still need restoration.
+                File.WriteAllText(prefs, originalPreferences.Replace("NextUniqueID: 99", "NextUniqueID: 100", StringComparison.Ordinal));
+                using var locked = File.Open(Path.Combine(Path.GetDirectoryName(copy)!, "media", "Preferences.bak"),
+                    FileMode.Open, FileAccess.Read, FileShare.None);
+                var target = MediaFileStamp.Inspect(prefs);
+                int priorReads = reads;
+                using var recovery = Recovery.Resume(paths, id, static () => { }, acceptCurrentNextUniqueId: 100);
+                void Recover() => recovery.ReconcileRehearsal(profile, display, confirm1080pSessionChanges: true);
+                await Assert.That(Recover).Throws<InvalidDataException>();
+                await Assert.That(File.ReadAllText(registration)).Contains("media-recovery");
+                await Assert.That(MediaFileStamp.Inspect(prefs)).IsEqualTo(target);
+                await Assert.That(MediaFileStamp.Inspect(registry)).IsEqualTo(plan.Files[MediaFile.Registry]);
+                await Assert.That(reads > priorReads).IsTrue();
+                pair.RequireOriginal();
+                return;
+            }
             if (windowed)
             {
                 var unconfirmed = MediaFileStamp.Inspect(prefs);
