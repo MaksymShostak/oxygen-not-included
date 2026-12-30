@@ -94,8 +94,8 @@ namespace OniPlayerTests
         }
 
         private Vector3 Center => new Vector3(cabin.WorldOffset.x + cabin.WorldSize.x / 2,
-            cabin.WorldOffset.y + cabin.WorldSize.y / 2, -100f);
-        private static float Zoom => Mathf.Max(7f, CameraController.Instance.minOrthographicSize);
+            cabin.WorldOffset.y + cabin.WorldSize.y / 2 + 1.5f, -100f);
+        private static float Zoom => Mathf.Max(8.5f, CameraController.Instance.minOrthographicSize);
         private static bool Clear => CameraController.Instance.activeFadeRoutine == null &&
             GameScreenManager.Instance.fadePlaneBack.color.a == 0f && GameScreenManager.Instance.fadePlaneFront.color.a == 0f;
 
@@ -132,6 +132,17 @@ namespace OniPlayerTests
         internal void FrameCabin(bool controls)
         {
             RequireCabin();
+            // Only hide unrelated HUD elements in this paused, private rehearsal.
+            Game.Instance.drawStatusItems = false;
+            var worlds = WorldSelector.Instance;
+            if (worlds != null)
+                worlds.Show(false);
+            var resources = ResourceCategoryScreen.Instance;
+            if (resources != null)
+                resources.Show(false);
+            var diagnostics = ColonyDiagnosticScreen.Instance;
+            if (diagnostics != null)
+                diagnostics.Show(false);
             CameraController.Instance.SnapTo(Center + Vector3.right * (controls ? 2.5f : 0f), Zoom);
         }
 

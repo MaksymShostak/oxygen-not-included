@@ -48,46 +48,140 @@ namespace OniPlayerTests
         private static int[] SiteIds() => UnityEngine.Object.FindObjectsByType<Constructable>(FindObjectsSortMode.InstanceID)
             .Select(site => site.GetInstanceID()).ToArray();
 
-        private void RequireMenu()
+        private void RequireSandbox()
         {
             guard();
-            if (ClusterManager.Instance.activeWorldId != 0 || menu == null || menu != PlanScreen.Instance ||
-                def == null || def.PrefabID != InsulationTileConfig.ID || info == null || info != menu.ProductInfoScreen ||
+            if (SaveGame.Instance == null || !SaveGame.Instance.sandboxEnabled || ClusterManager.Instance.activeWorldId != 0 ||
+                menu == null || menu != PlanScreen.Instance || def == null || def.PrefabID != InsulationTileConfig.ID)
+                throw new InvalidOperationException("Expected the original Blueprints sandbox and build menu.");
+        }
+
+        private bool Buildable() => Db.Get().TechItems.IsTechItemComplete(def.PrefabID) &&
+            menu.GetBuildableState(def) == PlanScreen.RequirementsState.Complete;
+
+        private void RequireMenu()
+        {
+            RequireSandbox();
+            if (!Buildable() || info == null || info != menu.ProductInfoScreen ||
                 !info.isActiveAndEnabled || info.currentDef != def || panel == null || panel != info.materialSelectionPanel ||
                 !panel.isActiveAndEnabled || !ReferenceEquals(AccessTools.Field(typeof(MaterialSelectionPanel), "activeRecipe")
                     .GetValue(panel), def.CraftRecipe))
                 throw new InvalidOperationException("The native Insulated Tile material menu changed.");
         }
 
-        private static float Available(Tag tag) => ClusterManager.Instance.activeWorld.worldInventory.GetAmount(tag, true);
+        private static float Available(Tag tag) => ClusterManager.Instance.activeWorld.worldInventory.GetAmount(tag, false);
+
+        private static IEnumerable<Pickupable> LooseSupply(Tag tag)
+        {
+            var id = ElementLoader.GetElementID(tag);
+            foreach (var item in Components.Pickupables.Items)
+            {
+                if (item == null || item.storage != null || !item.gameObject.activeInHierarchy ||
+                    item.PrimaryElement == null || item.PrimaryElement.Element.id != id ||
+                    !StorageBinFixture.InWorld(item.gameObject, 0, out _)) continue;
+                yield return item;
+            }
+        }
+
+        private static bool HasSupply(Tag tag)
+        {
+            var registered = ClusterManager.Instance.activeWorld.worldInventory.GetPickupables(tag, false);
+            return registered != null && Available(tag) >= 400 && LooseSupply(tag).Any(item =>
+                registered.Contains(item) && item.IsReachable() && item.UnreservedFetchAmount >= 400);
+        }
+
+        private static string SupplyStatus(Tag tag)
+        {
+            var inventory = ClusterManager.Instance.activeWorld.worldInventory;
+            var registered = inventory.GetPickupables(tag, false);
+            var loose = LooseSupply(tag).ToArray();
+            return $"{tag.Name} loose={loose.Length} looseKg={loose.Sum(item => item.PrimaryElement.Mass)} " +
+                $"reservedKg={loose.Sum(item => item.ReservedAmount)} registered={loose.Count(item => registered?.Contains(item) == true)} " +
+                $"reachable={loose.Count(item => item.IsReachable())} proberReachable={loose.Count(item => inventory.IsReachable(item))} " +
+                $"availableKg={Available(tag)} relatedAvailableKg={inventory.GetAmount(tag, true)}";
+        }
+
+        private static void Stage(string name) =>
+            UnityEngine.Debug.Log("[ONI Player Tests] Media construction " + name);
 
         internal IEnumerable<int> Open()
         {
-            guard();
-            if (ClusterManager.Instance.activeWorldId != 0 || menu == null || menu != PlanScreen.Instance || def == null || panel != null)
-                throw new InvalidOperationException("Expected the original Blueprints build menu.");
+            Stage("research");
+            RequireSandbox();
+            if (panel != null) throw new InvalidOperationException("Construction menu already opened.");
+            var tech = Db.Get().TechItems.GetTechFromItemID(def.PrefabID);
+            if (tech == null || tech.Id != "TemperatureModulation")
+                throw new InvalidOperationException("Unexpected Insulated Tile research.");
+            var research = Research.Instance.GetOrAdd(tech);
+            if (!ReferenceEquals(research.tech, tech)) throw new InvalidOperationException("Research identity changed.");
+            if (!research.IsComplete())
+            {
+                research.Purchased();
+                Game.Instance.Trigger((int)GameHashes.ResearchComplete, tech);
+            }
+
+            Stage("supply");
+            RequireSandbox();
+            var ceramic = ElementLoader.FindElementByHash(SimHashes.Ceramic).tag;
+            var rock = ElementLoader.FindElementByHash(SimHashes.IgneousRock).tag;
+            // A paused load can precede the duplicants' first scheduled navigation probe.
+            int probes = 0;
+            foreach (var worker in Components.LiveMinionIdentities.Items)
+            {
+                if (worker == null || !StorageBinFixture.InWorld(worker.gameObject, 0, out _)) continue;
+                var navigator = worker.GetComponent<Navigator>();
+                if (navigator == null || !navigator.isActiveAndEnabled || !navigator.reportOccupation) continue;
+                navigator.UpdateProbe(true);
+                probes++;
+            }
+            for (int frame = 0; ; frame++)
+            {
+                RequireSandbox();
+                foreach (var item in LooseSupply(ceramic).Concat(LooseSupply(rock)))
+                    item.GetSMI<ReachabilityMonitor.Instance>()?.UpdateReachability();
+                if (HasSupply(ceramic)) { material = ceramic; break; }
+                if (HasSupply(rock)) { material = rock; break; }
+                if (frame == 120)
+                {
+                    Stage($"supply-timeout probes={probes} {SupplyStatus(ceramic)} {SupplyStatus(rock)}");
+                    throw new InvalidOperationException("No loose 400 kg supply in the world inventory.");
+                }
+                yield return 0;
+            }
+            if (!DiscoveredResources.Instance.IsDiscovered(material)) DiscoveredResources.Instance.Discover(material);
+
+            // ScreenUpdate refreshes ten building definitions at a time, even while paused.
+            Stage("buildable");
+            for (int frame = 0; ; frame++)
+            {
+                RequireSandbox();
+                if (Buildable() && DiscoveredResources.Instance.IsDiscovered(material)) break;
+                if (frame == 120) throw new InvalidOperationException("Insulated Tile did not become buildable.");
+                yield return 0;
+            }
+            Stage("selector");
             menu.CopyBuildingOrder(def, "DEFAULT_FACADE");
             info = menu.ProductInfoScreen;
             panel = info.materialSelectionPanel;
+            Stage("menu-validation");
             RequireMenu();
+            Stage("selector-discovery");
             selector = panel.GetComponentsInChildren<MaterialSelector>(false).Single();
-            foreach (var hash in new[] { SimHashes.Ceramic, SimHashes.IgneousRock })
-            {
-                var tag = ElementLoader.FindElementByHash(hash).tag;
-                if (!selector.ElementToggles.TryGetValue(tag, out var candidate) || candidate == null ||
-                    !candidate.isActiveAndEnabled || !(Available(tag) >= 400)) continue;
-                material = tag;
-                toggle = candidate;
-                break;
-            }
-            if (toggle == null) throw new InvalidOperationException("Need 400 kg of selectable Ceramic or Igneous Rock.");
+            Stage("first-toggle");
+            if (!selector.isActiveAndEnabled || !selector.ElementToggles.TryGetValue(material, out var candidate) ||
+                candidate == null || !candidate.isActiveAndEnabled || !HasSupply(material))
+                throw new InvalidOperationException("Need 400 kg of selectable Ceramic or Igneous Rock.");
+            toggle = candidate;
+            Stage("selection");
             panel.ForceSelectPrimaryTag(material);
             Widget = panel.GetComponent(widgetType);
             // The product can own its shared blueprint target on a different build panel.
             Target = (Component)blueprint.GetValue(null)!;
+            Stage("selection-validation");
             Check();
             yield return 0;
             Facts();
+            Stage("ready");
         }
 
         internal void Check()

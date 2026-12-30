@@ -249,12 +249,54 @@ namespace OniPlayerTests
             RequireReleased();
         }
 
+        // SearchBar.OnSpawn requests focus, which TMP applies on the next LateUpdate.
+        private void ReleaseTileSearch()
+        {
+            Stage = "tile-search-owner";
+            Check();
+            var target = bin!.gameObject.GetSMI<StorageTile.Instance>();
+            var panel = details.GetComponentsInChildren<SingleItemSelectionSideScreen>(false).Single();
+            if (target == null || !panel.isActiveAndEnabled ||
+                !ReferenceEquals(AccessTools.Field(typeof(SingleItemSelectionSideScreen), "CurrentTarget").GetValue(panel), target))
+                throw new InvalidOperationException("The material panel does not own the selected tile.");
+
+            Stage = "tile-search-field";
+            var search = AccessTools.Field(typeof(SingleItemSelectionSideScreenBase), "searchbar").GetValue(panel) as SearchBar;
+            if (search == null || !search.isActiveAndEnabled || !search.transform.IsChildOf(panel.transform))
+                throw new InvalidOperationException("The tile search bar is unavailable.");
+            var input = AccessTools.Field(typeof(SearchBar), "inputField").GetValue(search) as KInputTextField;
+            if (input == null || !input.isActiveAndEnabled || !input.IsInteractable() ||
+                !input.transform.IsChildOf(search.transform))
+                throw new InvalidOperationException("The tile search editor is unavailable.");
+
+            Stage = "tile-search-focus";
+            if (!string.IsNullOrEmpty(input.text) || !string.IsNullOrEmpty(Input.compositionString))
+                throw new InvalidOperationException("The tile search contains input.");
+            if (events.currentSelectedGameObject == null && !input.isFocused && !search.isEditing) return;
+            if (events.currentSelectedGameObject != input.gameObject || !input.isFocused || !search.isEditing)
+                throw new InvalidOperationException("Unexpected focus in the tile editor.");
+
+            Stage = "tile-search-release";
+            events.SetSelectedGameObject(null);
+            Check();
+            if (events.currentSelectedGameObject != null || input.isFocused || search.isEditing)
+                throw new InvalidOperationException("The native tile search did not release focus.");
+        }
+
         private IEnumerable<int> Prepare()
         {
             if (first == null)
             {
                 if (construction == null)
                 {
+                    if (rocket != null)
+                    {
+                        Stage = "tile-preselection";
+                        var selected = events.currentSelectedGameObject;
+                        if (selected != null && (selected.GetComponentInParent<TMP_InputField>() != null ||
+                            selected.GetComponentInParent<UnityEngine.UI.InputField>() != null))
+                            throw new InvalidOperationException("A text editor was already selected before entering the tile panel.");
+                    }
                     Stage = "select-building";
                     selection.Select(selectable!, true);
                     Check();
@@ -272,6 +314,11 @@ namespace OniPlayerTests
                     controller.SnapTo(center, Mathf.Max(5f, controller.minOrthographicSize));
                 }
                 yield return 0;
+                if (rocket != null)
+                {
+                    ReleaseTileSearch();
+                    Stage = "tile-initial";
+                }
                 if (construction != null && (Low != 223 || High != 318 || low.text != "-50" || high.text != "45"))
                     throw new InvalidOperationException("The blueprint editor did not show the configured range.");
                 if (construction == null && rocket == null && (High != 0 || low.text != "" || high.text != ""))

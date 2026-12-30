@@ -18,6 +18,10 @@ namespace OniPlayerTests
         private HoverTextScreen hoverScreen = null!;
         private bool hovering, hoverHeld, cleared;
         private readonly WorkshopFrame hoverFrame = new WorkshopFrame();
+        private readonly HashSet<string> reportedHoverWaits = new HashSet<string>();
+        private string? hoverCandidate;
+        private int candidateFirstRender, candidateRender;
+        private float candidateSince;
 
         private PrimaryElement HotElement()
         {
@@ -67,12 +71,19 @@ namespace OniPlayerTests
                 hoverScreen != HoverTextScreen.Instance || !hoverScreen.isActiveAndEnabled ||
                 Grid.PosToCell(Camera.main.ScreenToWorldPoint(hoverPoint)) != hotCell)
                 throw new InvalidOperationException("The native hover context changed.");
+            Stage = "hover-focus";
+            if (!Application.isFocused) return null;
+            Stage = "hover-render";
+            if (Time.renderedFrameCount <= hoverStart) return null;
+            Stage = "hover-show-ui";
+            if (!selection.ShowHoverUI()) return null;
+            Stage = "hover-selection";
             var target = hot.GetComponent<KSelectable>();
+            if (target == null || selection.hover != target) return null;
+            Stage = "hover-overlay";
             var card = AccessTools.Field(typeof(InterfaceTool), "hoverTextConfiguration").GetValue(selection)
                 as SelectToolHoverTextCard;
-            Stage = "hover-target";
-            if (Time.renderedFrameCount <= hoverStart || !Application.isFocused || !selection.ShowHoverUI() ||
-                target == null || selection.hover != target || card == null ||
+            if (card == null ||
                 !((List<KSelectable>)AccessTools.Field(typeof(SelectToolHoverTextCard), "overlayValidHoverObjects")
                     .GetValue(card)).Contains(target)) return null;
 
@@ -107,7 +118,27 @@ namespace OniPlayerTests
             var result = ReadHotCard();
             string? facts = result?.ToString(Formatting.None);
             if (hoverHeld) hoverFrame.RequireSame(facts ?? throw new InvalidOperationException("Lost the hot card."));
-            else hoverHeld = hoverFrame.Sample(Time.renderedFrameCount, facts);
+            else
+            {
+                int render = Time.renderedFrameCount;
+                float now = Time.realtimeSinceStartup;
+                if (facts == null || facts != hoverCandidate || render > candidateRender + 1)
+                {
+                    hoverCandidate = facts;
+                    candidateFirstRender = render;
+                    candidateSince = now;
+                }
+                candidateRender = render;
+                // Keep the two-render latch empty until the paused native card has settled.
+                if (facts != null && (render == candidateFirstRender || now - candidateSince < 0.75f))
+                {
+                    Stage = "hover-dwell";
+                    facts = null;
+                }
+                if (facts == null && reportedHoverWaits.Add(Stage))
+                    UnityEngine.Debug.Log($"[ONI Player Tests] Media hover pending bin={Stage} render={render}");
+                hoverHeld = hoverFrame.Sample(render, facts);
+            }
             return hoverHeld ? result : null;
         }
 
