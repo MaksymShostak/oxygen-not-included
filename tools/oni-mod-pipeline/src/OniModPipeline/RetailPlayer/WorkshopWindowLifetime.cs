@@ -14,10 +14,12 @@ internal sealed class WorkshopWindowLifetime(WorkshopWindowLifetime.Peer authent
     private Client? bound;
     private Task? cancellation;
     internal CancellationToken Lost => lost.Token;
+    internal string? LossReason { get; private set; }
 
     /// <summary>Accept exactly one stable, usable player window. No size filtering before the ambiguity check.</summary>
     internal Client Observe(Peer peer, IReadOnlyList<Client> visible)
     {
+        string? reason = null;
         if (!Lost.IsCancellationRequested && peer == authenticated && visible.Count == 1)
         {
             var client = visible[0];
@@ -30,8 +32,14 @@ internal sealed class WorkshopWindowLifetime(WorkshopWindowLifetime.Peer authent
                 bound = client;
                 return client;
             }
+            reason = !client.Enabled ? "window-disabled" :
+                client.Minimized || client.Cloaked || client.Owned ? "window-unusable" :
+                client.ProcessId != authenticated.ProcessId || client.Handle == 0 || client.ThreadId == 0 ||
+                bound is { } prior && (prior.Handle != client.Handle || prior.ThreadId != client.ThreadId)
+                    ? "window-identity" : "window-size";
         }
-        Invalidate();
+        Invalidate(reason ?? (Lost.IsCancellationRequested ? null : peer != authenticated ? "player-identity" :
+            visible.Count == 0 ? "window-missing" : "window-ambiguous"));
         throw new InvalidDataException(proofOfConcept
             ? "A single stable player client with positive dimensions is required."
             : "A single stable 16:9 player client of at least 1920x1080 is required.");
@@ -44,14 +52,21 @@ internal sealed class WorkshopWindowLifetime(WorkshopWindowLifetime.Peer authent
         const uint create = 0x8000, destroy = 0x8001, hide = 0x8003, cloaked = 0x8017;
         if (code == dialogStart || (bound?.Handle == handle &&
             (code == minimizeStart || (objectId == 0 && childId == 0 && code is create or destroy or hide or cloaked))))
-            Invalidate();
+            Invalidate(code switch
+            {
+                dialogStart => "native-dialog", minimizeStart => "window-minimized", create => "window-created",
+                destroy => "window-destroyed", hide => "window-hidden", _ => "window-cloaked"
+            });
     }
 
     /// <summary>Signal immediately, without running recorder callbacks on the native message pump.</summary>
-    internal void Invalidate()
+    internal void Invalidate(string? reason = null)
     {
         lock (lost)
+        {
+            LossReason ??= reason;
             cancellation ??= lost.CancelAsync();
+        }
     }
 
     /// <summary>Release after the observer joins and cancellation callbacks finish.</summary>

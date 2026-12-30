@@ -494,12 +494,91 @@ internal sealed partial class RetailAttemptLease
                     if (SmokeWorkspace.Within(attemptDirectory, protectedRoot) || SmokeWorkspace.Within(protectedRoot, attemptDirectory))
                         throw new InvalidDataException("Workshop output overlaps a protected location.");
 
+                async Task LoadAsync(CaptureCommands commands)
+                {
+                    Report("Loading the private colony copy.");
+                    await commands.Dispatch(scene.Load).ConfigureAwait(false);
+                    var held = await Receive("media-held", commands.Capture.Token).ConfigureAwait(false);
+                    commands.Settle(() => { scene.AcceptHeld(held); return scene; });
+                }
+
+                async Task LoadProofAsync()
+                {
+                    // The authenticated Process owns this handle through exit. Loading can replace
+                    // transient windows, but must never replace the peer or leave the active desktop.
+                    string? loss = null;
+                    WorkshopCaptureLifetime? guard = null;
+                    try
+                    {
+                        var handle = player.SafeHandle;
+                        var peer = new WorkshopWindowLifetime.Peer((uint)player.Id,
+                            player.StartTime.ToUniversalTime().ToFileTimeUtc(), (uint)permit.SessionId);
+                        bool Connected()
+                        {
+                            try
+                            {
+                                if (WorkshopMediaWindow.ReadPeer(handle, peer.ProcessId) != peer)
+                                    throw new InvalidDataException("Player identity changed during load.");
+                            }
+                            catch { Interlocked.CompareExchange(ref loss, "player-identity", null); return false; }
+                            try { WorkshopDesktop.RequireVisible(permit.SessionId); }
+                            catch { Interlocked.CompareExchange(ref loss, "desktop-visibility", null); return false; }
+                            if (pipe.IsPeerConnected()) return true;
+                            Interlocked.CompareExchange(ref loss, "peer-disconnected", null);
+                            return false;
+                        }
+                        guard = new WorkshopCaptureLifetime(lifetime.Work, default, Connected,
+                            permit.DeadlineUtc, remaining - Stopwatch.GetElapsedTime(started));
+                        void RequireCurrent()
+                        {
+                            RequirePlayerAndSaves();
+                            output!.RequireCurrent();
+                        }
+                        await LoadAsync(new(this, permit, lifetime, guard, custody, RequireCurrent,
+                            RequirePlayerAndSaves, pipe.SendAsync)).ConfigureAwait(false);
+                        guard.Check();
+                    }
+                    catch (Exception error)
+                    {
+                        try
+                        {
+                            var reason = Volatile.Read(ref loss) ?? (token.IsCancellationRequested ? "caller-cancelled" :
+                                revoked.IsCancellationRequested ? "permit-revoked" :
+                                guard?.Token.IsCancellationRequested == true || error is TimeoutException ? "load-timeout" : "load");
+                            Report($"Workshop load failed ({reason}, {error.GetType().Name}).");
+                        }
+                        catch { /* Preserve the original failure. */ }
+                        throw;
+                    }
+                    finally
+                    {
+                        if (guard != null) await guard.DisposeAsync().ConfigureAwait(false);
+                    }
+                    // A final observer tick racing settlement can still have refused the load.
+                    if (loss != null) throw new InvalidDataException($"Workshop load failed ({loss}).");
+                }
+
                 async Task<WorkshopStillRecorder.Pair> ObserveAsync(WorkshopMediaWindow window)
                 {
                     var capture = new WorkshopCaptureLifetime(lifetime.Work, window.Lost,
                         pipe.IsPeerConnected, permit.DeadlineUtc, remaining - Stopwatch.GetElapsedTime(started));
-                    return await custody.WithCleanupAsync(() => RecordAsync(window, capture),
-                        capture.DisposeAsync).ConfigureAwait(false);
+                    return await custody.WithCleanupAsync(async () =>
+                    {
+                        try { return await RecordAsync(window, capture).ConfigureAwait(false); }
+                        catch (Exception error)
+                        {
+                            // Sample before teardown cancels the observers and recovery can replace the error.
+                            try
+                            {
+                                var reason = window.LossReason ?? (token.IsCancellationRequested ? "caller-cancelled" :
+                                    revoked.IsCancellationRequested ? "permit-revoked" : !pipe.IsPeerConnected() ?
+                                    "peer-disconnected" : capture.Token.IsCancellationRequested ? "capture-timeout" : "capture");
+                                Report($"Workshop capture failed ({reason}, {error.GetType().Name}).");
+                            }
+                            catch { /* Diagnostics must never replace the capture failure. */ }
+                            throw;
+                        }
+                    }, capture.DisposeAsync).ConfigureAwait(false);
                 }
 
                 async Task<WorkshopStillRecorder.Pair> RecordAsync(WorkshopMediaWindow window, WorkshopCaptureLifetime capture)
@@ -512,10 +591,7 @@ internal sealed partial class RetailAttemptLease
 
                     var commands = new CaptureCommands(this, permit, lifetime, capture, custody, RequireCurrent,
                         RequirePlayerAndSaves, pipe.SendAsync);
-                    Report("Loading the private colony copy.");
-                    await commands.Dispatch(scene.Load).ConfigureAwait(false);
-                    var held = await Receive("media-held", capture.Token).ConfigureAwait(false);
-                    commands.Settle(() => { scene.AcceptHeld(held); return scene; });
+                    if (!proofOfConcept) await LoadAsync(commands).ConfigureAwait(false);
 
                     async Task<WorkshopBinEvidence> ViewAsync(Func<Action, object> command)
                     {
@@ -548,6 +624,7 @@ internal sealed partial class RetailAttemptLease
                 WorkshopStillRecorder.Pair pair;
                 try
                 {
+                    if (proofOfConcept) await LoadProofAsync().ConfigureAwait(false);
                     var window = Authorized(() => new WorkshopMediaWindow(player, proofOfConcept));
                     pair = await custody.WithCleanupAsync(() => ObserveAsync(window), () =>
                     {

@@ -205,9 +205,7 @@ namespace OniPlayerTests
                 foreach (int tick in Until(Bind, "the Blueprints temperature controls")) yield return tick;
                 Stage = "initial";
                 // Restore framing after selection, then leave the same native pose untouched for both stills.
-                Vector3 target = bin.transform.position;
-                target.z = camera.transform.position.z;
-                controller.SetTargetPos(target, Mathf.Max(5f, controller.minOrthographicSize), false);
+                controller.SnapTo(bin.transform.position, Mathf.Max(5f, controller.minOrthographicSize));
                 yield return 0;
                 if (High != 0 || low.text != "" || high.text != "")
                     throw new InvalidOperationException("Expected unbounded Blueprints fields.");
@@ -307,6 +305,7 @@ namespace OniPlayerTests
         /// <summary>Call once per WaitForEndOfFrame until false. Continue with Observe throughout each host hold.</summary>
         internal bool Advance()
         {
+            if (first != null && !second) Stage = "hold-context";
             Check();
             if (held) throw new InvalidOperationException("The view is already held for capture.");
             if (second) RequireFirstPose();
@@ -317,6 +316,7 @@ namespace OniPlayerTests
         /// <summary>Fresh facts on every held frame, including before and after the host writes the PNG.</summary>
         internal JObject Observe()
         {
+            Stage = "hold-context";
             Check();
             if (!held) throw new InvalidOperationException("The requested view has not settled.");
             return VerifyHold();
@@ -325,7 +325,9 @@ namespace OniPlayerTests
         private JObject VerifyHold()
         {
             var result = Facts() ?? throw new InvalidOperationException("The camera resumed moving.");
+            Stage = "hold-compare";
             frame.RequireSame(result.ToString(Formatting.None));
+            Stage = "held";
             return result;
         }
 

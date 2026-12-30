@@ -100,6 +100,20 @@ public sealed class WorkshopMediaWindowTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HideThenDestroyPreservesFirstLossReasonAfterRetry(bool proofOfConcept)
+    {
+        using var lifetime = new WorkshopWindowLifetime(Player, proofOfConcept);
+        lifetime.Observe(Player, [Original]);
+        lifetime.OnEvent(0x8003, Original.Handle, 0, 0); // hidden
+        lifetime.OnEvent(0x8001, Original.Handle, 0, 0); // destroyed
+        await Assert.That(() => lifetime.Observe(Player, [Original])).Throws<InvalidDataException>();
+        await Assert.That(lifetime.Lost.IsCancellationRequested).IsTrue();
+        await Assert.That(lifetime.LossReason).IsEqualTo("window-hidden");
+    }
+
+    [Test]
     public async Task TransientPeerDialogInvalidatesEvenAfterDismissal()
     {
         using var lifetime = new WorkshopWindowLifetime(Player);

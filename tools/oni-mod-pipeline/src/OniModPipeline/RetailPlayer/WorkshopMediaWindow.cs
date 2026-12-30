@@ -28,6 +28,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
     internal int Width { get; }
     internal int Height { get; }
     internal CancellationToken Lost { get; }
+    internal string? LossReason => lifetime.LossReason ?? Volatile.Read(ref failure)?.GetType().Name;
 
     /// <summary>Bind only after hooks, queue round trip and a second matching snapshot. Never owns the caller's Process.</summary>
     internal WorkshopMediaWindow(Process authenticatedPlayer, bool proofOfConcept = false)
@@ -41,7 +42,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
 
         player = new((uint)authenticatedPlayer.Id, authenticatedPlayer.StartTime.ToUniversalTime().ToFileTimeUtc(),
             (uint)host.SessionId);
-        if (ReadPeer(authenticatedPlayer.SafeHandle) != player)
+        if (ReadPeer(authenticatedPlayer.SafeHandle, player.ProcessId) != player)
             throw new InvalidDataException("Authenticated process handle does not match the player.");
         lifetime = new(player, proofOfConcept);
         Lost = lifetime.Lost;
@@ -75,7 +76,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
             if (!PostThreadMessageW(thread, CheckMessage, 0, 0))
             {
                 var error = new Win32Exception();
-                lifetime.Invalidate();
+                lifetime.Invalidate("window-check-post");
                 throw error;
             }
             AwaitCheck(check);
@@ -92,7 +93,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
         }
         catch (Exception error)
         {
-            lifetime.Invalidate();
+            lifetime.Invalidate(error is TimeoutException ? "window-check-timeout" : null);
             throw new InvalidDataException("Player window observation failed.", Volatile.Read(ref failure) ?? error);
         }
     }
@@ -114,7 +115,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
         {
             using var process = OpenProcess(0x00101000, false, player.ProcessId); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
             if (process.IsInvalid) throw new Win32Exception();
-            if (ReadPeer(process) != player) throw new InvalidDataException("Player identity changed.");
+            if (ReadPeer(process, player.ProcessId) != player) throw new InvalidDataException("Player identity changed.");
             thread = GetCurrentThreadId();
             PeekMessageW(out _, 0, 0, 0, 0);
             Listen(0x8000, 0x8003); // window create, destroy, show and hide
@@ -153,7 +154,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
         catch (Exception error) { Volatile.Write(ref failure, error); }
         finally
         {
-            lifetime.Invalidate();
+            lifetime.Invalidate(checkingDesktop ? "desktop-visibility" : null);
             foreach (var hook in hooks)
                 if (!UnhookWinEvent(hook)) detachFailed = true;
             GC.KeepAlive(callback);
@@ -161,6 +162,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
     }
 
     private bool rescan;
+    private bool checkingDesktop;
     private nint selected;
 
     /// <summary>Process only whole-window notifications, never letting exceptions cross a native callback.</summary>
@@ -171,7 +173,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
             lifetime.OnEvent(code, hwnd, obj, child);
             if (obj != 0 || child != 0 || hwnd == 0) return;
             if (code == 0x8002 && hwnd != selected && (GetAncestor(hwnd, 2) is var root && (root == 0 || root == hwnd)))
-                lifetime.Invalidate();
+                lifetime.Invalidate("other-top-level-show");
             if (code == 0x800B && hwnd == selected) rescan = true;
         }
         catch (Exception error)
@@ -182,13 +184,13 @@ internal sealed class WorkshopMediaWindow : IDisposable
     }
 
     /// <summary>Read the kernel creation time from the pinned live process and compare its session on each scan.</summary>
-    private Peer ReadPeer(SafeProcessHandle process)
+    internal static Peer ReadPeer(SafeProcessHandle process, uint expectedPid)
     {
-        if (GetProcessId(process) != player.ProcessId ||
+        if (GetProcessId(process) != expectedPid ||
             !GetProcessTimes(process, out long started, out _, out _, out _) ||
-            !ProcessIdToSessionId(player.ProcessId, out uint session)) throw new Win32Exception();
+            !ProcessIdToSessionId(expectedPid, out uint session)) throw new Win32Exception();
         if (WaitForSingleObject(process, 0) != 258) throw new InvalidDataException("Player no longer live.");
-        return new(player.ProcessId, started, session);
+        return new(expectedPid, started, session);
     }
 
     /// <summary>EnumWindows supplies top-level windows. Ignore foreign PIDs before inspecting any window state.</summary>
@@ -218,8 +220,10 @@ internal sealed class WorkshopMediaWindow : IDisposable
         if (!EnumWindows(Visit, 0) && visible.Count < 2)
             throw new InvalidDataException("Cannot enumerate player windows.", error);
         // A visible HWND can survive a disconnect. Recheck before acknowledging any requested or periodic scan.
+        checkingDesktop = true;
         WorkshopDesktop.RequireVisible(checked((int)player.Session));
-        var client = lifetime.Observe(ReadPeer(process), visible);
+        checkingDesktop = false;
+        var client = lifetime.Observe(ReadPeer(process, player.ProcessId), visible);
         selected = client.Handle;
         return client;
     }
