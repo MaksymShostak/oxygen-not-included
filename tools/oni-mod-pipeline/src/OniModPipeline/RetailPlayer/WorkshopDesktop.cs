@@ -11,7 +11,10 @@ internal static class WorkshopDesktop
     private const int SessionInfoEx = 25;
     private const int PrefixLength = 20;
 
-    // Include disconnected and locked sessions. Only an absent session can qualify for recovery.
+    // The x64 level-one prefix is followed by 33 + 21 + 18 WCHARs and alignment to LARGE_INTEGER.
+    private const int LogonTimeOffset = 168;
+
+    // Include disconnected and locked sessions.
     internal static int[] SessionIds()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -32,7 +35,11 @@ internal static class WorkshopDesktop
     private static extern bool WTSEnumerateSessionsW(nint server, int reserved, int version, out nint buffer, out int count);
 
     /// <summary>Require the caller's active, unlocked session to match the expected host or authenticated peer.</summary>
-    internal static void RequireVisible(int expectedSession)
+    internal static void RequireVisible(int expectedSession) => QuerySession(expectedSession, requireVisible: true);
+
+    internal static long LogonTime(int expectedSession) => QuerySession(expectedSession, requireVisible: false);
+
+    private static long QuerySession(int expectedSession, bool requireVisible)
     {
         // Windows 7 and Server 2008 R2 reversed lock semantics. Only the Windows x64 layout is supported here.
         if (!OperatingSystem.IsWindowsVersionAtLeast(6, 2) ||
@@ -50,7 +57,15 @@ internal static class WorkshopDesktop
             // Keep account and station names outside managed memory and diagnostics.
             var prefix = new byte[PrefixLength];
             Marshal.Copy(buffer, prefix, 0, prefix.Length);
-            RequireVisibleSession(expectedSession, prefix);
+            if (requireVisible)
+            {
+                RequireVisibleSession(expectedSession, prefix);
+                return 0;
+            }
+            RequireIdentity(expectedSession, prefix);
+            if (bytes < LogonTimeOffset + sizeof(long))
+                throw new InvalidDataException("Windows returned incomplete logon information.");
+            return Marshal.ReadInt64(buffer, LogonTimeOffset);
         }
         finally
         {
@@ -58,8 +73,10 @@ internal static class WorkshopDesktop
         }
     }
 
-    /// <summary>Validate the WTSINFOEXW level and the first three fields of the aligned x64 level-one union.</summary>
-    internal static void RequireVisibleSession(int expectedSession, ReadOnlySpan<byte> response)
+    internal static long RequireLogonTime(long value) => value > 0 && value <= DateTime.MaxValue.ToFileTimeUtc()
+        ? value : throw new InvalidDataException("Invalid Windows logon time.");
+
+    private static void RequireIdentity(int expectedSession, ReadOnlySpan<byte> response)
     {
         if (response.Length < PrefixLength || BinaryPrimitives.ReadUInt32LittleEndian(response) != 1)
             throw new InvalidDataException("Unsupported Windows session information.");
@@ -67,6 +84,11 @@ internal static class WorkshopDesktop
         // Bytes 4 through 7 are alignment padding. Session zero is reserved for services.
         if (expectedSession <= 0 || BinaryPrimitives.ReadUInt32LittleEndian(response[8..]) != (uint)expectedSession)
             throw new InvalidDataException("Workshop capture requires the same interactive Windows session.");
+    }
+
+    internal static void RequireVisibleSession(int expectedSession, ReadOnlySpan<byte> response)
+    {
+        RequireIdentity(expectedSession, response);
         if (BinaryPrimitives.ReadInt32LittleEndian(response[12..]) != 0 || // WTSActive
             BinaryPrimitives.ReadInt32LittleEndian(response[16..]) != 1)   // WTS_SESSIONSTATE_UNLOCK
             throw new InvalidDataException("Workshop capture requires an active, unlocked Windows session.");

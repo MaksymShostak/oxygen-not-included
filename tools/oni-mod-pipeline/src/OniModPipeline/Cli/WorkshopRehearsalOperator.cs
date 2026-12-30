@@ -45,8 +45,14 @@ internal static class WorkshopRehearsalOperator
         using var movie = film ? new WorkshopMotionRecorder.Pin() : null;
         if (film)
         {
-            remedy("Allow 21 GiB free on the private output drive for the movie, stills and reserve.");
-            WorkshopMotionRecorder.RequireSpace(output.DirectoryPath);
+            remedy(WorkshopMotionRecorder.SpaceRequirement);
+            try { WorkshopMotionRecorder.RequireSpace(output.DirectoryPath); }
+            catch (WorkshopMotionRecorder.SpaceException error)
+            {
+                remedy(error.Message);
+                throw;
+            }
+            progress.WriteLine(WorkshopMotionRecorder.SpaceRequirement + " The movie may grow to 12 GiB if space permits. Recording stops on reserve pressure or excess output.");
             progress.WriteLine("Recording one silent 1920x1080 FFV1 movie from before the bin edit through hot Dirt delivery.");
         }
         remedy("Close ONI in every session and check the profile lease and private backup storage.");
@@ -155,11 +161,19 @@ internal static class WorkshopRehearsalOperator
         }
     }
 
-    internal static string RecoveryFailure(string id, Exception error, bool preserveCounter = false)
+    internal static string RecoveryFailure(string id, Exception error, bool preserveCounter = false,
+        bool confirmPriorLogonEnded = false)
     {
         const string prefix = "Inspect protected files: ";
         string detail = "Check the registered attempt, original Steam session and protected files.";
-        if (error is InvalidDataException && error.Message.StartsWith(prefix, StringComparison.Ordinal))
+        if (error is InvalidDataException { Message: RetailAttemptLease.MediaRecovery.LogonChanged })
+        {
+            detail = "The Windows logon changed. Only use the following command after confirming the original " +
+                "Windows session signed out. Disconnecting is insufficient. Reopen the registered Steam client " +
+                "under the same account.";
+            confirmPriorLogonEnded = true;
+        }
+        else if (error is InvalidDataException && error.Message.StartsWith(prefix, StringComparison.Ordinal))
         {
             var surfaces = error.Message[prefix.Length..].Split(", ").Select(name => name switch
             {
@@ -169,8 +183,7 @@ internal static class WorkshopRehearsalOperator
             }).Distinct().ToArray();
             detail = $"Inspect {string.Join(", ", surfaces)}.";
             if (surfaces.Contains("Steam session"))
-                detail += " If the original Windows session ended, reopen the registered Steam client under the same account " +
-                    "and add --confirm-prior-logon-ended. A disconnected session must first be signed out.";
+                detail += " Check the registered Steam client under the same account in the current Windows session.";
             if (!preserveCounter && surfaces.Any(name => name is "Preferences" or "display" or "display restore"))
                 detail += " For a windowed 1080p attempt, use --confirm-1080p-session-changes only for deferred " +
                     "Preferences still marked Applied or a display change you have confirmed belongs to this rehearsal. " +
@@ -183,6 +196,7 @@ internal static class WorkshopRehearsalOperator
                 "Retry only when the accepted ints.NextUniqueID is the sole difference and any display change belongs to this rehearsal.";
         return $"Reconciliation incomplete. {detail} Preserve backups and saves. Only after all ONI sessions close, " +
             $"Steam has no pending launch and recording has ended, run capture-workshop-media reconcile-blueprints --shared-profile-workshop-media " +
-            $"--reconcile-attempt {id} --confirm-no-pending-steam-launch-and-recorder-finished";
+            $"--reconcile-attempt {id} --confirm-no-pending-steam-launch-and-recorder-finished" +
+            (confirmPriorLogonEnded ? " --confirm-prior-logon-ended" : "");
     }
 }

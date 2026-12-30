@@ -12,6 +12,11 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
     private const long GiB = 1L << 30;
     private const long MovieLimit = 12 * GiB;
     private const long Reserve = 8 * GiB;
+    private const long Stills = GiB;
+    // The measured 1080p haul used 710,749,798 bytes. Admit roughly three such takes.
+    private const long NominalMovie = 2 * GiB;
+    internal const string SpaceRequirement = "Allow at least 11 GiB free on the private output drive before launch and after ONI loads (2 GiB movie, 1 GiB stills, 8 GiB reserve).";
+    internal sealed class SpaceException(string message) : IOException(message) { }
     private static readonly TimeSpan Startup = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan Stall = TimeSpan.FromSeconds(5);
 
@@ -59,10 +64,21 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
         public void Dispose() => file?.Dispose();
     }
 
-    internal static void RequireSpace(string root)
+    internal static long RequireSpace(string root) =>
+        MovieBudget(new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace);
+
+    internal static long MovieBudget(long available)
     {
-        if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < MovieLimit + Reserve + GiB)
-            throw new IOException("Workshop motion requires at least 21 GiB available.");
+        if (available < Reserve + Stills + NominalMovie)
+            throw new SpaceException($"Only {available:N0} bytes available. " + SpaceRequirement);
+        return Math.Min(MovieLimit, available - Reserve - Stills);
+    }
+
+    internal static void RequireReserve(long available)
+    {
+        // Leave 256 MiB for concurrent stills and writes between free-space observations.
+        if (available < Reserve + GiB / 4)
+            throw new SpaceException($"Workshop motion stopped with {available:N0} bytes free to protect the 8 GiB reserve. Free more space on the private output drive before retrying.");
     }
 
     internal static string[] CaptureArguments(ulong handle)
@@ -80,10 +96,10 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
     {
         if (window.Width != 1920 || window.Height != 1080)
             throw new InvalidDataException("Expected native 1920 by 1080 workshop motion.");
-        RequireSpace(root);
+        long budget = RequireSpace(root);
         var start = WorkshopMediaChild.StartInfo(encoder, CaptureArguments(window.Handle), commands.Capture.Token);
         start.RedirectStandardInput = true;
-        var recorder = new WorkshopMotionRecorder(encoder, probe, start, root, commands);
+        var recorder = new WorkshopMotionRecorder(encoder, probe, start, root, commands, budget);
         try
         {
             await recorder.WaitForFramesAsync(1);
@@ -97,7 +113,7 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
         }
     }
 
-    private WorkshopMotionRecorder(string encoder, string probe, ProcessStartInfo start, string root, CaptureCommands commands)
+    private WorkshopMotionRecorder(string encoder, string probe, ProcessStartInfo start, string root, CaptureCommands commands, long budget)
     {
         this.encoder = encoder;
         this.probe = probe;
@@ -105,31 +121,32 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
         output = commands.ReserveOutput(Path.Combine(root, FileName));
         process = new Process { StartInfo = start };
         stop = CancellationTokenSource.CreateLinkedTokenSource(commands.Capture.Token);
-        drain = RecordAsync();
+        drain = RecordAsync(budget);
     }
 
-    private async Task RecordAsync()
+    private async Task RecordAsync(long budget)
     {
         using var peer = new WorkshopMediaChild.WindowsPeer(process);
         using var status = new MemoryStream();
         var drive = new DriveInfo(Path.GetPathRoot(output.Name)!);
-        long checkedAt = 0;
+        long checkedAt = 0, checkedBytes = 0;
         int offset = 0, scanned = 0;
         commands.StartRecorder(() =>
         {
             started = Stopwatch.GetTimestamp();
             return process.Start();
         });
-        await WorkshopMediaChild.DrainAsync(peer, output, MovieLimit, status, 1 << 20, stop.Token, commands.Custody, Observe);
+        await WorkshopMediaChild.DrainAsync(peer, output, budget, status, 1 << 20, stop.Token, commands.Custody, Observe);
         if (requested == 0 || offset != status.Length) throw new InvalidDataException("Unexpected end of workshop recording.");
         progress.RequireEnd(output.Length);
 
         void Observe()
         {
-            if (checkedAt == 0 || Stopwatch.GetElapsedTime(checkedAt) >= TimeSpan.FromSeconds(1))
+            if (checkedAt == 0 || output.Position - checkedBytes >= (64L << 20) ||
+                Stopwatch.GetElapsedTime(checkedAt) >= TimeSpan.FromSeconds(1))
             {
-                if (drive.AvailableFreeSpace < Reserve + MovieLimit - output.Position)
-                    throw new IOException("Insufficient space to preserve the workshop recording reserve.");
+                RequireReserve(drive.AvailableFreeSpace);
+                checkedBytes = output.Position;
                 checkedAt = Stopwatch.GetTimestamp();
             }
             byte[] data = status.GetBuffer();
@@ -200,6 +217,7 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
         commands.Capture.Check();
         output.Flush(true);
         string path = output.Name;
+        RequireReserve(new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace);
         var stamp = await WorkshopMotionReadback.StampAsync(output, commands.Capture.Token);
         output.Dispose();
         commands.Capture.Check();

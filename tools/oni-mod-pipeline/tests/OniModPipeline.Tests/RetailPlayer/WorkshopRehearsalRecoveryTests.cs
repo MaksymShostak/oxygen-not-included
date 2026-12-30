@@ -9,6 +9,18 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 public sealed partial class WorkshopMediaLocalPairTests
 {
     [Test]
+    public async Task ReusedSessionNumberRequiresANewLogonAndExplicitConfirmation()
+    {
+        await Assert.That(Recovery.RecoverySession(2, 2, true, false, () => [2], 100, 100)).IsEqualTo(2);
+        await Assert.That(() => Recovery.RecoverySession(2, 2, true, true, () => [2], 100, 100)).Throws<InvalidOperationException>();
+        await Assert.That(() => Recovery.RecoverySession(2, 2, true, false, () => [2], 100, 200)).Throws<InvalidDataException>();
+        await Assert.That(() => Recovery.RecoverySession(2, 2, true, true, () => [2], 100, 0)).Throws<InvalidDataException>();
+        await Assert.That(() => Recovery.RecoverySession(2, 2, true, true, () => [1], 100, 200)).Throws<InvalidDataException>();
+        await Assert.That(Recovery.RecoverySession(2, 2, true, true, () => [2], 100, 200)).IsEqualTo(2);
+        await Assert.That(() => Recovery.RecoverySession(2, 3, true, true, () => [2, 3], 100, 200)).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task ChangedSessionRequiresConfirmedResumeAndAnAbsentPriorLogon()
     {
         await Assert.That(Recovery.RecoverySession(2, 2, true, false, () => throw new InvalidOperationException())).IsEqualTo(2);
@@ -41,6 +53,7 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Arguments("counter-drift")]
     [Arguments("counter-replaced")]
     [Arguments("restart")]
+    [Arguments("reused-session")]
     [Arguments("merged")]
     [Arguments("wrong-hash")]
     [Arguments("lost-choice")]
@@ -89,7 +102,7 @@ public sealed partial class WorkshopMediaLocalPairTests
             {
                 if (preparing && scenario == "cancel-rescan") preparation.Cancel();
                 return path == steam && running;
-            });
+            }) { LogonTime = _ => 100 };
         const string numerator = "Screenmanager Native RefreshRate Numerator_h4243137005";
         const string denominator = "Screenmanager Native RefreshRate Denominator_h3121420550";
         WorkshopMediaDisplay.Value[] Fraction(int n, int d) =>
@@ -259,6 +272,7 @@ public sealed partial class WorkshopMediaLocalPairTests
                 string revision = record.RootElement.GetProperty("inventorySha256").GetString()!;
                 using var journal = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(copy)!, "media", revision + ".json")));
                 var binding = journal.RootElement.GetProperty("Rehearsal");
+                await Assert.That(binding.GetProperty("LogonTime").GetInt64()).IsEqualTo(100L);
                 using var snapshot = JsonDocument.Parse(binding.GetProperty("DisplayBytes").GetBytesFromBase64());
                 await Assert.That(snapshot.RootElement.GetProperty("AttemptId").GetString()).IsEqualTo(id);
                 await Assert.That(binding.GetProperty("SaveDigest").GetString()).IsEqualTo(plan.SaveDigest);
@@ -412,6 +426,17 @@ public sealed partial class WorkshopMediaLocalPairTests
             }
             using var resumed = Recovery.Resume(paths, id, static () => { });
             await Assert.That(() => resumed.Reconcile(key => new(key, true, true, true, true))).Throws<InvalidOperationException>();
+            if (scenario == "reused-session")
+            {
+                var newLogon = profile with { LogonTime = _ => 200 };
+                string journal = File.ReadAllText(registration);
+                await Assert.That(() => resumed.ReconcileRehearsal(newLogon, display)).Throws<InvalidDataException>();
+                await Assert.That(File.ReadAllText(registration)).IsEqualTo(journal);
+                await Assert.That(File.ReadAllText(prefs)).Contains(copy);
+                await Assert.That(File.ReadAllBytes(registry).SequenceEqual(plan.Activation.After)).IsTrue();
+                pair.RequireSelected();
+                return;
+            }
             int before = reads;
             // The first recovery display read follows the initial save inventory check.
             addHistory = scenario == "history-before-idle";

@@ -16,6 +16,8 @@ internal sealed record WorkshopMediaInputs(RetailPlayerInputs Sources, RetailAcc
 internal sealed record WorkshopMediaProfile(RetailProfilePaths Paths, GameInstallationCandidateSource Installations,
     Func<string, bool> CheckSession)
 {
+    internal Func<int, long> LogonTime { get; init; } = WorkshopDesktop.LogonTime;
+
     internal static WorkshopMediaProfile Current()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();

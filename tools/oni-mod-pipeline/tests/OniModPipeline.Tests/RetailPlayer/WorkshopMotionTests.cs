@@ -6,6 +6,27 @@ namespace MaksymShostak.OniModPipeline.Tests.RetailPlayer;
 
 public sealed class WorkshopMotionTests
 {
+    private const long GiB = 1L << 30;
+
+    [Test]
+    public async Task MovieBudgetUsesFreeSpaceAfterLoadAndNeverExceedsTwelveGiB()
+    {
+        await Assert.That(Recorder.MovieBudget(30 * GiB)).IsEqualTo(12 * GiB);
+        long afterLoad = 203 * GiB / 10;
+        await Assert.That(Recorder.MovieBudget(afterLoad)).IsEqualTo(afterLoad - 9 * GiB);
+        await Assert.That(Recorder.MovieBudget(11 * GiB)).IsEqualTo(2 * GiB);
+        await Assert.That(() => Recorder.MovieBudget(11 * GiB - 1)).Throws<Recorder.SpaceException>();
+    }
+
+    [Test]
+    public async Task DrainProtectsTheReserveWithoutReservingTheMaximumMovie()
+    {
+        Recorder.RequireReserve(11 * GiB - 710_749_798);
+        Recorder.RequireReserve(8 * GiB + GiB / 4);
+        await Assert.That(() => Recorder.RequireReserve(8 * GiB + GiB / 4 - 1)).Throws<Recorder.SpaceException>();
+        await Assert.That(() => Recorder.RequireReserve(8 * GiB - 1)).Throws<Recorder.SpaceException>();
+    }
+
     [Test]
     public async Task CaptureUsesOnlyTheSelectedWindowAndSilentLosslessVideo()
     {

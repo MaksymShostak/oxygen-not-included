@@ -247,6 +247,29 @@ public sealed class WorkshopMediaInputTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
+    public async Task Reconcile_OnlyChangedLogonRequiresSignOutConfirmation(bool changed)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = new RootCommand();
+        root.Subcommands.Add(WorkshopMediaCommand.Create(() => throw new InvalidDataException(changed
+            ? RetailAttemptLease.MediaRecovery.LogonChanged : "Inspect protected files: Steam session")));
+        string id = Guid.NewGuid().ToString("N");
+        var result = await DiagnoseCommandTests.InvokeAsync(root,
+            ["capture-workshop-media", "reconcile-blueprints", "--shared-profile-workshop-media",
+             "--confirm-no-pending-steam-launch-and-recorder-finished", "--reconcile-attempt", id]);
+
+        await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.EnvironmentUnavailable);
+        await Assert.That(result.StandardError.Contains("--confirm-prior-logon-ended", StringComparison.Ordinal)).IsEqualTo(changed);
+        if (!changed) return;
+        await Assert.That(result.StandardError).Contains("signed out");
+        await Assert.That(result.StandardError).Contains("Disconnecting is insufficient");
+        await Assert.That(result.StandardError).Contains($"--reconcile-attempt {id} " +
+            "--confirm-no-pending-steam-launch-and-recorder-finished --confirm-prior-logon-ended");
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
     public async Task Reconcile_PreferenceConflictMatchesRetryMode(bool preserveCounter)
     {
         if (!OperatingSystem.IsWindows()) return;

@@ -17,7 +17,8 @@ internal sealed partial class RetailAttemptLease
             string DisplayDigest, string RegistryDigest, string PreferencesDigest,
             [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Windowed1080p = false,
             [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ConstructionOptionsDigest = null,
-            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RefreshIntermediateDigest = null);
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RefreshIntermediateDigest = null,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LogonTime = null);
 
         internal string RehearsalLogPath => Path.Combine(root, "Player.log");
         private string CopyPath => Path.Combine(paths.LeaseRoot, "attempts", AttemptId, "colony.sav");
@@ -87,6 +88,7 @@ internal sealed partial class RetailAttemptLease
             if (MediaFileStamp.Inspect(selection.Manifest)?.Sha256.ToLowerInvariant() != inputs.Candidate.FixtureManifestSha256)
                 throw new InvalidDataException("Rehearsal fixture policy changed.");
             RequireSession(profile, inputs.Player, plan.Steam, session);
+            long logonTime = WorkshopDesktop.RequireLogonTime(profile.LogonTime(session));
             saves.RequireHeld(paths, selection.CloudStore, plan.SaveDigest, token);
             Verify(rows, staged: false);
             plan.Pair.RequireOriginal(token);
@@ -128,7 +130,7 @@ internal sealed partial class RetailAttemptLease
                 inputs.CompanionBundle, inputs.CompanionSha256, selection.Recorder, selection.Destination,
                 selection.CloudStore, plan.SaveDigest, snapshot.Bytes, snapshot.Sha256,
                 MediaFileStamp.Hash(activation.After), MediaFileStamp.Hash(selected), windowed1080p,
-                options == null ? null : MediaFileStamp.Hash(options));
+                options == null ? null : MediaFileStamp.Hash(options), LogonTime: logonTime);
             Publish(rows with { Preparing = null, Rehearsal = binding });
             void RequireCurrent()
             {
@@ -232,18 +234,24 @@ internal sealed partial class RetailAttemptLease
             if (!WorkshopWindowPreferences.MatchesExit(staged, observed, binding.Fixture)) throw new InvalidDataException();
         }
 
-        internal static int RecoverySession(int prior, int current, bool resumed, bool confirmed, Func<int[]> sessionIds)
+        internal const string LogonChanged = "The original Windows logon is no longer current.";
+
+        internal static int RecoverySession(int prior, int current, bool resumed, bool confirmed, Func<int[]> sessionIds,
+            long? priorLogon = null, long? currentLogon = null)
         {
+            bool changed = prior != current;
+            if (priorLogon is long saved)
+                changed |= WorkshopDesktop.RequireLogonTime(saved) != WorkshopDesktop.RequireLogonTime(currentLogon ?? 0);
             if (!confirmed)
             {
-                if (prior != current) throw new InvalidDataException("Rehearsal session changed.");
+                if (changed) throw new InvalidDataException(LogonChanged);
                 return current;
             }
-            if (!resumed || prior <= 0 || current <= 0 || prior == current)
-                throw new InvalidOperationException("Expected a resumed rehearsal from another Windows session.");
+            if (!resumed || prior <= 0 || current <= 0 || !changed)
+                throw new InvalidOperationException("Expected a resumed rehearsal from another Windows logon.");
             var sessions = sessionIds();
-            if (sessions.Contains(prior) || !sessions.Contains(current))
-                throw new InvalidDataException("The prior Windows session must have ended.");
+            if (!sessions.Contains(current) || (prior != current && sessions.Contains(prior)))
+                throw new InvalidDataException(LogonChanged);
             return current;
         }
 
@@ -255,12 +263,10 @@ internal sealed partial class RetailAttemptLease
                 throw new InvalidOperationException("No matching rehearsal obligation.");
             RequireSettledForRestore();
             using var host = Process.GetCurrentProcess();
+            long? recoveryLogon = null;
             // Same-session Steam conflicts still allow independent restoration of verified rows.
-            if (confirmPriorLogonEnded || (rows.Rehearsal is { } recorded && recorded.Session != host.SessionId))
-            {
-                if (rows.Rehearsal is not { } prior) throw new InvalidOperationException("Missing rehearsal session.");
-                CheckRecoverySession(prior);
-            }
+            if (rows.Rehearsal is { } prior) CheckRecoverySession(prior, entering: true);
+            else if (confirmPriorLogonEnded) throw new InvalidOperationException("Missing rehearsal session.");
             canPrepare = false;
             requirePrepared = null;
             bool allowWindowExit = rows.Rehearsal is { Windowed1080p: true } &&
@@ -316,11 +322,18 @@ internal sealed partial class RetailAttemptLease
             finally { resumed?.Dispose(); }
 
             void CheckDisplay() => display.RequireBaseline(AttemptId, binding.DisplayBytes, binding.DisplayDigest);
-            void CheckRecoverySession(RehearsalBinding context)
+            void CheckRecoverySession(RehearsalBinding context, bool entering = false)
             {
+                if (context.LogonTime.HasValue || confirmPriorLogonEnded)
+                {
+                    long current = WorkshopDesktop.RequireLogonTime(profile.LogonTime(host.SessionId));
+                    if (entering) recoveryLogon = current;
+                    else if (current != recoveryLogon) throw new InvalidDataException(LogonChanged);
+                }
                 int session = RecoverySession(context.Session, host.SessionId, resumedAttempt,
-                    confirmPriorLogonEnded, WorkshopDesktop.SessionIds);
-                RequireSession(profile, context.Player, context.Steam, session);
+                    confirmPriorLogonEnded, WorkshopDesktop.SessionIds, context.LogonTime, recoveryLogon);
+                if (!entering || confirmPriorLogonEnded)
+                    RequireSession(profile, context.Player, context.Steam, session);
             }
             void Check(string surface, Action verify)
             {

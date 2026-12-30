@@ -100,7 +100,8 @@ internal static class WorkshopMediaCommand
             Description = "Capture the private 02 Dirt delivery and verify the hot haul after Clear." };
         command.Options.Add(haul);
         var film = new Option<bool>("--film") { Arity = ArgumentArity.Zero,
-            Description = "Record the private haul as one silent 1920x1080 FFV1 movie alongside the stills." };
+            Description = "Record the private haul as one silent 1920x1080 FFV1 movie alongside the stills. " +
+                WorkshopMotionRecorder.SpaceRequirement };
         command.Options.Add(film);
         var rocket = AddRocket(command);
         var construction = new Option<bool>("--construction") { Arity = ArgumentArity.Zero,
@@ -268,11 +269,11 @@ internal static class WorkshopMediaCommand
             }
             catch (Exception error)
             {
-                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error, preserveCounter: accepted != null) +
+                console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error, preserveCounter: accepted != null,
+                    confirmPriorLogonEnded: result.GetValue(ended)) +
                     (sha != null ? " --restored-registry-sha256 " + sha : "") +
                     (accepted != null ? " --accept-current-next-unique-id " + accepted : "") +
-                    (confirmed ? " --confirm-1080p-session-changes" : "") +
-                    (result.GetValue(ended) ? " --confirm-prior-logon-ended" : ""));
+                    (confirmed ? " --confirm-1080p-session-changes" : ""));
                 return (int)PipelineExitCode.EnvironmentUnavailable;
             }
         });

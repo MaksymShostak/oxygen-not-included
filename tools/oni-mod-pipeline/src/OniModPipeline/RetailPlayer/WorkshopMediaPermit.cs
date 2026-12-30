@@ -611,6 +611,7 @@ internal sealed partial class RetailAttemptLease
                                     revoked.IsCancellationRequested ? "permit-revoked" : !pipe.IsPeerConnected() ?
                                     "peer-disconnected" : capture.Token.IsCancellationRequested ? "capture-timeout" : "capture");
                                 Report($"Workshop capture failed ({reason}, {error.GetType().Name}).");
+                                if (error is WorkshopMotionRecorder.SpaceException space) Report(space.Message);
                             }
                             catch { /* Diagnostics must never replace the capture failure. */ }
                             throw;
