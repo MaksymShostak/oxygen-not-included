@@ -5,7 +5,7 @@ It is suitable for a newly started disposable QA colony.
 A midgame economy, a rocket and a prepared delivery errand are unnecessary for this check.
 The separate Storage Bin scenario in the implementation plan needs a reachable Duplicant, a bin and two stacks of the same material at different temperatures.
 A smoke result establishes loading and simulation progress only.
-[Gameplay qualification plan](../../../docs/plans/2026-11-30-oni-retail-player-automation.md) · [Release acceptance procedure](preparing-releases.md#record-acceptance-exactly-once)
+[Gameplay qualification plan](../../../docs/plans/2026-11-30-oni-retail-player-automation.md) · [Release acceptance procedure](preparing-releases.md#record-acceptance-exactly-once) · [Private Workshop captures](#capture-private-workshop-media)
 
 ## Check Moono pickup compatibility in a private Steam player
 
@@ -84,6 +84,186 @@ During an authorized load the companion can acknowledge that notice when the sin
 Other differences and dialogs require separate operator review.
 Hidden screens can remain in ONI's screen stack after a load.
 The smoke checks the same active-screen predicate used for keyboard input and leaves unrelated visible screens and pause owners under game control.
+
+## Capture private Workshop media
+
+Use `capture-workshop-media` for the [Supercooled production brief](../../../mods/delivery-temperature-limit-supercooled/workshop-image-production-brief.md).
+The default editor set takes three launches.
+Capture the film and matching stills together, then the rocket cabin and the construction picker separately.
+Repeat just the affected take after recovery.
+These rehearsals use the active Windows account and produce private evidence only.
+They cannot satisfy retail acceptance or publish a Workshop update.
+
+### Prepare the shared account
+
+1. Get the account owner's agreement to the temporary changes below.
+   Use an unlocked Windows x64 desktop, the registered Steam client, the supported ONI build `766861` and the fixture DLC.
+   Use English and Celsius, close ONI in every session and leave Steam and Cloud settings unchanged.
+2. From the repository root, use the [pipeline from this checkout](setting-up-a-checkout.md#choose-an-invocation-form).
+   Follow [the input and companion build steps](#select-inputs-and-build-the-qa-companion) through computing `$qaDigest`.
+   Keep `$candidate`, `$releaseDigest`, `$game`, `$bundle` and `$qaDigest` for the selected build.
+   Skip the smoke-specific provisioning and launch steps.
+3. Identify the **existing** Local product and companion registered in ONI.
+   Set `$priorCandidate` and `$priorDigest` from the original candidate with its verified Local installation receipt.
+   Set `$priorBundle` and `$priorQaDigest` from an independent copy of the original companion bundle and its DLL digest.
+   The installed folders cannot serve as their own evidence.
+   Preserve an unknown installation and stop if its originals cannot be verified.
+4. Set `$recorder` to the physical directory containing both `ffmpeg.exe` and `ffprobe.exe` from `9.1-full_build-www.gyan.dev`.
+   Compare both SHA-256 values with the [recorder's pinned hashes](../src/OniModPipeline/RetailPlayer/WorkshopStillRecorder.cs).
+   Even stills require the exact pair.
+   For film, allow at least 11 GiB free before launch and after loading.
+   The recorder reserves 8 GiB and limits the movie to at most 12 GiB.
+5. Set `$mediaParent` to an existing private, unsynchronized directory.
+   Keep it outside Git, the game, profile, candidates, recorder and input trees.
+   Use absolute local Windows paths with backslashes.
+   If the cloud save folder is a symbolic link, verify its physical target independently.
+   Set `$cloudStore` to that directory for read-only save checks.
+   Otherwise set `$cloudStore = $null`.
+
+### Select and inspect one take
+
+Run these blocks in the same PowerShell session.
+Choose `film` for the complete delivery sequence, `haul` for the same proof without a movie or `cover` for just the cover and controls.
+Choose `rocket` for 03 or `construction` for 04.
+The [fixture manifest](../../../tests/fixtures/retail-player/manifest.json) must match the candidate.
+
+```powershell
+$take = 'film'
+$scene = switch ($take) {
+    'film'         { '--cold-room', '--haul', '--film' }
+    'haul'         { '--cold-room', '--haul' }
+    'cover'        { '--cold-room' }
+    'rocket'       { '--rocket' }
+    'construction' { '--construction' }
+    default        { throw 'Select one named take.' }
+}
+$scene = @($scene)
+$fixtureId = 'blueprints-delivery'
+$inspect = @()
+if ($take -eq 'rocket') {
+    $fixtureId = 'proto-current'
+    $inspect = @('--rocket')
+}
+$manifest = (Resolve-Path -LiteralPath 'tests/fixtures/retail-player/manifest.json').Path
+$fixtures = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).fixtures
+$fixture = $fixtures | Where-Object id -eq $fixtureId
+$source = @(
+    '--candidate', $candidate, '--candidate-digest', $releaseDigest,
+    '--release-fixture-manifest', $manifest,
+    '--fixture', (Join-Path (Split-Path $manifest) $fixture.file), '--fixture-sha256', $fixture.sha256,
+    '--game-directory', $game, '--companion-directory', $bundle, '--companion-sha256', $qaDigest
+)
+oni-mod-pipeline capture-workshop-media inspect-inputs @source @inspect
+if ($LASTEXITCODE -ne 0) { throw 'Check the candidate, game, fixture and companion.' }
+```
+
+Check the printed fixture ID and digests before continuing.
+For Blueprints, `oni-mod-pipeline capture-workshop-media inspect-profile @source --shared-profile-workshop-media` gives a separate, private inventory against the selected build.
+An older installed pair can differ from that build.
+The rehearsal checks the installed files against the **prior** sources before proposing any replacements.
+
+```powershell
+$results = Join-Path $mediaParent ("$take-" + [guid]::NewGuid().ToString('N'))
+$rehearsal = @(
+    '--shared-profile-workshop-media',
+    '--prior-candidate', $priorCandidate, '--prior-candidate-digest', $priorDigest,
+    '--prior-companion-directory', $priorBundle, '--prior-companion-sha256', $priorQaDigest,
+    '--recorder-directory', $recorder, '--results-directory', $results
+)
+if ($cloudStore) { $rehearsal += @('--cloud-save-store', $cloudStore) }
+if ($take -ne 'rocket') {
+    oni-mod-pipeline capture-workshop-media rehearse-blueprints @source @rehearsal
+    if ($LASTEXITCODE -ne 0) { throw 'Resolve the preflight failure before capture.' }
+}
+```
+
+The Blueprints preflight scans saves and history and reports proposed changes without staging, backing up or launching.
+Allow several minutes and keep its output private.
+For the rocket, use only the separate input check above.
+Its full profile checks run inside the live command before staging.
+
+### Start the selected capture
+
+Review the proposed changes with the owner before running this block.
+The runner backs up the affected files and temporarily updates the verified Local pair in place.
+It enables only that pair for Spaced Out and points the active save preference at a private copy.
+It requests a windowed 1920 × 1080 session, required for film and rocket.
+Construction temporarily enables limits at 223–318 K before startup.
+The companion then sets the picker to **At least −50 °C** and **Below 20 °C**.
+The runner restores the original settings file or its absence after exit.
+Leave the new results directory absent for the runner to create.
+
+```powershell
+oni-mod-pipeline capture-workshop-media rehearse-blueprints @source @rehearsal @scene --capture --proof-of-concept --windowed-1080p
+if ($LASTEXITCODE -ne 0) { throw 'Keep the attempt ID and check the recovery message.' }
+```
+
+Record the printed attempt ID.
+Keep the game visible and the desktop unlocked, and let the companion control the camera, edits, pauses and quit.
+Stop for unexpected dialogs or profile changes.
+The delivery take rebuilds the room in memory on a fresh Blueprints copy while paused.
+There is no standalone pre-haul save to resume.
+The rocket uses Proto and construction uses a separate Blueprints copy.
+
+### Verify the take and select originals
+
+Require a successful command and a fresh `result.json` in `$results`.
+Match `result.attemptId`, the source digests and `kind` to this take.
+Require `profileReconciled` to be true and inspect `result.colony.exitCode` and `shutdownFault`.
+Retain any recognized Unity shutdown exception with the private proof.
+Never infer success from a PNG or a partial movie alone.
+
+| Take                | Files in the results directory | Names for copies in the editor folder                       |
+| ------------------- | ------------------------------ | ----------------------------------------------------------- |
+| Cover, haul or film | `scene.png`, `after.png`       | `cover-source.png`, `01-controls.png`                       |
+| Haul or film        | `02-delivery.png`              | Keep this name and the matching 01 from this take.          |
+| Film                | `delivery-uncut.mkv`           | Keep the original name and the three stills from this take. |
+| Rocket              | `after.png`                    | `03-rocket.png`                                             |
+| Construction        | `after.png`                    | `04-construction.png`                                       |
+
+Use `result.colony.imageRoles` to distinguish the files.
+`before.png` shows an intermediate edit.
+For 03 and 04, `scene.png` provides context only.
+Check the original pixels against the [shot requirements](../../../mods/delivery-temperature-limit-supercooled/workshop-image-production-brief.md#asset-briefs).
+Compare each copy's size and SHA-256 with the corresponding `result.stills` entry's `size` and `stamp.sha256`.
+For film, compare `result.colony.hauls` with the fully decoded recording.
+Record [presentation times](../../../mods/delivery-temperature-limit-supercooled/workshop-image-production-brief.md#delivery-film) for the edits, pickups, deposits, hot tooltip and Clear, including visible gaps.
+The internal rejection decision and the later visible tooltip are separate observations.
+
+Prepare the editor folder separately with the selected originals, source identities, digests and event notes.
+Keep private logs, receipts, backups, paths and saves out of it.
+Retain the previous set until the replacement passes review and recovery.
+For a retake, repeat selection and preflight with a fresh destination.
+
+### Recover an interrupted Workshop attempt
+
+The runner normally restores the account after ONI exits.
+If it reports incomplete reconciliation, preserve backups, saves and both installations.
+Wait for all ONI sessions to close normally, confirm Steam has no pending launch and confirm recording has ended.
+Use the registered Steam client under the original account.
+Set `$attemptId` to the exact printed 32-character lowercase ID.
+
+```powershell
+oni-mod-pipeline capture-workshop-media reconcile-blueprints --shared-profile-workshop-media --reconcile-attempt $attemptId --confirm-no-pending-steam-launch-and-recorder-finished
+```
+
+This command restores one registered attempt without launching ONI.
+Use additional flags only for a verified condition identified during recovery.
+
+- If the Windows logon changed, add `--confirm-prior-logon-ended` only after confirming the old session signed out.
+  Disconnecting or locking it is insufficient.
+- For deferred 1080p session changes, use `--confirm-1080p-session-changes` only after verifying ownership of every change being restored.
+  Preserve unfamiliar edits and follow the reported recovery state.
+- The owner may accept a changed `ints.NextUniqueID` as the only preference difference after a 1080p take.
+  In that case, pass `--confirm-1080p-session-changes` and `--accept-current-next-unique-id` together.
+  Supply the exact positive decimal counter value without leading zeros.
+  This verifies the counter without rewriting the preferences.
+- If Steam changed the mod list, preserve unrelated updates.
+  After authorized manual reconciliation of the original choices, `--restored-registry-sha256` takes the verified SHA-256 of the already restored `mods.json`.
+
+Confirm the matching reconciliation message.
+Check the Local pair, activation choices, options, preferences, display, logs and protected saves before another take.
+Recovery alone produces no capture receipt.
 
 ## Run the smoke
 
