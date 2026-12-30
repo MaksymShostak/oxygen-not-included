@@ -151,8 +151,11 @@ namespace OniPlayerTests
                 };
             }
             catch (Exception) { } // Diagnostic reads must not prevent refusal.
+            string bin = view != null ? $" bin={view.Stage}" : preparing && step == 5 ? " bin=construct" : "";
+            try { if (view != null) bin += view.EditorDiagnostic(); }
+            catch (Exception) { bin += " editors=unknown"; }
             UnityEngine.Debug.LogWarning($"[ONI Player Tests] Media rehearsal refused: {ex.GetType().Name} " +
-                $"phase={phase} step={step} frame={Time.frameCount} {guard?.Diagnostic} pause={pause} modal={modal}");
+                $"phase={phase} step={step} frame={Time.frameCount} {guard?.Diagnostic} pause={pause} modal={modal}{bin}");
             try { guard?.Refuse(); }
             finally { Stop(); }
         }

@@ -43,6 +43,20 @@ namespace OniPlayerTests
         private IEnumerator<int> steps;
         private WorkshopFrame frame = new WorkshopFrame();
         private JObject? first;
+        internal string Stage { get; private set; } = "bind";
+
+        internal string EditorDiagnostic()
+        {
+            if (!bound) return " editors=unbound";
+            var selected = events.currentSelectedGameObject;
+            string selectionState = selected == null ? "none" : selected == low.gameObject ? "low" :
+                selected == high.gameObject ? "high" : "other";
+            string State(bool lower, bool upper) => lower ? (upper ? "both" : "low") : upper ? "high" : "none";
+            string feedback = Field<GameObject>("statusLabel").activeInHierarchy ? "visible" :
+                !string.IsNullOrEmpty(Field<TMP_Text>("statusText").text) ? "hidden-text" : "clear";
+            return $" selected={selectionState} focus={State(low.isFocused, high.isFocused)}" +
+                $" capture={State(Captures(lowScreen), Captures(highScreen))} feedback={feedback}";
+        }
 
         internal WorkshopBinView(Assembly product, int world, System.Action guard)
         {
@@ -147,9 +161,14 @@ namespace OniPlayerTests
             return true;
         }
 
-        private void RequireReleased()
+        private void RequireReleased(bool initial = false)
         {
-            if (events.currentSelectedGameObject != null || low.isFocused || high.isFocused ||
+            // Config can leave a navigation control selected. Never displace a selected text editor.
+            var selected = events.currentSelectedGameObject;
+            if (selected != null && (!initial || selected.GetComponentInParent<TMP_InputField>() != null ||
+                selected.GetComponentInParent<UnityEngine.UI.InputField>() != null))
+                throw new InvalidOperationException("Unexpected selection before a temperature edit or capture.");
+            if (low.isFocused || high.isFocused ||
                 Captures(lowScreen) || Captures(highScreen) || Field<GameObject>("statusLabel").activeInHierarchy ||
                 !string.IsNullOrEmpty(Field<TMP_Text>("statusText").text))
                 throw new InvalidOperationException("The temperature editor still has focus or validation feedback.");
@@ -160,12 +179,15 @@ namespace OniPlayerTests
 
         private IEnumerable<int> Edit(TMP_InputField field, KScreen screen, string value)
         {
+            Stage = field == high ? "focus-high" : "focus-low";
             foreach (int tick in editor.FocusField(field)) yield return tick;
             if (!Captures(screen)) throw new InvalidOperationException("The temperature editor did not capture input.");
+            Stage = field == high ? "replace-high" : "replace-low";
             editor.Replace(field, value);
             if (field.text != value || !field.isFocused || events.currentSelectedGameObject != field.gameObject ||
                 !Captures(screen))
                 throw new InvalidOperationException("TMP lost focus or did not accept the requested value.");
+            Stage = field == high ? "release-high" : "release-low";
             foreach (int tick in editor.Release(field, screen)) yield return tick;
             Check();
             RequireReleased();
@@ -179,6 +201,7 @@ namespace OniPlayerTests
                 Check();
                 details.SelectSideScreenTab(DetailsScreen.SidescreenTabTypes.Config);
                 foreach (int tick in Until(Bind, "the Blueprints temperature controls")) yield return tick;
+                Stage = "initial";
                 // Restore framing after selection, then leave the same native pose untouched for both stills.
                 Vector3 target = bin.transform.position;
                 target.z = camera.transform.position.z;
@@ -194,13 +217,14 @@ namespace OniPlayerTests
                 second = true;
                 frame = new WorkshopFrame();
             }
-            RequireReleased();
+            RequireReleased(initial: first == null);
             foreach (int tick in Edit(high, highScreen, second ? "5" : "20")) yield return tick;
             if (High != (second ? 278 : 293) || Low != (second ? 243 : 0) ||
                 high.text != (second ? "5" : "20") || low.text != (second ? "-30" : ""))
                 throw new InvalidOperationException("The high-only edit committed unexpected bounds.");
             foreach (int tick in Edit(low, lowScreen, second ? "-50" : "-30")) yield return tick;
             yield return 0;
+            Stage = "sample";
             foreach (int tick in Until(Sample, "a stable rendered bin view"))
                 yield return tick;
         }
