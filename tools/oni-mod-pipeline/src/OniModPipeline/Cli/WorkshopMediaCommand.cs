@@ -101,7 +101,7 @@ internal static class WorkshopMediaCommand
         command.Options.Add(haul);
         var film = new Option<bool>("--film") { Arity = ArgumentArity.Zero,
             Description = "Record the private haul as one silent 1920x1080 FFV1 movie alongside the stills. " +
-                WorkshopMotionRecorder.SpaceRequirement };
+                "Requires --windowed-1080p. " + WorkshopMotionRecorder.SpaceRequirement };
         command.Options.Add(film);
         var rocket = AddRocket(command);
         var construction = new Option<bool>("--construction") { Arity = ArgumentArity.Zero,
@@ -130,6 +130,8 @@ internal static class WorkshopMediaCommand
             if (result.GetValue(film) && (!result.GetValue(haul) || !result.GetValue(coldRoom) ||
                 !result.GetValue(proofOfConcept) || !result.GetValue(capture)))
                 result.AddError("--film requires --haul, --cold-room, --proof-of-concept and --capture.");
+            else if (result.GetValue(film) && !result.GetValue(windowed1080p))
+                result.AddError("--film requires --windowed-1080p for recording and preference recovery.");
             if (result.GetValue(windowed1080p) && !result.GetValue(capture))
                 result.AddError("--windowed-1080p requires --capture.");
         });

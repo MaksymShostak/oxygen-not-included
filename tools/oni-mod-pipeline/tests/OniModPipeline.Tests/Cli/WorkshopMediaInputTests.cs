@@ -346,6 +346,7 @@ public sealed class WorkshopMediaInputTests
     [Arguments("film-without-room", "--film requires --haul")]
     [Arguments("film-without-haul", "--film requires --haul")]
     [Arguments("film-capture", "game build supported by the media companion")]
+    [Arguments("film-native", "--film requires --windowed-1080p")]
     [Arguments("rocket-capture", "game build supported by the media companion")]
     [Arguments("rocket-native", "--rocket requires --windowed-1080p")]
     [Arguments("construction-capture", "game build supported by the media companion")]
@@ -532,12 +533,13 @@ public sealed class WorkshopMediaInputTests
             "haul-without-proof" => ["--shared-profile-workshop-media", "--capture", "--cold-room", "--haul"],
             "haul-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept", "--cold-room", "--haul"],
             "haul-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--haul"],
-            "film-no-consent" => ["--capture", "--proof-of-concept", "--cold-room", "--haul", "--film"],
+            "film-no-consent" => ["--capture", "--proof-of-concept", "--cold-room", "--haul", "--film", "--windowed-1080p"],
             "film-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept", "--cold-room", "--haul", "--film"],
             "film-without-proof" => ["--shared-profile-workshop-media", "--capture", "--cold-room", "--haul", "--film"],
             "film-without-room" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--haul", "--film"],
             "film-without-haul" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--film"],
-            "film-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--haul", "--film"],
+            "film-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--haul", "--film", "--windowed-1080p"],
+            "film-native" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--haul", "--film"],
             "rocket-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--rocket", "--windowed-1080p"],
             "rocket-native" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--rocket"],
             "construction-capture" or "construction-missing-directory" =>
@@ -574,7 +576,7 @@ public sealed class WorkshopMediaInputTests
             or "cold-without-proof" or "haul-without-room" or "haul-without-proof" or "haul-without-capture" or "alias"
             or "film-no-consent" or "film-without-capture" or "film-without-proof" or "film-without-room" or "film-without-haul"
             or "rocket-without-proof" or "construction-without-proof" or "rocket-without-capture" or "construction-without-capture"
-            or "rocket-native" or "both-subjects" or "rocket-cold" or "construction-haul" ? 0 : 1);
+            or "film-native" or "rocket-native" or "both-subjects" or "rocket-cold" or "construction-haul" ? 0 : 1);
         await Assert.That((result.StandardOutput + result.StandardError).Contains("personal.sav", StringComparison.Ordinal)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains(oldId, StringComparison.OrdinalIgnoreCase)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains("Campaign~Winter", StringComparison.OrdinalIgnoreCase)).IsFalse();
