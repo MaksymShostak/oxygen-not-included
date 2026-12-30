@@ -39,10 +39,15 @@ namespace OniPlayerTests
             }
         }
 
-        internal static void RequireRange(bool second, int low, int high, string lowText, string highText)
+        internal static (int kelvin, string text) Upper(bool second, bool construction) =>
+            construction ? (second ? (293, "20") : (298, "25")) : (second ? (278, "5") : (293, "20"));
+
+        internal static void RequireRange(bool second, int low, int high, string lowText, string highText,
+            bool construction = false)
         {
-            if (low != (second ? 223 : 243) || high != (second ? 278 : 293) ||
-                lowText != (second ? "-50" : "-30") || highText != (second ? "5" : "20"))
+            var upper = Upper(second, construction);
+            if (low != (second ? 223 : 243) || high != upper.kelvin ||
+                lowText != (second ? "-50" : "-30") || highText != upper.text)
                 throw new InvalidOperationException("Unexpected Celsius values or committed Kelvin bounds.");
         }
 

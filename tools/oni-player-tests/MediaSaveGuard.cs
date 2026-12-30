@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 
 namespace OniPlayerTests
@@ -34,19 +35,52 @@ namespace OniPlayerTests
             return ready;
         }
 
-        // Load and notice handling may change the pause before the hold. Once held, even a
-        // balanced transition between Unity callbacks permanently invalidates the load proof.
-        public void WatchPause(object owner)
+        // Only the two delivery intervals can interrupt the settled pause. Consume the
+        // permission in the prefix, before native code can cause a nested transition.
+        private enum Change { Idle, Expected, Seen }
+        private Change change;
+        private bool allowHaul;
+        public int HaulRuns { get; private set; }
+        public bool Hauling { get; private set; }
+        public void WatchPause(object owner, bool allowHaul = false)
         {
             if (!Loaded || pauseOwner != null || owner == null) Refuse();
-            else pauseOwner = owner;
+            else { pauseOwner = owner; this.allowHaul = allowHaul; }
         }
         public void ObserveTransition()
         {
             cleanBoundary = null;
             if (pauseOwner != null) Refuse();
         }
-        public bool HoldsPause(object owner) => Loaded && pauseOwner != null && ReferenceEquals(pauseOwner, owner);
+        private bool Owns(object owner) => Loaded && pauseOwner != null && ReferenceEquals(pauseOwner, owner);
+        public bool HoldsPause(object owner) => Owns(owner) && !Hauling && change == Change.Idle;
+        public bool CanQuit(object owner) => HoldsPause(owner) && (!allowHaul || HaulRuns == 2);
+        public bool Matches(object owner, int count) =>
+            Owns(owner) && change == Change.Idle && count == (Hauling ? 0 : 1);
+
+        public bool Expect(object owner, bool run, int count)
+        {
+            if (!allowHaul || !Matches(owner, count) || run == Hauling || (run && HaulRuns >= 2))
+            { Refuse(); return false; }
+            change = Change.Expected;
+            return true;
+        }
+
+        public void ObserveOwned(object owner, bool run, int count)
+        {
+            if (change != Change.Expected || !Owns(owner) || run == Hauling || count != (run ? 1 : 0)) Refuse();
+            else change = Change.Seen;
+        }
+
+        public bool Confirm(object owner, int count)
+        {
+            if (change != Change.Seen || !Owns(owner) || count != (Hauling ? 1 : 0))
+            { Refuse(); return false; }
+            change = Change.Idle;
+            Hauling = !Hauling;
+            if (Hauling) HaulRuns++;
+            return true;
+        }
     }
 
     /// <summary>
@@ -73,6 +107,8 @@ namespace OniPlayerTests
         private readonly MethodInfo[] methods;
         private readonly MethodInfo[] transitions = FixtureLoadControls.PauseTransitions;
         private static readonly MethodInfo TransitionPrefix = AccessTools.DeclaredMethod(typeof(MediaSaveGuard), nameof(ObserveTransition));
+        private static readonly MethodInfo HaulCaller = AccessTools.DeclaredMethod(typeof(MediaSaveGuard), nameof(ChangeHaul));
+        private static readonly MethodInfo Tick = AccessTools.DeclaredMethod(typeof(GameClock), nameof(GameClock.Sim33ms), new[] { typeof(float) });
         private static readonly MethodInfo ProbeTranspiler = AccessTools.DeclaredMethod(typeof(MediaSaveGuard), nameof(ReplaceProbeOpen));
 
         private MediaSaveGuard(string attempt, FileStream copy, PrivateSaveHistory history)
@@ -161,28 +197,61 @@ namespace OniPlayerTests
         }
 
         // A void prefix only records loss. Never interrupt a native pause or modal operation with outcome I/O.
-        private static void ObserveTransition(MethodBase __originalMethod)
+        private static void ObserveTransition(MethodBase __originalMethod, object __instance)
         {
             var guard = active!;
-            guard.proof.ObserveTransition();
             try
             {
                 string kind = __originalMethod.DeclaringType == typeof(SpeedControlScreen)
                     ? (__originalMethod.Name == nameof(SpeedControlScreen.Pause) ? "pause" : "unpause") : "modal";
-                if (guard.armedFrame >= 0) guard.refusal ??= kind;
+                if (guard.armedFrame >= 0 && __instance is SpeedControlScreen speed &&
+                    NativePatchCallers.DirectCaller((MethodInfo)__originalMethod) == HaulCaller)
+                    guard.proof.ObserveOwned(speed, kind == "unpause", LiveCount(speed));
+                else guard.proof.ObserveTransition();
+                if (guard.armedFrame >= 0 && !guard.proof.Loaded) guard.refusal ??= kind;
                 guard.transition = kind;
                 guard.transitionFrame = UnityEngine.Time.frameCount;
             }
-            catch (Exception) { } // Diagnostic reads must not interrupt the native transition.
+            catch (Exception) { guard.proof.ObserveTransition(); }
         }
 
         internal bool EndLoadFrame(bool clear) => proof.EndLoadFrame(UnityEngine.Time.frameCount, clear);
 
-        internal void WatchPause(SpeedControlScreen owner)
+        internal void WatchPause(SpeedControlScreen owner, bool allowHaul = false)
         {
-            proof.WatchPause(owner);
+            proof.WatchPause(owner, allowHaul);
+            if (allowHaul && LiveCount(owner) != 1) proof.Refuse();
             if (proof.Loaded) armedFrame = UnityEngine.Time.frameCount;
             else refusal ??= "arm";
+        }
+
+        internal int HaulRuns => proof.HaulRuns;
+        internal bool Hauling => proof.Hauling;
+        internal void BeginHaul(SpeedControlScreen speed) => ChangeHaul(speed, true);
+        internal void EndHaul(SpeedControlScreen speed) => ChangeHaul(speed, false);
+
+        private static int LiveCount(SpeedControlScreen speed)
+        {
+            if (speed == null || !ReferenceEquals(speed, SpeedControlScreen.Instance)) return -1;
+            int count = FixtureLoadControls.PauseCount(speed);
+            return speed.IsPaused == (count == 1) ? count : -1;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void ChangeHaul(SpeedControlScreen speed, bool run)
+        {
+            try
+            {
+                RequireInstalled();
+                RequireLoaded();
+                if (FixtureLoadControls.ActiveModal() != null || !proof.Expect(speed, run, LiveCount(speed)))
+                    throw new InvalidOperationException("The private haul transition was refused.");
+                if (run) speed.Unpause(false);
+                else speed.Pause(false);
+                if (!proof.Confirm(speed, LiveCount(speed)) || FixtureLoadControls.ActiveModal() != null)
+                    throw new InvalidOperationException("The native haul transition did not complete.");
+            }
+            catch { Refuse("haul"); throw; }
         }
 
         internal void Refuse() => Refuse("observer");
@@ -200,7 +269,8 @@ namespace OniPlayerTests
         internal void ObserveQuit()
         {
             RequireInstalled();
-            if (!proof.HoldsPause(SpeedControlScreen.Instance)) throw new InvalidOperationException("The private scene was refused.");
+            var speed = SpeedControlScreen.Instance;
+            if (!proof.CanQuit(speed) || LiveCount(speed) != 1) throw new InvalidOperationException("The private scene was refused.");
             outcome.WriteByte(1);
             outcome.Flush(true);
         }
@@ -257,6 +327,17 @@ namespace OniPlayerTests
         private static void ObserveTime(GameClock __instance, float __0)
         {
             var guard = active!;
+            if (guard.Hauling && __0 > 0 && !float.IsInfinity(__0) && ReferenceEquals(guard.clock, __instance))
+            {
+                try
+                {
+                    var speed = SpeedControlScreen.Instance;
+                    if (ReferenceEquals(GameClock.Instance, __instance) && guard.IsSelected &&
+                        guard.proof.Matches(speed, LiveCount(speed)) &&
+                        Tick != null && NativePatchCallers.DirectCaller(guard.methods[7]) == Tick) return;
+                }
+                catch (Exception) { } // Missing native caller evidence is a refusal.
+            }
             if (__0 != 0 && (ReferenceEquals(guard.clock, __instance) ||
                 (guard.proof.Loaded && guard.IsSelected && ReferenceEquals(GameClock.Instance, __instance)))) guard.Refuse("add-time");
         }
@@ -272,6 +353,8 @@ namespace OniPlayerTests
 
         internal void RequireLoaded()
         {
+            if (armedFrame >= 0 && !proof.Matches(SpeedControlScreen.Instance, LiveCount(SpeedControlScreen.Instance)))
+                Refuse("pause-owner");
             if (failed || !proof.Loaded || loader == null || !ReferenceEquals(loader, SaveLoader.Instance) ||
                 !loader.loadedFromSave || loader.GameInfo.isAutoSave || Game.Instance == null || GameClock.Instance == null ||
                 (game is object && !ReferenceEquals(game, Game.Instance)) || (clock is object && !ReferenceEquals(clock, GameClock.Instance)) ||

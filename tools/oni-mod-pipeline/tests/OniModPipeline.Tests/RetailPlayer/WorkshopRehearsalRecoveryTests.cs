@@ -10,6 +10,9 @@ public sealed partial class WorkshopMediaLocalPairTests
 {
     [Test]
     [Arguments("absent")]
+    [Arguments("construction-absent")]
+    [Arguments("construction-present")]
+    [Arguments("construction-legacy")]
     [Arguments("windowed-exit")]
     [Arguments("counter")]
     [Arguments("counter-wrong")]
@@ -70,6 +73,19 @@ public sealed partial class WorkshopMediaLocalPairTests
         var host = new WorkshopRehearsalHost(() => { }, Display, _ => { });
         string registry = paths.ProtectedFile(MediaFile.Registry);
         string prefs = paths.ProtectedFile(MediaFile.Preferences);
+        string options = paths.ProtectedFile(MediaFile.Options);
+        bool construction = scenario.StartsWith("construction-", StringComparison.Ordinal);
+        if (construction)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(options)!);
+            if (scenario == "construction-present")
+                File.WriteAllText(options, """
+                    {"SchemaVersion":1, "TemperatureUnit":"kelvin", "CheckTemperatureForStatusItems":false,
+                     "UnderConstructionLimit":false, "MinConstructionTemperature":100, "MaxConstructionTemperature":200,
+                     "Other":{"keep":"value"}}
+                    """);
+            if (scenario == "construction-legacy") File.WriteAllText(options, """{"MinConstructionTemperature":-50}""");
+        }
         File.WriteAllText(registry, """
             {"version":1,"mod_load_in_progress":false,"mods":[
              {"label":{"distribution_platform":0,"id":"DeliveryTemperatureLimit"},"enabledForDlc":[""],"staticID":"MaksymShostak.DeliveryTemperatureLimit","status":1},
@@ -124,15 +140,16 @@ public sealed partial class WorkshopMediaLocalPairTests
             id = owner.AttemptId;
             copy = Path.Combine(paths.LeaseRoot, "attempts", id, "colony.sav");
             if (scenario == "occupied") File.WriteAllText(copy, "save");
-            void Prepare() => owner.PrepareRehearsal(plan, profile, display, saves, windowed);
-            void Arm() => owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(2));
-            if (scenario is "occupied" or "stale-source" or "stale-registry" or "stale-game" or "stale-product" or "stale-companion")
+            void Prepare() => owner.PrepareRehearsal(plan, profile, display, saves, windowed, construction);
+            void Arm() => owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(2), construction: construction);
+            if (scenario is "construction-legacy" or "occupied" or "stale-source" or "stale-registry" or "stale-game" or "stale-product" or "stale-companion")
             {
                 if (scenario == "occupied") await Assert.That(Prepare).Throws<IOException>();
                 else await Assert.That(Prepare).Throws<InvalidDataException>();
                 await Assert.That(File.Exists(copy)).IsEqualTo(scenario == "occupied");
                 await Assert.That(Arm).Throws<InvalidOperationException>();
                 owner.ReconcileRehearsal(profile, display, saves);
+                await Assert.That(MediaFileStamp.Inspect(options)).IsEqualTo(plan.Files[MediaFile.Options]);
                 pair.RequireOriginal();
                 return;
             }
@@ -154,6 +171,30 @@ public sealed partial class WorkshopMediaLocalPairTests
                 using var snapshot = JsonDocument.Parse(binding.GetProperty("DisplayBytes").GetBytesFromBase64());
                 await Assert.That(snapshot.RootElement.GetProperty("AttemptId").GetString()).IsEqualTo(id);
                 await Assert.That(binding.GetProperty("SaveDigest").GetString()).IsEqualTo(plan.SaveDigest);
+                if (construction || scenario == "absent")
+                {
+                    void WrongScene() => owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture,
+                        DateTime.UtcNow.AddMinutes(2), construction: !construction);
+                    await Assert.That(WrongScene).Throws<InvalidDataException>();
+                }
+                if (construction)
+                {
+                    var bytes = File.ReadAllBytes(options);
+                    await Assert.That(binding.GetProperty("ConstructionOptionsDigest").GetString()).IsEqualTo(MediaFileStamp.Hash(bytes));
+                    using var stagedOptions = JsonDocument.Parse(bytes);
+                    var values = stagedOptions.RootElement;
+                    await Assert.That(values.GetProperty("SchemaVersion").GetInt32()).IsEqualTo(1);
+                    await Assert.That(values.GetProperty("TemperatureUnit").GetString()).IsEqualTo("kelvin");
+                    await Assert.That(values.GetProperty("UnderConstructionLimit").GetBoolean()).IsTrue();
+                    await Assert.That(values.GetProperty("MinConstructionTemperature").GetInt32()).IsEqualTo(223);
+                    await Assert.That(values.GetProperty("MaxConstructionTemperature").GetInt32()).IsEqualTo(318);
+                    if (scenario == "construction-present")
+                    {
+                        await Assert.That(values.GetProperty("CheckTemperatureForStatusItems").GetBoolean()).IsFalse();
+                        await Assert.That(values.GetProperty("Other").GetProperty("keep").GetString()).IsEqualTo("value");
+                    }
+                }
+                else await Assert.That(binding.TryGetProperty("ConstructionOptionsDigest", out _)).IsFalse();
                 if (scenario == "save-before-arm")
                 {
                     string folder = Directory.CreateDirectory(Path.Combine(paths.KleiRoot, "save_files")).FullName;
@@ -273,7 +314,7 @@ public sealed partial class WorkshopMediaLocalPairTests
             // The first recovery display read follows the initial save inventory check.
             addHistory = scenario == "history-before-idle";
             void Finish() => resumed.ReconcileRehearsal(profile, display, confirm1080pSessionChanges: windowed);
-            if (scenario is "restart" or "interrupted" or "windowed-exit") Finish();
+            if (construction || scenario is "restart" or "interrupted" or "windowed-exit") Finish();
             else
             {
                 await Assert.That(Finish).Throws<InvalidDataException>();
@@ -283,9 +324,10 @@ public sealed partial class WorkshopMediaLocalPairTests
         }
         pair.RequireOriginal();
         await Assert.That(MediaFileStamp.Inspect(prefs)).IsEqualTo(plan.Files[MediaFile.Preferences]);
+        await Assert.That(MediaFileStamp.Inspect(options)).IsEqualTo(plan.Files[MediaFile.Options]);
         if (scenario == "multiple") await Assert.That(File.ReadAllText(registry)).IsEqualTo("unrelated");
         else await Assert.That(MediaFileStamp.Inspect(registry)).IsEqualTo(plan.Files[MediaFile.Registry]);
-        if (scenario is "restart" or "absent" or "interrupted" or "windowed-exit")
+        if (construction || scenario is "restart" or "absent" or "interrupted" or "windowed-exit")
             await Assert.That(File.ReadAllText(registration)).Contains("idle");
         await Assert.That(File.ReadAllText(copy)).IsEqualTo("delivery source");
         await Assert.That(File.ReadAllText(source)).IsEqualTo("delivery source");

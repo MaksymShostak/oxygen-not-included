@@ -14,17 +14,21 @@ using static OniPlayerTests.LiveTemperatureEditor;
 namespace OniPlayerTests
 {
     /// <summary>
-    /// Two ordered CHECK-01 views of one paused Blueprints bin. The supplied guard must throw on loss of
+    /// Two ordered views of a paused building or blueprint. The supplied guard must throw on loss of
     /// the authenticated permit, loaded game, product generation, pause, clock or modal-free window.
     /// Call on the Unity thread only. Any exception ends this attempt.
     /// </summary>
-    internal sealed class WorkshopBinView : IDisposable
+    internal sealed partial class WorkshopBinView : IDisposable
     {
-        private const int Cell = 137495;
+        private readonly int cell;
+        private readonly bool coldRoom;
         private readonly System.Action guard;
         private readonly int world, binId;
-        private readonly BuildingComplete bin;
-        private readonly KSelectable selectable;
+        private readonly WorkshopRocket? rocket;
+        private readonly WorkshopConstruction? construction;
+        private readonly string prefab;
+        private readonly BuildingComplete? bin;
+        private readonly KSelectable? selectable;
         private readonly Component limit;
         private readonly MethodInfo registered;
         private readonly PropertyInfo lowK, highK;
@@ -58,20 +62,35 @@ namespace OniPlayerTests
                 $" capture={State(Captures(lowScreen), Captures(highScreen))} feedback={feedback}";
         }
 
-        internal WorkshopBinView(Assembly product, int world, System.Action guard)
+        internal WorkshopBinView(Assembly product, int world, System.Action guard, WorkshopColdRoom? room = null,
+            WorkshopRocket? rocket = null, WorkshopConstruction? construction = null)
         {
             this.guard = guard;
             this.world = world;
+            this.rocket = rocket;
+            this.construction = construction;
+            cell = construction != null ? -1 : rocket?.Cell ?? room?.Cell ?? 137495;
+            coldRoom = room != null;
             guard();
-            if (world != 0 || ClusterManager.Instance.activeWorldId != world)
-                throw new InvalidOperationException("Blueprints is not in the expected active world.");
-            bin = Components.BuildingCompletes.Items.Single(b => b != null && b.gameObject.activeInHierarchy &&
-                b.Def?.PrefabID == StorageLockerConfig.ID && StorageBinFixture.InWorld(b.gameObject, world, out int pos) && pos == Cell);
-            binId = bin.GetComponent<KPrefabID>().InstanceID;
-            selectable = bin.GetComponent<KSelectable>();
+            if (world != (rocket?.World ?? 0) || ClusterManager.Instance.activeWorldId != world)
+                throw new InvalidOperationException("Unexpected active world for the editor.");
             var type = product.GetType("DeliveryTemperatureLimit.TemperatureLimit", true)!;
             registered = type.GetMethod("Get", new[] { typeof(GameObject) })!;
-            limit = bin.gameObject.GetComponent(type);
+            if (construction != null)
+            {
+                prefab = InsulationTileConfig.ID;
+                limit = construction.Target;
+                binId = limit.GetInstanceID();
+            }
+            else
+            {
+                prefab = rocket != null ? StorageTileConfig.ID : StorageLockerConfig.ID;
+                bin = Components.BuildingCompletes.Items.Single(b => b != null && b.gameObject.activeInHierarchy &&
+                    b.Def?.PrefabID == prefab && StorageBinFixture.InWorld(b.gameObject, world, out int pos) && pos == cell);
+                binId = bin.GetComponent<KPrefabID>().InstanceID;
+                selectable = bin.GetComponent<KSelectable>();
+                limit = bin.gameObject.GetComponent(type);
+            }
             lowK = type.GetProperty("LowLimit")!;
             highK = type.GetProperty("HighLimit")!;
             widgetType = product.GetType("DeliveryTemperatureLimit.TemperatureLimitWidget", true)!;
@@ -83,7 +102,12 @@ namespace OniPlayerTests
             events = UIEvents.current;
             editor = new LiveTemperatureEditor(RequireControl);
             Check();
-            if (High != 0 || binId < 0 || bin.GetComponent<StorageLocker>() == null || bin.GetComponent<Storage>() == null)
+            if (construction != null && (Low != 223 || High != 318))
+                throw new InvalidOperationException("Unexpected initial blueprint bounds.");
+            if (rocket != null && binId != rocket.TileId)
+                throw new InvalidOperationException("Unexpected Storage Tile in the cabin.");
+            if (construction == null && rocket == null &&
+                (High != 0 || binId < 0 || bin!.GetComponent<StorageLocker>() == null || bin.GetComponent<Storage>() == null))
                 throw new InvalidOperationException("Expected a saved, unrestricted Blueprints Storage Bin.");
             steps = Prepare().GetEnumerator();
         }
@@ -102,26 +126,35 @@ namespace OniPlayerTests
         {
             if (disposed) throw new ObjectDisposedException(nameof(WorkshopBinView));
             guard();
-            if (ClusterManager.Instance.activeWorldId != world || bin == null || !bin.gameObject.activeInHierarchy ||
-                bin.Def?.PrefabID != StorageLockerConfig.ID || bin.GetComponent<KPrefabID>().InstanceID != binId ||
-                !StorageBinFixture.InWorld(bin.gameObject, world, out int pos) || pos != Cell ||
-                selectable == null || !ReferenceEquals(bin.GetComponent<KSelectable>(), selectable) ||
-                limit == null || !ReferenceEquals(registered.Invoke(null, new object[] { bin.gameObject }), limit) ||
+            if (ClusterManager.Instance.activeWorldId != world || limit == null ||
                 selection == null || !ReferenceEquals(selection, SelectTool.Instance) ||
                 details == null || !ReferenceEquals(details, DetailsScreen.Instance) ||
                 controller == null || !ReferenceEquals(controller, CameraController.Instance) ||
                 camera == null || !ReferenceEquals(camera, controller.baseCamera) || !camera.isActiveAndEnabled ||
                 events == null || !ReferenceEquals(events, UIEvents.current) ||
                 !string.Equals(GameUtil.temperatureUnit.ToString(), "Celsius", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("The live Blueprints target or UI context changed.");
+                throw new InvalidOperationException("The live target or UI context changed.");
+            if (construction != null)
+            {
+                construction.Check();
+                if (!ReferenceEquals(limit, construction.Target) || limit.GetInstanceID() != binId ||
+                    (bound && !ReferenceEquals(widget, construction.Widget)))
+                    throw new InvalidOperationException("The active blueprint editor changed.");
+            }
+            else if (bin == null || !bin.gameObject.activeInHierarchy ||
+                bin.Def?.PrefabID != prefab || bin.GetComponent<KPrefabID>().InstanceID != binId ||
+                !StorageBinFixture.InWorld(bin.gameObject, world, out int pos) || pos != cell ||
+                selectable == null || !ReferenceEquals(bin.GetComponent<KSelectable>(), selectable) ||
+                !ReferenceEquals(registered.Invoke(null, new object[] { bin.gameObject }), limit) ||
+                (bound && (!ReferenceEquals(selection.selected, selectable) || !ReferenceEquals(details.target, bin.gameObject) ||
+                    !details.IsScreenActive() || widget == null || !widget.transform.IsChildOf(details.transform))))
+                throw new InvalidOperationException("The selected building or side screen changed.");
             if (!bound) return;
-            if (!ReferenceEquals(selection.selected, selectable) || !ReferenceEquals(details.target, bin.gameObject) ||
-                !details.IsScreenActive() || widget == null || !widget.gameObject.activeInHierarchy ||
-                !widget.transform.IsChildOf(details.transform) || !ReferenceEquals(Field<Component>("target"), limit) ||
+            if (widget == null || !widget.gameObject.activeInHierarchy || !ReferenceEquals(Field<Component>("target"), limit) ||
                 !Current(low, lowScreen, "lowField") || !Current(high, highScreen, "highField") ||
                 low == high || lowLabel == null || highLabel == null ||
                 !ReferenceEquals(lowLabel, Label("LowLabel")) || !ReferenceEquals(highLabel, Label("HighLabel")))
-                throw new InvalidOperationException("The selected bin no longer owns these live editors.");
+                throw new InvalidOperationException("The target no longer owns these live editors.");
             var help = Field<Component>("helpScreen");
             if ((bool)AccessTools.Property(help.GetType(), "IsHelpVisible").GetValue(help)!)
                 throw new InvalidOperationException("The temperature help popover is open.");
@@ -144,12 +177,16 @@ namespace OniPlayerTests
 
         private bool Bind()
         {
-            if (!details.IsScreenActive() || !ReferenceEquals(selection.selected, selectable) ||
-                !ReferenceEquals(details.target, bin.gameObject)) return false;
-            var found = details.GetComponentsInChildren(widgetType, false).SingleOrDefault(w =>
-                ReferenceEquals(AccessTools.Field(widgetType, "target").GetValue(w), limit));
-            if (found == null) return false;
-            widget = found;
+            if (construction != null) widget = construction.Widget;
+            else
+            {
+                if (!details.IsScreenActive() || !ReferenceEquals(selection.selected, selectable) ||
+                    !ReferenceEquals(details.target, bin!.gameObject)) return false;
+                var found = details.GetComponentsInChildren(widgetType, false).SingleOrDefault(w =>
+                    ReferenceEquals(AccessTools.Field(widgetType, "target").GetValue(w), limit));
+                if (found == null) return false;
+                widget = found;
+            }
             low = Field<TMP_InputField>("lowField");
             high = Field<TMP_InputField>("highField");
             lowScreen = (KScreen)low.GetComponent(inputType);
@@ -159,6 +196,23 @@ namespace OniPlayerTests
             bound = true;
             Check();
             return true;
+        }
+
+        // Unpause calls SetSpeed, which selects the corresponding native toggle synchronously.
+        internal void ReleaseHaulSpeedSelection(SpeedControlScreen speed)
+        {
+            Stage = "haul-speed";
+            Check();
+            var button = speed.GetSpeed() switch
+            {
+                0 => speed.speedButtonWidget_slow,
+                1 => speed.speedButtonWidget_medium,
+                2 => speed.speedButtonWidget_fast,
+                _ => throw new InvalidOperationException("Unexpected delivery speed.")
+            };
+            if (button != null && events.currentSelectedGameObject == button && button.GetComponent<KToggle>() != null)
+                events.SetSelectedGameObject(null);
+            RequireReleased();
         }
 
         private void RequireReleased(bool initial = false)
@@ -199,15 +253,28 @@ namespace OniPlayerTests
         {
             if (first == null)
             {
-                selection.Select(selectable, true);
-                Check();
-                details.SelectSideScreenTab(DetailsScreen.SidescreenTabTypes.Config);
-                foreach (int tick in Until(Bind, "the Blueprints temperature controls")) yield return tick;
+                if (construction == null)
+                {
+                    Stage = "select-building";
+                    selection.Select(selectable!, true);
+                    Check();
+                    details.SelectSideScreenTab(DetailsScreen.SidescreenTabTypes.Config);
+                }
+                Stage = "bind-controls";
+                foreach (int tick in Until(Bind, "the live temperature controls")) yield return tick;
                 Stage = "initial";
                 // Restore framing after selection, then leave the same native pose untouched for both stills.
-                controller.SnapTo(bin.transform.position, Mathf.Max(5f, controller.minOrthographicSize));
+                if (rocket != null) rocket.FrameCabin(true);
+                else if (construction == null)
+                {
+                    var center = coldRoom ? Grid.CellToPosCTC(cell, Grid.SceneLayer.BuildingFront) + new Vector3(1.5f, 0.4f)
+                        : bin!.transform.position;
+                    controller.SnapTo(center, Mathf.Max(5f, controller.minOrthographicSize));
+                }
                 yield return 0;
-                if (High != 0 || low.text != "" || high.text != "")
+                if (construction != null && (Low != 223 || High != 318 || low.text != "-50" || high.text != "45"))
+                    throw new InvalidOperationException("The blueprint editor did not show the configured range.");
+                if (construction == null && rocket == null && (High != 0 || low.text != "" || high.text != ""))
                     throw new InvalidOperationException("Expected unbounded Blueprints fields.");
             }
             else
@@ -218,11 +285,19 @@ namespace OniPlayerTests
                 frame = new WorkshopFrame();
             }
             RequireReleased(initial: first == null);
-            foreach (int tick in Edit(high, highScreen, second ? "5" : "20")) yield return tick;
-            if (High != (second ? 278 : 293) || Low != (second ? 243 : 0) ||
-                high.text != (second ? "5" : "20") || low.text != (second ? "-30" : ""))
+            var upper = WorkshopFrame.Upper(second, construction != null);
+            string lowerText = second ? "-50" : "-30";
+            // A saved cabin range can start entirely above the desired range. Widen it first.
+            bool lowerFirst = rocket != null && High != 0 && Low >= upper.kelvin;
+            if (lowerFirst)
+                foreach (int tick in Edit(low, lowScreen, lowerText)) yield return tick;
+            int priorLow = High == 0 ? 0 : Low;
+            string priorText = low.text;
+            foreach (int tick in Edit(high, highScreen, upper.text)) yield return tick;
+            if (High != upper.kelvin || Low != priorLow || high.text != upper.text || low.text != priorText)
                 throw new InvalidOperationException("The high-only edit committed unexpected bounds.");
-            foreach (int tick in Edit(low, lowScreen, second ? "-50" : "-30")) yield return tick;
+            if (!lowerFirst)
+                foreach (int tick in Edit(low, lowScreen, lowerText)) yield return tick;
             yield return 0;
             Stage = "sample";
             foreach (int tick in Until(Sample, "a stable rendered bin view"))
@@ -240,11 +315,15 @@ namespace OniPlayerTests
         private JObject CameraFacts()
         {
             Vector3 p = camera.transform.position;
-            Vector3 point = camera.WorldToScreenPoint(bin.transform.position);
             float zoom = camera.orthographicSize;
-            if (!camera.orthographic || !(zoom > 0 && zoom < float.PositiveInfinity && point.z > 0 &&
-                  point.x > 0 && point.x < Screen.width && point.y > 0 && point.y < Screen.height))
-                throw new InvalidOperationException("The camera cannot see the bin.");
+            if (!camera.orthographic || !(zoom > 0 && zoom < float.PositiveInfinity))
+                throw new InvalidOperationException("Expected a live orthographic view.");
+            if (construction == null)
+            {
+                Vector3 point = camera.WorldToScreenPoint(bin!.transform.position);
+                if (!(point.z > 0 && point.x > 0 && point.x < Screen.width && point.y > 0 && point.y < Screen.height))
+                    throw new InvalidOperationException("The camera cannot see the building.");
+            }
             return new JObject { ["x"] = p.x, ["y"] = p.y, ["z"] = p.z, ["zoom"] = zoom };
         }
 
@@ -264,7 +343,7 @@ namespace OniPlayerTests
             string suffix = GameUtil.GetTemperatureUnitSuffix().Trim();
             if (suffix != "\u00B0C" && suffix != "\u00BAC")
                 throw new InvalidOperationException("Unexpected temperature unit.");
-            WorkshopFrame.RequireRange(second, Low, High, low.text, high.text);
+            WorkshopFrame.RequireRange(second, Low, High, low.text, high.text, construction != null);
             Stage = "labels";
             var panel = (RectTransform)widget.transform;
             var lowRect = (RectTransform)low.transform;
@@ -281,7 +360,7 @@ namespace OniPlayerTests
             Stage = "projection";
             var result = new JObject
             {
-                ["world"] = world, ["cell"] = Cell, ["binId"] = binId, ["prefab"] = bin.Def.PrefabID,
+                ["world"] = world, ["cell"] = cell, ["binId"] = binId, ["prefab"] = prefab,
                 ["lowK"] = Low, ["highK"] = High, ["unit"] = "celsius", ["nativeUnitSuffix"] = suffix,
                 ["lowText"] = WorkshopProjection.Read(lowText, lowRect),
                 ["highText"] = WorkshopProjection.Read(highText, highRect),
@@ -343,6 +422,7 @@ namespace OniPlayerTests
 
         public void Dispose()
         {
+            EndHotHover();
             disposed = true;
             steps.Dispose();
         }

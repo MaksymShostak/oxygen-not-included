@@ -11,13 +11,14 @@ internal static class WorkshopMediaCommand
     internal static Command Create(Func<WorkshopMediaProfile>? resolveProfile = null, WorkshopRehearsalHost? host = null)
     {
         var command = new Command("capture-workshop-media", "Prepare Workshop media for Delivery Temperature Limit.");
-        var inspect = new Command("inspect-inputs", "Check the Blueprints delivery sources without launching the player.");
+        var inspect = new Command("inspect-inputs", "Check the selected media sources without launching the player.");
+        var rocket = AddRocket(inspect);
         var inputs = new InputOptions(inspect);
         inspect.SetAction(async (result, token) =>
         {
             try
             {
-                var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
+                var verified = await inputs.ReadAsync(result, token, result.GetValue(rocket)).ConfigureAwait(false);
                 result.InvocationConfiguration.Output.WriteLine(JsonSerializer.Serialize(new
                 {
                     schemaVersion = 1,
@@ -75,6 +76,14 @@ internal static class WorkshopMediaCommand
         return command;
     }
 
+    private static Option<bool> AddRocket(Command command)
+    {
+        var rocket = new Option<bool>("--rocket") { Arity = ArgumentArity.Zero,
+            Description = "Select the proto-current fixture for the private rocket cabin proof." };
+        command.Options.Add(rocket);
+        return rocket;
+    }
+
     private static Command Rehearse(Func<WorkshopMediaProfile>? resolveProfile, WorkshopRehearsalHost? host)
     {
         var command = new Command("rehearse-blueprints", "Read-only private preflight for Blueprints unless --capture is supplied.");
@@ -84,6 +93,19 @@ internal static class WorkshopMediaCommand
         var proofOfConcept = new Option<bool>("--proof-of-concept") { Arity = ArgumentArity.Zero,
             Description = "With --capture, accept any stable native client size for private proof only. Ineligible for QA or publication." };
         command.Options.Add(proofOfConcept);
+        var coldRoom = new Option<bool>("--cold-room") { Arity = ArgumentArity.Zero,
+            Description = "Stage the cold-room cover and 01 bin view for a private proof of concept." };
+        command.Options.Add(coldRoom);
+        var haul = new Option<bool>("--haul") { Arity = ArgumentArity.Zero,
+            Description = "Capture the private 02 Dirt delivery and verify the hot haul after Clear." };
+        command.Options.Add(haul);
+        var film = new Option<bool>("--film") { Arity = ArgumentArity.Zero,
+            Description = "Record the private haul as one silent 1920x1080 FFV1 movie alongside the stills." };
+        command.Options.Add(film);
+        var rocket = AddRocket(command);
+        var construction = new Option<bool>("--construction") { Arity = ArgumentArity.Zero,
+            Description = "Capture the private Insulated Tile material picker before placement." };
+        command.Options.Add(construction);
         var windowed1080p = new Option<bool>("--windowed-1080p") { Arity = ArgumentArity.Zero,
             Description = "With --capture, temporarily request 1920x1080 in windowed ONI and restore the original dimensions after exit." };
         command.Options.Add(windowed1080p);
@@ -91,6 +113,20 @@ internal static class WorkshopMediaCommand
         {
             if (result.GetValue(proofOfConcept) && !result.GetValue(capture))
                 result.AddError("--proof-of-concept requires --capture.");
+            if (result.GetValue(rocket) || result.GetValue(construction))
+            {
+                if (!result.GetValue(capture) || !result.GetValue(proofOfConcept))
+                    result.AddError("--rocket and --construction each require --capture and --proof-of-concept.");
+                if (result.GetValue(coldRoom) || result.GetValue(haul) || result.GetValue(rocket) && result.GetValue(construction))
+                    result.AddError("Choose only one of --rocket, --construction or the --cold-room scene with optional --haul.");
+            }
+            if (result.GetValue(coldRoom) && (!result.GetValue(capture) || !result.GetValue(proofOfConcept)))
+                result.AddError("--cold-room requires --capture and --proof-of-concept.");
+            if (result.GetValue(haul) && (!result.GetValue(coldRoom) || !result.GetValue(proofOfConcept) || !result.GetValue(capture)))
+                result.AddError("--haul requires --cold-room, --proof-of-concept and --capture.");
+            if (result.GetValue(film) && (!result.GetValue(haul) || !result.GetValue(coldRoom) ||
+                !result.GetValue(proofOfConcept) || !result.GetValue(capture)))
+                result.AddError("--film requires --haul, --cold-room, --proof-of-concept and --capture.");
             if (result.GetValue(windowed1080p) && !result.GetValue(capture))
                 result.AddError("--windowed-1080p requires --capture.");
         });
@@ -114,7 +150,7 @@ internal static class WorkshopMediaCommand
             }
 
             bool executing = false;
-            string remedy = "Supply canonical absolute local paths for all Blueprints inputs and the destination.";
+            string remedy = "Supply canonical absolute local paths for all rehearsal inputs and the destination.";
             try
             {
                 var previous = new MediaLocalSources(result.GetValue(prior)!, result.GetValue(digest)!,
@@ -128,8 +164,10 @@ internal static class WorkshopMediaCommand
                         throw new InvalidDataException();
                     SmokeWorkspace.CheckPath(path);
                 }
-                remedy = "Verify the selected Blueprints sources with inspect-inputs.";
-                var inputs = await sources.ReadAsync(result, token).ConfigureAwait(false);
+                bool cabin = result.GetValue(rocket);
+                remedy = cabin ? "Verify the Proto sources with inspect-inputs --rocket." :
+                    "Verify the selected Blueprints sources with inspect-inputs.";
+                var inputs = await sources.ReadAsync(result, token, cabin).ConfigureAwait(false);
                 remedy = "Verify the current Windows profile and Steam installation.";
                 var account = (resolveProfile ?? WorkshopMediaProfile.Current)();
                 bool live = result.GetValue(capture);
@@ -141,8 +179,9 @@ internal static class WorkshopMediaCommand
                         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
                         return WorkshopRehearsalOperator.CaptureAsync(
                             snapshot, account, desktop, display, saves, output, console.Output,
-                            () => sources.ReadAsync(result, token), message => remedy = message,
-                            () => executing = true, result.GetValue(windowed1080p), token, result.GetValue(proofOfConcept));
+                            () => sources.ReadAsync(result, token, cabin), message => remedy = message,
+                            () => executing = true, result.GetValue(windowed1080p), token, result.GetValue(proofOfConcept),
+                            result.GetValue(coldRoom), result.GetValue(haul), cabin, result.GetValue(construction), result.GetValue(film));
                     } : null).ConfigureAwait(false);
                 if (!live) plan.Report(console.Output);
                 return (int)PipelineExitCode.Success;
@@ -263,16 +302,15 @@ internal static class WorkshopMediaCommand
             return [candidate, fixture, result.GetValue(game)!, result.GetValue(companion)!];
         }
 
-        internal async Task<WorkshopMediaInputs> ReadAsync(ParseResult result, CancellationToken token)
+        internal async Task<WorkshopMediaInputs> ReadAsync(ParseResult result, CancellationToken token, bool rocket = false)
         {
             var verified = await inputs.ReadAsync(result, token).ConfigureAwait(false);
             var candidate = RetailAcceptanceCandidate.From(verified.Candidate);
             var policy = await RetailFixtureManifest.ReadAsync(
                 ManifestPath(result), candidate.FixtureManifestSha256, token).ConfigureAwait(false);
-            // Other approved saves serve different scenarios and cannot establish the delivery scene.
-            var delivery = policy.Fixtures["blueprints-delivery"];
+            var delivery = policy.Fixtures[rocket ? WorkshopMediaPermit.RocketFixtureId : WorkshopMediaPermit.FixtureId];
             if (verified.Fixture.Sha256 != delivery.Sha256 || verified.Fixture.ByteLength != delivery.Bytes)
-                throw new InvalidDataException("Select the blueprints-delivery save pinned by this candidate.");
+                throw new InvalidDataException($"Select the {delivery.Id} save pinned by this candidate.");
 
             var player = SmokeWorkspace.PlayerPath(result.GetValue(game)!);
             var bundle = Path.GetFullPath(result.GetValue(companion)!);

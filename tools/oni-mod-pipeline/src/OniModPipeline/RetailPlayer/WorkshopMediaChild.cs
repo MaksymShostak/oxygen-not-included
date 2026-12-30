@@ -6,7 +6,7 @@ using MaksymShostak.OniModPipeline.Processes;
 
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
-/// <summary>One finite Windows encoder or probe. The caller owns the destination until settlement.</summary>
+/// <summary>One Windows encoder or probe. The caller owns the destination until settlement.</summary>
 internal static class WorkshopMediaChild
 {
     internal interface IPeer
@@ -26,48 +26,69 @@ internal static class WorkshopMediaChild
         internal string Identity => identity;
     }
 
-    /// <summary>One sequential rehearsal. Remember an unconfirmed exit before any stream can unwind.</summary>
+    /// <summary>The motion and still drains may both lose custody before rehearsal cleanup begins.</summary>
     internal sealed class Custody
     {
+        private readonly object gate = new();
         private Exception? pending;
-        internal Exception Unresolved(string identity, Exception cause) =>
-            pending = new UnresolvedException(identity, cause);
+        internal Exception Unresolved(string identity, Exception cause)
+        {
+            var failure = new UnresolvedException(identity, cause);
+            lock (gate) pending = pending == null ? failure : new AggregateException(pending, failure);
+            return failure;
+        }
 
-        private Exception Combine(Exception previous, Exception failure) =>
-            pending = new AggregateException(previous, failure);
+        private Exception Preserve(Exception failure)
+        {
+            lock (gate)
+            {
+                if (pending == null) return failure;
+                if (pending == failure || pending is AggregateException previous && previous.InnerExceptions.Contains(failure))
+                    return pending;
+                if (failure is AggregateException group && group.InnerExceptions.Contains(pending))
+                    return pending = failure;
+                return pending = new AggregateException(pending, failure);
+            }
+        }
 
         /// <summary>Keep ordinary finally semantics until a child needs reconciliation.</summary>
         internal async Task<T> WithCleanupAsync<T>(Func<Task<T>> work, Func<ValueTask> cleanup)
         {
             try { return await work().ConfigureAwait(false); }
-            catch (Exception failure) when (pending != null)
+            catch (Exception failure)
             {
-                // Quit can already have combined the capture and exit failures.
-                if (failure != pending && !(failure is AggregateException group && group.InnerExceptions.Contains(pending)))
-                    throw Combine(pending, failure);
-                pending = failure;
+                var combined = Preserve(failure);
+                if (combined != failure) throw combined;
                 throw;
             }
             finally
             {
                 try { await cleanup().ConfigureAwait(false); }
-                catch (Exception failure) when (pending != null)
+                catch (Exception failure)
                 {
-                    throw Combine(pending, failure);
+                    var combined = Preserve(failure);
+                    if (combined != failure) throw combined;
+                    throw;
                 }
             }
         }
+    }
+
+    internal static ProcessStartInfo StartInfo(string program, string[] arguments, CancellationToken token)
+    {
+        // FFREPORT enables a file even if empty. Remove it for both encoder and readback.
+        var request = new ProcessRequest(program, arguments, Path.GetDirectoryName(program)!,
+            new Dictionary<string, string>());
+        var start = ExternalProcessRunner.CreateStartInfo(request, token);
+        start.Environment.Remove("FFREPORT");
+        return start;
     }
 
     internal static async Task<string> RunAsync(string program, string[] arguments, Stream output,
         long outputLimit, int diagnosticLimit, RetailAttemptLease.MediaRecovery.CaptureCommands commands)
     {
         var lifetime = commands.Capture;
-        // FFREPORT enables a file even if empty. Remove it for both encoder and readback.
-        var request = new ProcessRequest(program, arguments, Path.GetDirectoryName(program)!,
-            new Dictionary<string, string>());
-        var start = ExternalProcessRunner.CreateStartInfo(request, lifetime.Token);
-        start.Environment.Remove("FFREPORT");
+        var start = StartInfo(program, arguments, lifetime.Token);
         using var diagnostics = new MemoryStream();
         using var process = new Process { StartInfo = start };
         using var peer = new WindowsPeer(process);
@@ -82,7 +103,7 @@ internal static class WorkshopMediaChild
     /// across a stop request. A stalled producer cannot hold the other pipe or cancellation hostage.
     /// </summary>
     internal static async Task DrainAsync(IPeer peer, Stream output, long outputLimit, Stream diagnostics,
-        long diagnosticLimit, CancellationToken token, Custody custody)
+        long diagnosticLimit, CancellationToken token, Custody custody, Action? observe = null)
     {
         try
         {
@@ -103,6 +124,7 @@ internal static class WorkshopMediaChild
                     if (status > 0) diagnosticLimit -= status;
                 }
                 token.ThrowIfCancellationRequested();
+                observe?.Invoke();
                 if (image < 0 && status < 0 && peer.WaitForExit(0)) break;
                 if (image <= 0 && status <= 0) await Task.Delay(2, token);
             }
@@ -132,7 +154,7 @@ internal static class WorkshopMediaChild
         if (peer.ExitCode != 0) throw new InvalidDataException("Workshop recorder or probe failed.");
     }
 
-    private sealed class WindowsPeer(Process process) : IPeer, IDisposable
+    internal sealed class WindowsPeer(Process process) : IPeer, IDisposable
     {
         private StreamReader? stdout, stderr;
         public int ExitCode => process.ExitCode;

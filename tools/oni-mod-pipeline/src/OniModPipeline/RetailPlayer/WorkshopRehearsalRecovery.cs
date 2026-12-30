@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using MaksymShostak.OniModPipeline.ContentIntegrity;
 
@@ -14,7 +15,8 @@ internal sealed partial class RetailAttemptLease
             RetailAcceptanceCandidate Candidate, string CandidateDirectory, string CompanionBundle, string CompanionSha256,
             string Recorder, string Destination, string? CloudStore, string SaveDigest, byte[] DisplayBytes,
             string DisplayDigest, string RegistryDigest, string PreferencesDigest,
-            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Windowed1080p = false);
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Windowed1080p = false,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ConstructionOptionsDigest = null);
 
         internal string RehearsalLogPath => Path.Combine(root, "Player.log");
         private string CopyPath => Path.Combine(paths.LeaseRoot, "attempts", AttemptId, "colony.sav");
@@ -52,7 +54,7 @@ internal sealed partial class RetailAttemptLease
 
         /// <summary>The caller keeps the save guard and output reservation through reconciliation.</summary>
         internal void PrepareRehearsal(WorkshopRehearsalPlan plan, WorkshopMediaProfile profile,
-            WorkshopMediaDisplay display, WorkshopSaveInventory saves, bool windowed1080p = false)
+            WorkshopMediaDisplay display, WorkshopSaveInventory saves, bool windowed1080p = false, bool construction = false)
         {
             var rows = Load();
             if (!canPrepare || rows.Preparing != true) throw new InvalidOperationException();
@@ -65,7 +67,7 @@ internal sealed partial class RetailAttemptLease
             if (paths != plan.Paths || plan.Pair.Prior != selection.Prior ||
                 rows.Files.Any(row => row.Original != plan.Files[row.Role]) ||
                 SmokeWorkspace.Within(source.Path, Path.Combine(paths.LeaseRoot, "attempts")) ||
-                inputs.Delivery.Id != "blueprints-delivery" || inputs.Delivery.Bytes <= 0 ||
+                inputs.Delivery.Id is not (WorkshopMediaPermit.FixtureId or WorkshopMediaPermit.RocketFixtureId) || inputs.Delivery.Bytes <= 0 ||
                 inputs.Delivery.Bytes != source.ByteLength || inputs.Delivery.Sha256 != source.Sha256 ||
                 plan.OriginalSource.Sha256.ToLowerInvariant() != source.Sha256)
                 throw new InvalidDataException("Rehearsal inputs changed.");
@@ -90,6 +92,9 @@ internal sealed partial class RetailAttemptLease
             var prefs = File.ReadAllBytes(BackupPath(MediaFile.Preferences));
             var selected = WorkshopProfileDeltas.PlanPrivateSave(prefs, paths, AttemptId);
             if (windowed1080p) selected = WorkshopProfileDeltas.PlanWindowed1080p(selected);
+            var originalOptions = construction && plan.Files[MediaFile.Options] != null
+                ? File.ReadAllBytes(BackupPath(MediaFile.Options)) : null;
+            var options = construction ? ConstructionOptions(originalOptions) : null;
             display.RequireBaseline(plan.DisplaySampleId, plan.DisplayBytes, plan.DisplayDigest);
             var snapshot = display.Capture(AttemptId);
             using var prior = JsonDocument.Parse(plan.DisplayBytes);
@@ -108,7 +113,8 @@ internal sealed partial class RetailAttemptLease
                 session, inputs.Player, RehearsalLogPath, inputs.Candidate, inputs.Sources.Candidate.Layout.CandidateDirectory,
                 inputs.CompanionBundle, inputs.CompanionSha256, selection.Recorder, selection.Destination,
                 selection.CloudStore, plan.SaveDigest, snapshot.Bytes, snapshot.Sha256,
-                MediaFileStamp.Hash(activation.After), MediaFileStamp.Hash(selected), windowed1080p);
+                MediaFileStamp.Hash(activation.After), MediaFileStamp.Hash(selected), windowed1080p,
+                options == null ? null : MediaFileStamp.Hash(options));
             Publish(rows with { Preparing = null, Rehearsal = binding });
             void RequireCurrent()
             {
@@ -127,6 +133,11 @@ internal sealed partial class RetailAttemptLease
                 if (activation.Changed) Stage(MediaFile.Registry, activation.Before, activation.After);
                 RequireCurrent();
                 Stage(MediaFile.Preferences, prefs, selected);
+                if (options != null)
+                {
+                    RequireCurrent();
+                    Stage(MediaFile.Options, originalOptions, options);
+                }
                 pair.RequireSelected();
                 RequireCurrent();
                 requirePrepared = () =>
@@ -140,14 +151,37 @@ internal sealed partial class RetailAttemptLease
             finally { canStage = false; }
         }
 
-        private void RequireSelected(Inventory rows, RetailFixtureManifest.Fixture fixture, FileDigest source)
+        private static byte[] ConstructionOptions(byte[]? original)
         {
+            // Match DeliveryTemperatureOptionsStore's limits and reject ambiguous legacy units.
+            const int maximumBytes = 65536;
+            if (original is { Length: > maximumBytes }) throw new InvalidDataException("Options exceed 64 KiB.");
+            var options = original == null
+                ? new JsonObject { ["SchemaVersion"] = 1, ["TemperatureUnit"] = "kelvin" }
+                : JsonNode.Parse(original, documentOptions: new() { AllowDuplicateProperties = false, MaxDepth = 8 }) as JsonObject;
+            if (options?["SchemaVersion"] is not JsonValue version || !version.TryGetValue<int>(out var schema) || schema != 1 ||
+                options["TemperatureUnit"] is not JsonValue unit || !unit.TryGetValue<string>(out var name) || name != "kelvin" ||
+                options.TryGetPropertyValue("CheckTemperatureForStatusItems", out var check) &&
+                check?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Construction requires schema 1 Kelvin options or an absent file.");
+            options["UnderConstructionLimit"] = true;
+            options["MinConstructionTemperature"] = 223;
+            options["MaxConstructionTemperature"] = 318;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(options);
+            return bytes.Length <= maximumBytes ? bytes : throw new InvalidDataException("Staged options exceed 64 KiB.");
+        }
+
+        private void RequireSelected(Inventory rows, RetailFixtureManifest.Fixture fixture, FileDigest source, int protocol)
+        {
+            if ((protocol == 7) != (rows.Rehearsal?.ConstructionOptionsDigest != null))
+                throw new InvalidDataException("Construction options must match the selected scene.");
             if (rows.Rehearsal is not { } binding) return;
             if (requirePrepared == null || binding.Fixture != fixture || binding.Source != source || rows.Local == null ||
                 rows.Files.Any(row => row.Role switch
                 {
                     MediaFile.Registry => (row.Temporary ?? row.Original)?.Sha256 != binding.RegistryDigest,
                     MediaFile.Preferences => row.Temporary?.Sha256 != binding.PreferencesDigest,
+                    MediaFile.Options => row.Temporary?.Sha256 != binding.ConstructionOptionsDigest,
                     _ => row.State != Phase.Baseline
                 }))
                 throw new InvalidDataException("Rehearsal staging incomplete.");
@@ -163,14 +197,14 @@ internal sealed partial class RetailAttemptLease
             requireClosed();
         }
 
-        private void RequireWindowExit(string path, FileStream backup, MediaFileStamp current, string stagedDigest)
+        private void RequireWindowExit(string path, FileStream backup, MediaFileStamp current, RehearsalBinding binding)
         {
             backup.Position = 0;
             byte[] baseline = new byte[backup.Length];
             backup.ReadExactly(baseline);
             var selected = WorkshopProfileDeltas.PlanPrivateSave(baseline, paths, AttemptId);
             var staged = WorkshopProfileDeltas.PlanWindowed1080p(selected);
-            if (MediaFileStamp.Hash(staged) != stagedDigest) throw new InvalidDataException();
+            if (MediaFileStamp.Hash(staged) != binding.PreferencesDigest) throw new InvalidDataException();
 
             using var file = OpenVerified(path, current);
             // Session rollover adds at most one digit. The exact fractional refresh pair adds 7 + 6.
@@ -178,7 +212,7 @@ internal sealed partial class RetailAttemptLease
             file.Position = 0;
             byte[] observed = new byte[file.Length];
             file.ReadExactly(observed);
-            if (!WorkshopWindowPreferences.MatchesExit(staged, observed)) throw new InvalidDataException();
+            if (!WorkshopWindowPreferences.MatchesExit(staged, observed, binding.Fixture)) throw new InvalidDataException();
         }
 
         internal void ReconcileRehearsal(WorkshopMediaProfile profile, WorkshopMediaDisplay display,

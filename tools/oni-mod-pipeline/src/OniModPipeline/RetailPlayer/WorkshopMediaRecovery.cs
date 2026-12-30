@@ -499,7 +499,7 @@ internal sealed partial class RetailAttemptLease
                     row.Original == null || current.Identity != row.Original.Identity ||
                     row.Temporary.Sha256 != binding.PreferencesDigest)
                     throw new InvalidDataException();
-                RequireWindowExit(row.Path, source!, current, binding.PreferencesDigest);
+                RequireWindowExit(row.Path, source!, current, binding);
             }
             if (row.Original == null) MediaFileStamp.MoveOrRemoveCreation(row.Path, row.Temporary, Restored);
             else MediaFileStamp.ReplaceContents(row.Path, current, source!, row.Original, Restored);

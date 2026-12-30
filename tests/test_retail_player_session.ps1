@@ -199,6 +199,41 @@ $proof.ObserveTransition()
 if ($proof.Loaded -or $proof.EndLoadFrame(13, $true) -or $proof.EndLoadFrame(14, $true)) {
     throw 'A balanced dialog after arming must permanently refuse the hold.'
 }
+# Only delivery may release/reacquire the same single pause twice, synchronously.
+foreach ($trial in 'complete', 'legacy', 'nested', 'modal', 'foreign', 'wrong-direction', 'missing',
+                    'bad-count', 'double-start', 'third', 'late') {
+    $proof = [Activator]::CreateInstance($proofType, $true)
+    $owner = [object]::new()
+    $proof.Read($true)
+    $proof.Complete($true)
+    $proof.WatchPause($owner, ($trial -ne 'legacy'))
+    if ($trial -eq 'legacy') {
+        if (!$proof.CanQuit($owner) -or $proof.Expect($owner, $true, 1) -or $proof.Loaded) {
+            throw 'Legacy media gained permission to run.'
+        }
+        continue
+    }
+    foreach ($run in 1, 2) {
+        if ($proof.CanQuit($owner) -or !$proof.Expect($owner, $true, 1)) { throw "Invalid haul start for $trial." }
+        if ($trial -ne 'missing') {
+            $source = if ($trial -eq 'foreign') { [object]::new() } else { $owner }
+            $proof.ObserveOwned($source, ($trial -ne 'wrong-direction'), 1)
+        }
+        if ($trial -eq 'nested') { $proof.ObserveOwned($owner, $true, 1) }
+        if ($trial -eq 'modal') { $proof.ObserveTransition() }
+        if (!$proof.Confirm($owner, [int]($trial -eq 'bad-count'))) { break }
+        if (!$proof.Hauling -or $proof.HaulRuns -ne $run -or $proof.CanQuit($owner)) { throw "Invalid haul for $trial." }
+        if ($trial -eq 'double-start') { [void]$proof.Expect($owner, $true, 0); break }
+        if (!$proof.Expect($owner, $false, 0)) { throw "Pause refused for $trial." }
+        $proof.ObserveOwned($owner, $false, 0)
+        if (!$proof.Confirm($owner, 1) -or !$proof.HoldsPause($owner)) { throw "Pause lost for $trial." }
+    }
+    if ($trial -eq 'third') { [void]$proof.Expect($owner, $true, 1) }
+    if ($trial -eq 'late') { $proof.ObserveTransition() }
+    if ($proof.Loaded -ne ($trial -eq 'complete') -or $proof.CanQuit($owner) -ne ($trial -eq 'complete')) {
+        throw "Unexpected delivery pause proof for $trial."
+    }
+}
 # Deliver the final reply and go straight to native quit, with no Update or clock change.
 # Both transient pairs restore the sampled state before the final pause proof is read.
 foreach ($trial in 'unchanged', 'release-reacquire', 'modal-open-close', 'replacement-owner') {
@@ -356,7 +391,8 @@ try {
             }
         }
     }
-    foreach ($trial in 'inert','armed','legacy','wrong-attempt','wrong-inventory','wrong-session','wrong-start',
+    foreach ($trial in 'inert','armed','armed-cold','armed-haul','armed-rocket','armed-construction','rocket-v7','construction-v6',
+        'haul-v4','cold-v5','cold-v3','delivery-v4','legacy','wrong-attempt','wrong-inventory','wrong-session','wrong-start',
         'wrong-scope','missing-scope','isolated','wrong-mode','qa-plan','wrong-protocol','wrong-scene','wrong-scenario',
         'bad-digest','expired','fallback') {
         $id = [Guid]::NewGuid().ToString('N')
@@ -371,6 +407,16 @@ try {
         $record = @{ schemaVersion = 2; state = 'media-recovery'; attemptId = $id; inventorySha256 = 'B' * 64 }
         if ($trial -ne 'inert') { $record.mediaPermit = $media }
         switch ($trial) {
+            'armed-cold' { $media.mediaProtocol = 4; $media.scene = 'blueprints-cold' }
+            'armed-haul' { $media.mediaProtocol = 5; $media.scene = 'blueprints-haul' }
+            'armed-rocket' { $media.mediaProtocol = 6; $media.scene = 'proto-rocket' }
+            'armed-construction' { $media.mediaProtocol = 7; $media.scene = 'blueprints-construction' }
+            'rocket-v7' { $media.mediaProtocol = 7; $media.scene = 'proto-rocket' }
+            'construction-v6' { $media.mediaProtocol = 6; $media.scene = 'blueprints-construction' }
+            'haul-v4' { $media.mediaProtocol = 4; $media.scene = 'blueprints-haul' }
+            'cold-v5' { $media.mediaProtocol = 5; $media.scene = 'blueprints-cold' }
+            'cold-v3' { $media.scene = 'blueprints-cold' }
+            'delivery-v4' { $media.mediaProtocol = 4 }
             'legacy' { $record = $media; $record.schemaVersion = 1 }
             'wrong-attempt' { $media.attemptId = [Guid]::NewGuid().ToString('N') }
             'wrong-inventory' { $media.inventorySha256 = 'D' * 64 }
@@ -390,15 +436,20 @@ try {
         }
         [IO.File]::WriteAllText([IO.Path]::Combine($folder.FullName, 'active-attempt.json'), ($record | ConvertTo-Json -Depth 6 -Compress))
         $permit = $read.Invoke($null, [object[]]@($root))
-        if (($null -ne $permit) -ne ($trial -eq 'armed')) { throw "Unexpected media decision for $trial." }
+        if (($null -ne $permit) -ne ($trial -in 'armed','armed-cold','armed-haul','armed-rocket','armed-construction')) { throw "Unexpected media decision for $trial." }
         if ($null -eq $permit) { continue }
         $check = $permit.GetType().GetMethod('MatchesMediaRequest', [Reflection.BindingFlags]'Instance,NonPublic')
         $request = @{
-            schemaVersion = 1; kind = 'media-identify'; step = 1; mediaProtocol = 3; scenario = 'workshop-media'
-            scene = 'blueprints-delivery'; attemptId = $id; nonce = 'a' * 64; fixtureSha256 = 'c' * 64
+            schemaVersion = 1; kind = 'media-identify'; step = 1; mediaProtocol = $media.mediaProtocol; scenario = 'workshop-media'
+            scene = $media.scene; attemptId = $id; nonce = 'a' * 64; fixtureSha256 = 'c' * 64
             profileScope = 'shared-profile-workshop-media'; playerMode = 'windowed'
         }
-        foreach ($change in @{}, @{step=2}, @{kind='load'}, @{mediaProtocol=2}, @{mediaProtocol=1}, @{fixtureSha256='d' * 64},
+        $otherProtocol = if ($trial -eq 'armed-cold') { 3 } else { 4 }
+        $otherScene = if ($trial -eq 'armed-cold') { 'blueprints-delivery' } else { 'blueprints-cold' }
+        if ($trial -eq 'armed-rocket') { $otherProtocol = 7; $otherScene = 'blueprints-construction' }
+        if ($trial -eq 'armed-construction') { $otherProtocol = 6; $otherScene = 'proto-rocket' }
+        foreach ($change in @{}, @{mediaProtocol=$otherProtocol}, @{scene=$otherScene},
+            @{step=2}, @{kind='load'}, @{mediaProtocol=2}, @{mediaProtocol=1}, @{fixtureSha256='d' * 64},
             @{nonce='e' * 64}, @{attemptId='stale'}, @{scene='other'}, @{savePlan=@{}}) {
             $frame = $request.Clone()
             foreach ($key in $change.Keys) { $frame[$key] = $change[$key] }
@@ -407,18 +458,25 @@ try {
         }
         $command = $permit.GetType().GetMethod('MatchesMediaCommand', [Reflection.BindingFlags]'Instance,NonPublic')
         $request.session = [Guid]::NewGuid().ToString('N')
-        foreach ($step in 3, 5, 7, 9, 11, 13) {
+        $steps = 3, 5, 7, 9, 11, 13
+        if ($trial -eq 'armed-haul') { $steps += 15, 17, 19 }
+        foreach ($step in $steps) {
             $request.step = $step
             $request.kind = switch ($step) {
                 3 { 'media-load' }
-                13 { 'media-quit' }
+                13 { if ($trial -eq 'armed-haul') { 'media-haul' } else { 'media-quit' } }
+                15 { 'media-check-haul' }
+                17 { 'media-clear' }
+                19 { 'media-quit' }
                 { $_ -in 5, 9 } { 'media-prepare' }
                 { $_ -in 7, 11 } { 'media-confirm' }
             }
             if ($step -in 5, 7, 9, 11) {
                 $request.shot = if ($step -lt 9) { 'before' } else { 'after' }
             } else { $request.Remove('shot') }
-            foreach ($change in @{}, @{session=''}, @{session=$id}, @{kind='quit'}, @{step=4}, @{step="$step"},
+            $wrongKind = if ($step -eq 13 -and $trial -eq 'armed-haul') { 'media-clear' } else { 'media-haul' }
+            foreach ($change in @{}, @{mediaProtocol=$otherProtocol}, @{scene=$otherScene}, @{kind=$wrongKind},
+                @{session=''}, @{session=$id}, @{kind='quit'}, @{step=4}, @{step="$step"},
                 @{shot='foreign'}, @{mediaProtocol=2}, @{mediaProtocol=1}, @{scenario='smoke'}, @{scene='other'}, @{nonce='wrong'}, @{path='foreign.sav'}) {
                 $frame = $request.Clone()
                 foreach ($key in $change.Keys) { $frame[$key] = $change[$key] }
@@ -430,7 +488,7 @@ try {
                 $argsForCheck[1] = $expectedSession
                 if ($command.Invoke($permit, $argsForCheck) -ne ($change.Count -eq 0)) { throw 'Unexpected media command decision.' }
             }
-            if ($step -in 5, 7, 9, 11) {
+            if ($step -gt 3 -and $request.kind -ne 'media-quit') {
                 $abort = $request.Clone()
                 $abort.Remove('shot')
                 $abort.kind = 'media-quit'

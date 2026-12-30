@@ -11,7 +11,13 @@ internal sealed record WorkshopMediaPermit(string AttemptId, string InventorySha
 {
     public string State => "armed";
     public string Scenario => "workshop-media";
-    public string Scene => "blueprints-delivery";
+    internal const string FixtureId = "blueprints-delivery";
+    internal const string RocketFixtureId = "proto-current";
+    internal static string FixtureFor(int protocol) => protocol == 6 ? RocketFixtureId : FixtureId;
+    public string Scene => MediaProtocol switch
+    {
+        7 => "blueprints-construction", 6 => "proto-rocket", 5 => "blueprints-haul", 4 => "blueprints-cold", _ => FixtureId
+    };
     public string ProfileScope => "shared-profile-workshop-media";
     public string PlayerMode => "windowed";
     public int MediaProtocol { get; init; } = 3;
@@ -20,7 +26,7 @@ internal sealed record WorkshopMediaPermit(string AttemptId, string InventorySha
     internal bool IsBoundTo(string attempt, string sha) =>
         AttemptId == attempt && InventorySha256 == sha && RetailAcceptanceProof.IsHash(Nonce) &&
         RetailAcceptanceProof.IsHash(FixtureSha256) && HostProcessId > 0 && HostStartedMs > 0 && SessionId >= 0 &&
-        DeadlineUtc.Kind == DateTimeKind.Utc && MediaProtocol is 1 or 2 or 3;
+        DeadlineUtc.Kind == DateTimeKind.Utc && MediaProtocol is >= 1 and <= 7;
 
     internal object Identify() => new
     {
@@ -31,7 +37,7 @@ internal sealed record WorkshopMediaPermit(string AttemptId, string InventorySha
 
     internal WorkshopMediaScene VerifyIdentity(JsonElement frame, SmokeRuntimeIdentity expected, int pid)
     {
-        if (MediaProtocol != 3 || DateTime.UtcNow >= DeadlineUtc || expected.Isolated || expected.PlayerMode != PlayerMode ||
+        if (MediaProtocol is < 3 or > 7 || DateTime.UtcNow >= DeadlineUtc || expected.Isolated || expected.PlayerMode != PlayerMode ||
             !SmokeEvidence.IsExpectedFrame(frame, AttemptId, Nonce, "media-identity") ||
             !frame.TryGetProperty("mediaProtocol", out var protocol) || protocol.ValueKind != JsonValueKind.Number ||
             !protocol.TryGetInt32(out int version) || version != MediaProtocol ||
@@ -88,24 +94,30 @@ internal sealed partial class RetailAttemptLease
         private bool listening;
 
         /// <summary>Freeze staging and arm one authenticated rehearsal of the selected delivery fixture.</summary>
-        internal WorkshopMediaPermit ArmMedia(RetailFixtureManifest.Fixture fixture, FileDigest source, DateTime deadline)
+        internal WorkshopMediaPermit ArmMedia(RetailFixtureManifest.Fixture fixture, FileDigest source, DateTime deadline,
+            bool coldRoom = false, bool haul = false, bool rocket = false, bool construction = false)
         {
-            lock (permitGate) return PublishPermit(fixture, source, deadline);
+            if (haul && !coldRoom) throw new InvalidDataException("A Dirt haul requires the cold room.");
+            if (rocket && construction || (rocket || construction) && coldRoom)
+                throw new InvalidDataException("Select only one Workshop scene.");
+            int protocol = rocket ? 6 : construction ? 7 : haul ? 5 : coldRoom ? 4 : 3;
+            lock (permitGate) return PublishPermit(fixture, source, deadline, protocol);
         }
 
-        private WorkshopMediaPermit PublishPermit(RetailFixtureManifest.Fixture fixture, FileDigest source, DateTime deadline)
+        private WorkshopMediaPermit PublishPermit(RetailFixtureManifest.Fixture fixture, FileDigest source, DateTime deadline, int protocol)
         {
             if ((!canStage && requirePrepared == null) || armed != null) throw new InvalidOperationException("Only a fresh media owner can arm once.");
-            if (fixture.Id != "blueprints-delivery" || !RetailAcceptanceProof.IsHash(fixture.Sha256) ||
+            if (fixture.Id != WorkshopMediaPermit.FixtureFor(protocol) || !RetailAcceptanceProof.IsHash(fixture.Sha256) ||
                 fixture.Sha256 != source.Sha256 || fixture.Bytes <= 0 || fixture.Bytes != source.ByteLength ||
                 deadline.Kind != DateTimeKind.Utc || deadline <= DateTime.UtcNow)
                 throw new InvalidDataException("Expected the verified delivery fixture and a future UTC deadline.");
             using var host = Process.GetCurrentProcess();
             var permit = new WorkshopMediaPermit(AttemptId, digest, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
-                source.Sha256, host.Id, new DateTimeOffset(host.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(), host.SessionId, deadline);
+                source.Sha256, host.Id, new DateTimeOffset(host.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(), host.SessionId, deadline)
+                { MediaProtocol = protocol };
             var rows = Load();
             Verify(rows, staged: true);
-            RequireSelected(rows, fixture, source);
+            RequireSelected(rows, fixture, source, protocol);
             canStage = false;
             var recheck = requirePrepared;
             requirePrepared = null;
@@ -247,6 +259,7 @@ internal sealed partial class RetailAttemptLease
         {
             internal WorkshopCaptureLifetime Capture => capture;
             internal WorkshopMediaChild.Custody Custody => custody;
+            internal WorkshopMotionRecorder? Motion { get; set; }
 
             // Serialize only the synchronous commitment. A started peer must always reach its drain,
             // even if revocation wins immediately after the gate opens.
@@ -256,6 +269,7 @@ internal sealed partial class RetailAttemptLease
                 capture.Check();
                 requireCurrent();
                 capture.Check();
+                Motion?.RequireRecording();
                 return commit();
             });
 
@@ -266,13 +280,17 @@ internal sealed partial class RetailAttemptLease
                 if (!RecorderEffect(start)) throw new InvalidOperationException("Workshop recorder did not start.");
             }
 
-            internal Task Dispatch(Func<Action, object> command) => owner.WithPermit(permit, lifetime.Work, () =>
+            internal Task Dispatch(Func<Action, object> command, int step = 3) => owner.WithPermit(permit, lifetime.Work, () =>
             {
                 requirePlayerAndSaves();
                 capture.Check();
                 requireCurrent();
                 // Keep the idle phase through the last check. From send entry the write is indeterminate.
-                var message = command(capture.Check);
+                var message = command(() =>
+                {
+                    capture.Check();
+                    Motion?.Mark(step);
+                });
                 return send(message, capture.Token);
             });
 
@@ -314,13 +332,14 @@ internal sealed partial class RetailAttemptLease
         }
 
         internal async Task<WorkshopStillResult> RunPlayerAsync(WorkshopMediaInputs inputs, WorkshopMediaProfile profile,
-            WorkshopMediaOutput output, TextWriter progress, CancellationToken token, bool proofOfConcept = false)
+            WorkshopMediaOutput output, TextWriter progress, CancellationToken token, bool proofOfConcept = false,
+            WorkshopMotionRecorder.Pin? movie = null)
         {
             var context = RehearsalContext ?? throw new InvalidOperationException("Prepare the rehearsal before launch.");
             try
             {
                 return await RehearseMediaAsync(inputs, context.Recorder, context.Destination, token, Launch, progress,
-                    output, proofOfConcept).ConfigureAwait(false);
+                    output, proofOfConcept, movie).ConfigureAwait(false);
             }
             catch (Exception failure)
             {
@@ -362,7 +381,7 @@ internal sealed partial class RetailAttemptLease
         /// <summary>Listen before launch. Pin both saves through peer exit. Never remove even a partial copy.</summary>
         private async Task<WorkshopStillResult> RehearseMediaAsync(WorkshopMediaInputs inputs,
             string recorderDirectory, string attemptDirectory, CancellationToken token, Action<CancellationToken>? launch,
-            TextWriter progress, WorkshopMediaOutput? output, bool proofOfConcept = false)
+            TextWriter progress, WorkshopMediaOutput? output, bool proofOfConcept = false, WorkshopMotionRecorder.Pin? movie = null)
         {
             void Report(string message)
             {
@@ -387,7 +406,9 @@ internal sealed partial class RetailAttemptLease
                 token.ThrowIfCancellationRequested();
                 long started = Stopwatch.GetTimestamp();
                 var remaining = permit.DeadlineUtc - DateTime.UtcNow;
-                if (remaining <= TimeSpan.Zero || inputs.Delivery.Id != permit.Scene ||
+                if (remaining <= TimeSpan.Zero || permit.MediaProtocol >= 4 && !proofOfConcept ||
+                    movie != null && permit.MediaProtocol != 5 ||
+                    inputs.Delivery.Id != WorkshopMediaPermit.FixtureFor(permit.MediaProtocol) ||
                     inputs.Delivery.Sha256 != permit.FixtureSha256 || inputs.Sources.Fixture.Sha256 != permit.FixtureSha256 ||
                     inputs.Delivery.Bytes != inputs.Sources.Fixture.ByteLength)
                     throw new InvalidDataException("Expired or mismatched media permit.");
@@ -450,6 +471,7 @@ internal sealed partial class RetailAttemptLease
                     Path.Combine(root, "Player.log"), false, paths.ProductDirectory, inputs.Candidate.ProductSha256,
                     paths.CompanionDirectory, inputs.CompanionSha256);
                 var scene = Authorized(() => permit.VerifyIdentity(frame, expected, player.Id));
+                DateTimeOffset playerStarted = player.StartTime.ToUniversalTime();
                 Report($"Authenticated ONI process {player.Id}.");
                 void RequirePlayerAndSaves()
                 {
@@ -458,15 +480,17 @@ internal sealed partial class RetailAttemptLease
                         MediaFileStamp.RequireIdentity(copy, copyPath) != created.Identity)
                         throw new InvalidDataException("Media authorization ended.");
                 }
-                async Task<WorkshopMediaScene.Take?> QuitAsync()
+                async Task<WorkshopMediaScene.Take?> QuitAsync(bool captured)
                 {
                     Report("Requesting ONI exit.");
+                    DateTimeOffset requested = default;
                     await Authorized(() =>
                     {
                         RequirePlayerAndSaves();
                         var message = scene.Quit();
                         lifetime.Exit.ThrowIfCancellationRequested();
                         if (DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidDataException("Media permit expired.");
+                        requested = DateTimeOffset.UtcNow;
                         return pipe.SendAsync(message, lifetime.Exit);
                     }, exiting: true).ConfigureAwait(false);
                     var detached = await Authorized(() => pipe.ReceiveAsync(AttemptId, permit.Nonce,
@@ -476,12 +500,17 @@ internal sealed partial class RetailAttemptLease
                         scene.AcceptDetached(detached);
                         return player.WaitForExitAsync(lifetime.Exit);
                     }, exiting: true).ConfigureAwait(false);
+                    var exited = DateTimeOffset.UtcNow;
                     authenticatedPeerExited = true;
                     launchPending = false;
                     Report($"ONI exited with code {player.ExitCode}.");
+                    var quit = captured && player.ExitCode == UnityShutdownFault.AccessViolation
+                        ? new WorkshopMediaScene.MediaQuit(player.Id, playerStarted, frame.GetProperty("gameBuild").GetInt32(),
+                            inputs.Candidate.BuildReferenceSha256, requested, exited) : null;
+                    var fault = quit == null ? null : UnityShutdownFault.ObserveMedia(quit);
                     return Authorized(() =>
                     {
-                        var take = scene.VerifyExit(player.ExitCode, MediaFileStamp.Inspect(outcomePath)?.Sha256);
+                        var take = scene.VerifyExit(player.ExitCode, MediaFileStamp.Inspect(outcomePath)?.Sha256, quit, fault);
                         if (MediaFileStamp.Read(source, fixture.Path) != original || MediaFileStamp.Read(copy, copyPath) != created)
                             throw new InvalidDataException("Media save identity changed before exit.");
                         return take;
@@ -536,7 +565,15 @@ internal sealed partial class RetailAttemptLease
                         }
                         await LoadAsync(new(this, permit, lifetime, guard, custody, RequireCurrent,
                             RequirePlayerAndSaves, pipe.SendAsync)).ConfigureAwait(false);
-                        guard.Check();
+                        // Let the held scene settle before the sole window binding, within the load budget.
+                        await Task.Delay(TimeSpan.FromSeconds(2), guard.Token).ConfigureAwait(false);
+                        Authorized(() =>
+                        {
+                            guard.Check();
+                            RequireCurrent();
+                            guard.Check();
+                            return true;
+                        });
                     }
                     catch (Exception error)
                     {
@@ -593,29 +630,66 @@ internal sealed partial class RetailAttemptLease
                         RequirePlayerAndSaves, pipe.SendAsync);
                     if (!proofOfConcept) await LoadAsync(commands).ConfigureAwait(false);
 
-                    async Task<WorkshopBinEvidence> ViewAsync(Func<Action, object> command)
+                    async Task<WorkshopBinEvidence> ViewAsync(Func<Action, object> command, int step)
                     {
-                        await commands.Dispatch(command).ConfigureAwait(false);
+                        await commands.Dispatch(command, step).ConfigureAwait(false);
                         var view = await Receive("media-view", capture.Token).ConfigureAwait(false);
-                        return commands.Settle(() => scene.AcceptView(view, window.Width, window.Height));
+                        var result = commands.Settle(() => scene.AcceptView(view, window.Width, window.Height));
+                        commands.Motion?.Mark(view.GetProperty("step").GetInt32());
+                        return result;
                     }
 
-                    if (proofOfConcept) Report("Capturing the paused colony before opening the bin.");
+                    async Task AdvanceHaulAsync(int step)
+                    {
+                        await commands.Dispatch(scene.AdvanceHaul, step).ConfigureAwait(false);
+                        var reply = await Receive("media-haul-view", capture.Token).ConfigureAwait(false);
+                        var sample = commands.Settle(() => scene.AcceptHaul(reply));
+                        commands.Motion?.Mark(sample.Step);
+                    }
+
+                    async Task HoldDeliveryAsync()
+                    {
+                        await ViewAsync(scene.Confirm, 11).ConfigureAwait(false);
+                        Report("Waiting for cold Dirt delivery and native hot Dirt refusal.");
+                        await AdvanceHaulAsync(13).ConfigureAwait(false);
+                        Report("Capturing the paused hot Dirt hover.");
+                    }
+
+                    async Task ClearAsync()
+                    {
+                        Report("Clearing the upper limit and waiting for hot Dirt delivery.");
+                        await AdvanceHaulAsync(17).ConfigureAwait(false);
+                    }
+
+                    async Task ConfirmDeliveryAsync()
+                    {
+                        await AdvanceHaulAsync(15).ConfigureAwait(false);
+                        if (movie != null) await ClearAsync().ConfigureAwait(false);
+                    }
+
+                    bool haul = permit.MediaProtocol == 5;
+                    if (proofOfConcept) Report(permit.MediaProtocol switch
+                    {
+                        6 => "Capturing the paused rocket cabin.",
+                        7 => "Capturing the paused construction material picker.",
+                        _ => "Capturing the paused colony before opening the bin."
+                    });
                     var result = await WorkshopStillRecorder.CaptureAsync(window, recorderDirectory, attemptDirectory,
                         proofOfConcept, async () =>
                         {
-                            if (proofOfConcept) Report("Verified the private colony still. Preparing the bin.");
-                            var before = await ViewAsync(scene.Prepare).ConfigureAwait(false);
+                            if (proofOfConcept) Report("Verified the private colony still. Preparing the controls.");
+                            var before = await ViewAsync(scene.Prepare, 5).ConfigureAwait(false);
                             Report("Capturing the before still.");
                             return before;
                         }, async () =>
                         {
                             // The recorder has flushed, reopened and decoded before.png and still pins it.
-                            await ViewAsync(scene.Confirm).ConfigureAwait(false);
-                            await ViewAsync(scene.Prepare).ConfigureAwait(false);
+                            await ViewAsync(scene.Confirm, 7).ConfigureAwait(false);
+                            await ViewAsync(scene.Prepare, 9).ConfigureAwait(false);
                             Report("Capturing the after still.");
-                        }, commands).ConfigureAwait(false);
-                    await ViewAsync(scene.Confirm).ConfigureAwait(false);
+                        }, commands, haul ? HoldDeliveryAsync : null, haul ? ConfirmDeliveryAsync : null, movie).ConfigureAwait(false);
+                    if (!haul) await ViewAsync(scene.Confirm, 11).ConfigureAwait(false);
+                    else if (movie == null) await ClearAsync().ConfigureAwait(false);
                     RequireCurrent();
                     capture.Check();
                     return result;
@@ -637,15 +711,16 @@ internal sealed partial class RetailAttemptLease
                     !player.HasExited && pipe.IsPeerConnected())
                 {
                     // A recorder failure never awards a take. The still-owned paused peer can nevertheless exit.
-                    try { await QuitAsync().ConfigureAwait(false); }
+                    try { await QuitAsync(captured: false).ConfigureAwait(false); }
                     catch (Exception quitFailure) { throw new AggregateException(captureFailure, quitFailure); }
                     throw;
                 }
-                var colony = await QuitAsync().ConfigureAwait(false) ??
+                var colony = await QuitAsync(captured: true).ConfigureAwait(false) ??
                     throw new InvalidDataException("Incomplete workshop capture.");
                 return Authorized(() =>
                 {
-                    foreach (var still in new WorkshopStillRecorder.IStill?[] { pair.Before, pair.After, pair.Scene })
+                    movie?.RequireCurrent(pair.Movie);
+                    foreach (var still in new WorkshopStillRecorder.IStill?[] { pair.Before, pair.After, pair.Scene, pair.Delivery })
                         if (still != null && MediaFileStamp.Inspect(Path.Combine(attemptDirectory, still.Name)) != still.Stamp)
                             throw new InvalidDataException("Workshop output changed before exit.");
                     lifetime.Work.ThrowIfCancellationRequested();

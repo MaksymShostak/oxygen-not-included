@@ -8,7 +8,7 @@ namespace MaksymShostak.OniModPipeline.RetailPlayer;
 /// <summary>Compare against verified staged 1080p bytes only. The caller establishes ownership and exit.</summary>
 internal static class WorkshopWindowPreferences
 {
-    internal static bool MatchesExit(byte[] staged, byte[] observed)
+    internal static bool MatchesExit(byte[] staged, byte[] observed, RetailFixtureManifest.Fixture? fixture = null)
     {
         try
         {
@@ -21,7 +21,8 @@ internal static class WorkshopWindowPreferences
             parser.Consume<StreamStart>();
             parser.Consume<DocumentStart>();
             parser.Consume<MappingStart>();
-            Scalar? session = null, numerator = null, denominator = null;
+            Scalar? session = null, numerator = null, denominator = null, counter = null;
+            int counters = 0;
             int intTables = 0;
             while (!parser.TryConsume<MappingEnd>(out _))
             {
@@ -32,6 +33,13 @@ internal static class WorkshopWindowPreferences
                 {
                     var key = parser.Consume<Scalar>();
                     var value = parser.Consume<Scalar>();
+                    if (table == "ints" && key.Value == "NextUniqueID")
+                    {
+                        counters++;
+                        if (key.Style == ScalarStyle.Plain && value.Style == ScalarStyle.Plain &&
+                            value.Value == "9294923" && text[(int)value.Start.Index..(int)value.End.Index] == value.Value)
+                            counter = value;
+                    }
                     if (table != "ints" || key.Value is not ("SESSION_ID" or "RefreshRateNumerator" or "RefreshRateDenominator")) continue;
                     if (key.Style != ScalarStyle.Plain || value.Style != ScalarStyle.Plain ||
                         text[(int)value.Start.Index..(int)value.End.Index] != value.Value) return false;
@@ -55,11 +63,23 @@ internal static class WorkshopWindowPreferences
                     expected = expected[..(int)field.Start.Index] + value + expected[(int)field.End.Index..];
                 return observed.AsSpan(bom).SequenceEqual(utf8.GetBytes(expected));
             }
-            if (Matches((session, next))) return true;
-            if (numerator?.Value != "60") return false;
-            return Matches((session, next), (numerator, "32")) ||
-                (intTables == 1 && denominator?.Value == "1" &&
-                 Matches((session, next), (numerator, "532717282"), (denominator, "8888000")));
+            bool MatchesSession()
+            {
+                if (Matches((session, next))) return true;
+                if (numerator?.Value != "60") return false;
+                return Matches((session, next), (numerator, "32")) ||
+                    (intTables == 1 && denominator?.Value == "1" &&
+                     Matches((session, next), (numerator, "532717282"), (denominator, "8888000")));
+            }
+            if (MatchesSession()) return true;
+
+            // Only this QA save loads Game.Settings.nextUniqueID 9368453. Both counters have
+            // seven digits, so replacing the baseline leaves all other scalar offsets intact.
+            if (intTables != 1 || counters != 1 || counter == null || fixture is not
+                { Id: WorkshopMediaPermit.RocketFixtureId, ProducerBuild: 766861,
+                  Sha256: "955aee3a2f5a25ec238d02b2c0431cc963ff0abb43c540e352ff48bc5f1e5357" }) return false;
+            text = text[..(int)counter.Start.Index] + "9368453" + text[(int)counter.End.Index..];
+            return MatchesSession();
         }
         catch (Exception problem) when (problem is YamlException or ArgumentException or InvalidOperationException)
         {

@@ -39,7 +39,10 @@ public sealed class WorkshopMediaInputTests
     [Arguments("assembly-name", "companion DLL")]
     [Arguments("companion", "companion DLL")]
     [Arguments("valid", "")]
-    public async Task InspectInputs_BindsOnlyTheDeliverySceneAndMatchingBinaries(string trial, string error)
+    [Arguments("rocket", "")]
+    [Arguments("rocket-delivery", "proto-current")]
+    [Arguments("proto-default", "blueprints-delivery")]
+    public async Task InspectInputs_BindsOnlyTheSelectedFixtureAndMatchingBinaries(string trial, string error)
     {
         await using var candidate = await CandidateFixture.CreateMixedAsync();
         var provenance = await candidate.ReadJsonAsync<BuildProvenance>(candidate.Layout.BuildProvenancePath);
@@ -48,7 +51,8 @@ public sealed class WorkshopMediaInputTests
         var saveHash = Hash(save);
         var companionHash = Hash(dll);
         await Assert.That(Directory.Exists(candidate.Layout.RecordedAcceptanceDirectory)).IsFalse();
-        var result = await InvokeWithoutProfileAsync(["capture-workshop-media", "inspect-inputs", .. arguments]);
+        string[] scene = trial is "rocket" or "rocket-delivery" ? ["--rocket"] : [];
+        var result = await InvokeWithoutProfileAsync(["capture-workshop-media", "inspect-inputs", .. arguments, .. scene]);
 
         await Assert.That(Directory.Exists(candidate.Layout.RecordedAcceptanceDirectory)).IsFalse();
         await Assert.That(File.Exists(candidate.Layout.InstallationReceiptPath)).IsFalse();
@@ -71,7 +75,7 @@ public sealed class WorkshopMediaInputTests
         await Assert.That(facts.GetProperty("schemaVersion").GetInt32()).IsEqualTo(1);
         await Assert.That(facts.GetProperty("kind").GetString()).IsEqualTo("workshop-media-inputs");
         await Assert.That(facts.GetProperty("candidateDigest").GetString()).IsEqualTo(provenance.ReleaseContentDigest);
-        await Assert.That(facts.GetProperty("fixtureId").GetString()).IsEqualTo("blueprints-delivery");
+        await Assert.That(facts.GetProperty("fixtureId").GetString()).IsEqualTo(trial == "rocket" ? "proto-current" : "blueprints-delivery");
         await Assert.That(facts.GetProperty("fixtureSha256").GetString()).IsEqualTo(saveHash);
         await Assert.That(facts.GetProperty("retailFixtureManifestSha256").GetString()).IsEqualTo(Hash(policy));
         await Assert.That(facts.GetProperty("gameAssemblySha256").GetString()).IsEqualTo(Hash(game));
@@ -84,7 +88,12 @@ public sealed class WorkshopMediaInputTests
         var save = temp.GetPath("blueprints-delivery.sav");
         var policy = temp.GetPath("manifest.json");
         // The intervening save is approved for another role, even with its own correct digest.
-        await File.WriteAllTextAsync(save, trial == "intervening" ? "intervening source" : "delivery source");
+        await File.WriteAllTextAsync(save, trial switch
+        {
+            "intervening" => "intervening source",
+            "rocket" or "proto-default" => "current source",
+            _ => "delivery source"
+        });
         await File.WriteAllTextAsync(policy, RetailAcceptanceEvidenceTests.TestFixtureManifest + (trial == "manifest" ? "\n" : ""));
         var gameRoot = temp.GetPath("steamapps", "common", "OxygenNotIncluded");
         var managed = Directory.CreateDirectory(Path.Combine(gameRoot, "OxygenNotIncluded_Data", "Managed"));
@@ -302,6 +311,27 @@ public sealed class WorkshopMediaInputTests
     [Arguments("capture-no-consent", "--shared-profile-workshop-media")]
     [Arguments("proof-without-capture", "--proof-of-concept requires --capture")]
     [Arguments("proof-capture", "game build supported by the media companion")]
+    [Arguments("cold-without-proof", "--cold-room requires --capture and --proof-of-concept")]
+    [Arguments("cold-capture", "game build supported by the media companion")]
+    [Arguments("haul-without-room", "--haul requires --cold-room, --proof-of-concept and --capture")]
+    [Arguments("haul-without-proof", "--haul requires --cold-room, --proof-of-concept and --capture")]
+    [Arguments("haul-without-capture", "--haul requires --cold-room, --proof-of-concept and --capture")]
+    [Arguments("haul-capture", "game build supported by the media companion")]
+    [Arguments("film-no-consent", "--shared-profile-workshop-media")]
+    [Arguments("film-without-capture", "--film requires --haul")]
+    [Arguments("film-without-proof", "--film requires --haul")]
+    [Arguments("film-without-room", "--film requires --haul")]
+    [Arguments("film-without-haul", "--film requires --haul")]
+    [Arguments("film-capture", "game build supported by the media companion")]
+    [Arguments("rocket-capture", "game build supported by the media companion")]
+    [Arguments("construction-capture", "game build supported by the media companion")]
+    [Arguments("rocket-without-proof", "each require --capture and --proof-of-concept")]
+    [Arguments("construction-without-proof", "each require --capture and --proof-of-concept")]
+    [Arguments("rocket-without-capture", "each require --capture and --proof-of-concept")]
+    [Arguments("construction-without-capture", "each require --capture and --proof-of-concept")]
+    [Arguments("both-subjects", "Choose only one")]
+    [Arguments("rocket-cold", "Choose only one")]
+    [Arguments("construction-haul", "Choose only one")]
     [Arguments("unsupported-runtime", "game build supported by the media companion")]
     [Arguments("prior", "receipt")]
     [Arguments("unsafe", "destination")]
@@ -342,7 +372,7 @@ public sealed class WorkshopMediaInputTests
         var provenance = await candidate.ReadJsonAsync<BuildProvenance>(candidate.Layout.BuildProvenancePath);
         using var temp = new TemporaryDirectory();
         using var output = new TemporaryDirectory();
-        var inputs = await PrepareSourcesAsync(temp, candidate, provenance, "valid");
+        var inputs = await PrepareSourcesAsync(temp, candidate, provenance, trial == "rocket-capture" ? "rocket" : "valid");
         string local = trial is "tilde-prefix-neighbor-pointer" or "tilde-prefix-pointer" ? "Local~1" : "Local";
         var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath(local));
         using var external = new TemporaryDirectory();
@@ -469,6 +499,27 @@ public sealed class WorkshopMediaInputTests
             "capture-no-consent" => ["--capture"],
             "proof-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept"],
             "proof-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept"],
+            "cold-without-proof" => ["--shared-profile-workshop-media", "--capture", "--cold-room"],
+            "cold-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room"],
+            "haul-without-room" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--haul"],
+            "haul-without-proof" => ["--shared-profile-workshop-media", "--capture", "--cold-room", "--haul"],
+            "haul-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept", "--cold-room", "--haul"],
+            "haul-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--haul"],
+            "film-no-consent" => ["--capture", "--proof-of-concept", "--cold-room", "--haul", "--film"],
+            "film-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept", "--cold-room", "--haul", "--film"],
+            "film-without-proof" => ["--shared-profile-workshop-media", "--capture", "--cold-room", "--haul", "--film"],
+            "film-without-room" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--haul", "--film"],
+            "film-without-haul" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--film"],
+            "film-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--haul", "--film"],
+            "rocket-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--rocket"],
+            "construction-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--construction"],
+            "rocket-without-proof" => ["--shared-profile-workshop-media", "--capture", "--rocket"],
+            "construction-without-proof" => ["--shared-profile-workshop-media", "--capture", "--construction"],
+            "rocket-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept", "--rocket"],
+            "construction-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept", "--construction"],
+            "both-subjects" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--rocket", "--construction"],
+            "rocket-cold" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--rocket", "--cold-room"],
+            "construction-haul" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--construction", "--cold-room", "--haul"],
             "unsupported-runtime" => ["--shared-profile-workshop-media", "--capture"],
             _ => ["--shared-profile-workshop-media"]
         };
@@ -490,7 +541,11 @@ public sealed class WorkshopMediaInputTests
         if (junction) await Assert.That(new DirectoryInfo(attempts).LinkTarget).IsEqualTo(linkTarget);
         await Assert.That(before.SequenceEqual(Snapshot())).IsTrue();
         await Assert.That(Directory.EnumerateFileSystemEntries(output.Path).Any()).IsFalse();
-        await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "capture-no-consent" or "proof-without-capture" or "alias" ? 0 : 1);
+        await Assert.That(profiles).IsEqualTo(trial is "no-consent" or "capture-no-consent" or "proof-without-capture"
+            or "cold-without-proof" or "haul-without-room" or "haul-without-proof" or "haul-without-capture" or "alias"
+            or "film-no-consent" or "film-without-capture" or "film-without-proof" or "film-without-room" or "film-without-haul"
+            or "rocket-without-proof" or "construction-without-proof" or "rocket-without-capture" or "construction-without-capture"
+            or "both-subjects" or "rocket-cold" or "construction-haul" ? 0 : 1);
         await Assert.That((result.StandardOutput + result.StandardError).Contains("personal.sav", StringComparison.Ordinal)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains(oldId, StringComparison.OrdinalIgnoreCase)).IsFalse();
         await Assert.That((result.StandardOutput + result.StandardError).Contains("Campaign~Winter", StringComparison.OrdinalIgnoreCase)).IsFalse();

@@ -28,6 +28,86 @@ public sealed class WorkshopBinEvidenceTests
     }
 
     [Test]
+    [Arguments(6, "proto-rocket")]
+    [Arguments(7, "blueprints-construction")]
+    public async Task PausedSubject_BindsTheSameTargetAndMaterialAcrossBothRanges(int protocol, string sceneId)
+    {
+        bool rocket = protocol == 6;
+        var limits = new { enabled = true, lowK = 223, highK = 318 };
+        var subject = rocket ? JsonSerializer.SerializeToNode(new
+        {
+            world = 9, cell = 12345, tileId = 8198417, craftId = 8180788, module = "HabitatModuleMedium",
+            grounded = true, launchRequested = false, filter = "Obsidian", furnishings = 2
+        })! : JsonSerializer.SerializeToNode(new
+        {
+            widgetId = -12, targetId = -13, selectedBlueprint = "InsulationTile", selectedTag = "Ceramic",
+            recipeKg = 400, availableKg = 500, siteIdsBefore = new[] { 11 }, siteIdsNow = new[] { 11 },
+            settings = new { settingsSource = "options-file", currentSchema = true, runtime = limits, saved = limits }
+        })!;
+        var permit = new WorkshopMediaPermit(Guid.NewGuid().ToString("N"), new string('a', 64), new string('b', 64),
+            new string('c', 64), 1, 1, 1, DateTime.UtcNow.AddMinutes(2)) { MediaProtocol = protocol };
+        await Assert.That(permit.Scene).IsEqualTo(sceneId);
+        void Observe(Action<JsonNode>? changeHeld = null, Action<JsonNode>? changeAfter = null)
+        {
+            var scene = new WorkshopMediaScene(permit);
+            var frame = JsonSerializer.SerializeToNode(scene.Load())!;
+            frame["kind"] = "media-held";
+            frame["step"] = 4;
+            frame["generation"] = 1;
+            frame["world"] = rocket ? 9 : 0;
+            frame["game"] = -42;
+            frame["timeBits"] = BitConverter.DoubleToInt64Bits(12.75);
+            frame["frame"] = 100;
+            frame["paused"] = true;
+            frame["modal"] = false;
+            frame["subject"] = subject.DeepClone();
+            changeHeld?.Invoke(frame["subject"]!);
+            scene.AcceptHeld(JsonSerializer.SerializeToElement(frame));
+            frame["kind"] = "media-view";
+            foreach (int step in new[] { 6, 8, 10, 12 })
+            {
+                _ = step is 6 or 10 ? scene.Prepare() : scene.Confirm();
+                frame["step"] = step;
+                frame["frame"] = 100 + step;
+                frame["render"] = step;
+                frame["shot"] = step < 10 ? "before" : "after";
+                frame["view"] = JsonSerializer.SerializeToNode(View(step >= 10, v =>
+                {
+                    v["world"] = rocket ? 9 : 0;
+                    v["cell"] = rocket ? 12345 : -1;
+                    v["binId"] = rocket ? frame["subject"]!["tileId"]!.GetValue<int>() : -13;
+                    v["prefab"] = rocket ? "StorageTile" : "InsulationTile";
+                    if (rocket) return;
+                    v["highK"] = step < 10 ? 298 : 293;
+                    v["highText"] = step < 10 ? "25" : "20";
+                }));
+                if (step == 10) changeAfter?.Invoke(frame);
+                scene.AcceptView(JsonSerializer.SerializeToElement(frame), 1280, 720);
+            }
+        }
+        Observe();
+        await Assert.That(() => Observe(changeAfter: f => f["view"]!["prefab"] = "StorageLocker")).Throws<InvalidDataException>();
+        await Assert.That(() => Observe(changeAfter: f =>
+        {
+            f["view"]!["highK"] = rocket ? 293 : 278;
+            f["view"]!["highText"] = rocket ? "20" : "5";
+        })).Throws<InvalidDataException>();
+        if (rocket)
+        {
+            await Assert.That(() => Observe(s => s["tileId"] = 8214294)).Throws<InvalidDataException>();
+            await Assert.That(() => Observe(s => s["filter"] = "Ceramic")).Throws<InvalidDataException>();
+            await Assert.That(() => Observe(s => s["launchRequested"] = true)).Throws<InvalidDataException>();
+            return;
+        }
+        await Assert.That(() => Observe(s => s["selectedBlueprint"] = "Tile")).Throws<InvalidDataException>();
+        await Assert.That(() => Observe(s => s["selectedTag"] = "Dirt")).Throws<InvalidDataException>();
+        await Assert.That(() => Observe(s => s["siteIdsNow"]!.AsArray().Add(12))).Throws<InvalidDataException>();
+        await Assert.That(() => Observe(s => s["settings"]!["saved"]!["highK"] = 293)).Throws<InvalidDataException>();
+        await Assert.That(() => Observe(s => s["settings"]!["runtime"]!["enabled"] = false)).Throws<InvalidDataException>();
+        await Assert.That(() => Observe(changeAfter: f => f["subject"]!["selectedTag"] = "IgneousRock")).Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task BothNativeCelsiusSpellingsKeepTheSameTopLeftRecorderCrops()
     {
         foreach (string suffix in new[] { "\u00B0C", "\u00BAC" })

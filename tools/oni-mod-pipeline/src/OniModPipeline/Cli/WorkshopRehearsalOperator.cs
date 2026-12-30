@@ -15,9 +15,16 @@ internal static class WorkshopRehearsalOperator
         WorkshopRehearsalHost host, WorkshopMediaDisplay display, WorkshopSaveInventory saves,
         WorkshopMediaOutput output, TextWriter progress, Func<Task<WorkshopMediaInputs>> reread,
         Action<string> remedy, Action beginExecution, bool windowed1080p, CancellationToken token,
-        bool proofOfConcept = false)
+        bool proofOfConcept = false, bool coldRoom = false, bool haul = false, bool rocket = false, bool construction = false,
+        bool film = false)
     {
-        plan.Report(progress, capture: true);
+        if (film && !haul) throw new InvalidDataException("A movie requires the Dirt haul.");
+        if (haul && !coldRoom) throw new InvalidDataException("A Dirt haul requires the cold room.");
+        if (coldRoom && !proofOfConcept) throw new InvalidDataException("The cold room requires a private proof.");
+        if ((rocket || construction) && (!proofOfConcept || coldRoom || rocket && construction) ||
+            plan.Inputs.Delivery.Id != (rocket ? WorkshopMediaPermit.RocketFixtureId : WorkshopMediaPermit.FixtureId))
+            throw new InvalidDataException("Select one private proof scene and its matching fixture.");
+        plan.Report(progress, capture: true, construction: construction);
         if (proofOfConcept)
             progress.WriteLine("Private proof of concept at the native client size. Ineligible for QA or publication.");
         if (windowed1080p)
@@ -34,6 +41,13 @@ internal static class WorkshopRehearsalOperator
         }
         host.RequireTools(plan.Selection.Recorder);
         RequireFreeProbes(profile.Paths, remedy);
+        using var movie = film ? new WorkshopMotionRecorder.Pin() : null;
+        if (film)
+        {
+            remedy("Allow 21 GiB free on the private output drive for the movie, stills and reserve.");
+            WorkshopMotionRecorder.RequireSpace(output.DirectoryPath);
+            progress.WriteLine("Recording one silent 1920x1080 FFV1 movie from before the bin edit through hot Dirt delivery.");
+        }
         remedy("Close ONI in every session and check the profile lease and private backup storage.");
         token.ThrowIfCancellationRequested();
         beginExecution();
@@ -46,16 +60,17 @@ internal static class WorkshopRehearsalOperator
             progress.Flush();
             remedy("Preparation stopped. Check the original Local pair, profile and private save copy.");
             token.ThrowIfCancellationRequested();
-            owner.PrepareRehearsal(plan, profile, display, saves, windowed1080p);
+            owner.PrepareRehearsal(plan, profile, display, saves, windowed1080p, construction);
             remedy("Check the private results directory and available space.");
             output.Create();
             RequireFreeProbes(profile.Paths, remedy);
             remedy("Check the desktop and staged inputs before arming capture.");
             host.RequireDesktop();
             token.ThrowIfCancellationRequested();
-            owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(10));
-            remedy("Player capture stopped. Inspect the private player log and any partial stills.");
-            result = await owner.RunPlayerAsync(inputs, profile, output, progress, token, proofOfConcept).ConfigureAwait(false);
+            owner.ArmMedia(inputs.Delivery, inputs.Sources.Fixture, DateTime.UtcNow.AddMinutes(10), coldRoom, haul, rocket, construction);
+            remedy(film ? "Player capture stopped. Inspect the private player log, partial movie and stills." :
+                "Player capture stopped. Inspect the private player log and any partial stills.");
+            result = await owner.RunPlayerAsync(inputs, profile, output, progress, token, proofOfConcept, movie).ConfigureAwait(false);
         }
         finally
         {
@@ -74,20 +89,34 @@ internal static class WorkshopRehearsalOperator
         remedy("Profile reconciled. Check the private stills and result directory. No verified result was published.");
         token.ThrowIfCancellationRequested();
         if (result.AttemptId != owner.AttemptId) throw new InvalidDataException();
-        output.RequirePair(result.Stills, proofOfConcept);
+        output.RequirePair(result.Stills, proofOfConcept, haul, film);
+        token.ThrowIfCancellationRequested();
         string path = Path.Combine(output.DirectoryPath, "result.json");
         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             JsonSerializer.Serialize(file, new
             {
                 schemaVersion = 1,
-                kind = proofOfConcept ? "private-blueprints-proof-of-concept" : "private-blueprints-rehearsal",
+                kind = rocket ? "private-proto-rocket-proof-of-concept" :
+                    construction ? "private-blueprints-construction-proof-of-concept" :
+                    film ? "private-blueprints-haul-film-proof-of-concept" :
+                    haul ? "private-blueprints-haul-proof-of-concept" :
+                    coldRoom ? "private-blueprints-cold-proof-of-concept" :
+                    proofOfConcept ? "private-blueprints-proof-of-concept" : "private-blueprints-rehearsal",
                 profileReconciled = true,
                 pixelAssessment = proofOfConcept ? "ineligible-for-qa-or-publication" : "pending", result
             }, JsonSerializerOptions.Web);
             file.Flush(true);
         }
-        progress.WriteLine(proofOfConcept
+        if (result.Stills.Movie is { } source)
+            progress.WriteLine($"Inspect private {source.Name} ({source.Video.Frames} frames, maximum gap {source.Video.MaxGapMs} ms) for continuity and readability.");
+        progress.WriteLine(rocket || construction
+            ? $"Profile reconciled. Inspect scene.png (context), after.png ({(rocket ? "03" : "04")}) and before.png (intermediate). Result {path}"
+            : haul
+            ? $"Profile reconciled. Inspect scene.png (cover), after.png (01), 02-delivery.png and before.png (intermediate). Result {path}"
+            : coldRoom
+            ? $"Profile reconciled. Inspect scene.png (cover), after.png (01) and before.png (intermediate). Result {path}"
+            : proofOfConcept
             ? $"Profile reconciled. Inspect the private colony, before and after PNGs. Result {path}"
             : $"Profile reconciled. Inspect both private PNGs for pixel quality. Result {path}");
     }

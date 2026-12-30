@@ -90,7 +90,7 @@ namespace OniPlayerTests
         internal bool OwnsLoadPause(SpeedControlScreen speed) => !disabled && speed == speedOwner && pauses.Owns(PauseCount(speed));
         // The media guard observes these same native transitions under its own Harmony owner through quit.
         internal static MethodInfo[] PauseTransitions => new[] { Pause, Unpause, ModalShow, ModalMenuShow };
-        private static int PauseCount(SpeedControlScreen speed) => Count?.GetValue(speed) is int count ? count : -1;
+        internal static int PauseCount(SpeedControlScreen speed) => Count?.GetValue(speed) is int count ? count : -1;
 
         private sealed class Notice
         {

@@ -55,10 +55,10 @@ namespace OniPlayerTests
             mode == "Windowed" && !batch && !string.IsNullOrWhiteSpace(graphics) && graphics != "Null";
     }
 
-    /// <summary>One main-thread media rehearsal. No QA dispatcher, tick sampling or gameplay resume.</summary>
-    internal sealed class WorkshopMediaRehearsal : MonoBehaviour
+    /// <summary>One main-thread media rehearsal. Only explicit haul commands can release the pause.</summary>
+    internal sealed partial class WorkshopMediaRehearsal : MonoBehaviour
     {
-        private enum Phase { Identify, Authorize, Menu, Loading, Settling, Held }
+        private enum Phase { Identify, Authorize, Menu, Loading, Settling, Staging, Held }
         private Phase phase;
         private SmokeConnection channel = null!;
         private RunPermit permit = null!;
@@ -76,6 +76,15 @@ namespace OniPlayerTests
         private int world;
         private Assembly product = null!;
         private WorkshopBinView? view;
+        private WorkshopColdRoom? room;
+        private WorkshopRocket? rocket;
+        private WorkshopConstruction? construction;
+        private bool enteringCabin;
+        private string subjectStage = "load";
+        private IEnumerator<int>? staging;
+        private Camera? cover;
+        private Vector3 coverPosition;
+        private float coverZoom;
         private int step = 3;
         private bool rendering, preparing, quitting;
         private bool clearAtUpdate;
@@ -95,6 +104,7 @@ namespace OniPlayerTests
             var current = RunPermit.Read(LocalData);
             if (current == null || current.Attempt != permit.Attempt || current.Nonce != permit.Nonce ||
                 current.MediaFixture != permit.MediaFixture || current.MediaInventory != permit.MediaInventory ||
+                current.MediaProtocol != permit.MediaProtocol ||
                 current.HostId != permit.HostId || current.HostStartedMs != permit.HostStartedMs ||
                 current.DeadlineUtc != permit.DeadlineUtc || !channel.IsAuthorizedServer(permit))
                 throw new InvalidOperationException("The private media owner changed.");
@@ -123,9 +133,14 @@ namespace OniPlayerTests
                     case Phase.Settling:
                         clearAtUpdate = CheckColony();
                         break;
+                    case Phase.Staging:
+                        RequireHeld();
+                        break;
                     case Phase.Held:
                         // Never let an outstanding pipe read hide a transient change of scene or simulation state.
-                        RequireHeld();
+                        if (delivery != null) CheckHaul();
+                        else if (room != null && view != null) room.Facts(true);
+                        else RequireHeld();
                         if (!rendering && request.IsCompleted) Receive(request.GetAwaiter().GetResult());
                         break;
                 }
@@ -135,12 +150,20 @@ namespace OniPlayerTests
 
         private void Refuse(Exception ex)
         {
+            string beforeCleanup = guard?.Hauling == true ? $" beforeCleanup=[{guard.Diagnostic}]" : "";
+            if (guard?.Hauling == true)
+            {
+                // A failed observation is never a new hold. Only reclaim our own uninterrupted run.
+                try { RequireHeld(); guard.EndHaul(speed!); }
+                catch (Exception) { } // Lost authority, changed pause or modal. Do not retry.
+            }
             string pause = "unknown", modal = "unknown";
             try
             {
                 var current = SpeedControlScreen.Instance;
                 if (current != null && controls != null)
-                    pause = !current.IsPaused ? "unpaused" : controls.OwnsLoadPause(current) ? "owned" : "unowned";
+                    pause = !current.IsPaused ? "unpaused" : guard?.HaulRuns > 0 ? "haul-paused" :
+                        controls.OwnsLoadPause(current) ? "owned" : "unowned";
                 modal = FixtureLoadControls.ActiveModal() switch
                 {
                     null => "none",
@@ -152,6 +175,9 @@ namespace OniPlayerTests
             }
             catch (Exception) { } // Diagnostic reads must not prevent refusal.
             string bin = view != null ? $" bin={view.Stage}" : preparing && step == 5 ? " bin=construct" : "";
+            if (permit.MediaProtocol == 4 || permit.MediaProtocol == 5) bin += $" room={room?.Stage ?? "room-anchor"}";
+            if (permit.MediaProtocol == 6 || permit.MediaProtocol == 7) bin += $" subject={subjectStage}";
+            if (permit.MediaProtocol == 5) bin += $" haul={haulStage}{beforeCleanup}";
             try { if (view != null) bin += view.EditorDiagnostic(); }
             catch (Exception) { bin += " editors=unknown"; }
             UnityEngine.Debug.LogWarning($"[ONI Player Tests] Media rehearsal refused: {ex.GetType().Name} " +
@@ -186,14 +212,33 @@ namespace OniPlayerTests
             RequireHeld();
             if ((string?)frame["kind"] != "media-quit")
             {
+                if (step >= 13)
+                {
+                    BeginHaulCommand();
+                    return;
+                }
                 preparing = step == 5 || step == 9;
-                if (step == 5) view = new WorkshopBinView(product, world, RequireHeld);
+                if (step == 5)
+                {
+                    if (room != null)
+                    {
+                        cover = null;
+                        DebugHandler.ToggleScreenshotMode();
+                        if (DebugHandler.ScreenshotMode || DebugHandler.HideUI)
+                            throw new InvalidOperationException("The private scene UI did not return.");
+                        HideNotices();
+                        room.EnableDirt();
+                    }
+                    subjectStage = "editor-bind";
+                    view = new WorkshopBinView(product, world, RequireHeld, room, rocket, construction);
+                }
                 if (step == 9) view!.BeginSecond();
                 rendering = true;
                 return;
             }
             quitting = true;
-            view?.Observe();
+            if (delivery != null) FinishHaul();
+            else view?.Observe();
             view?.Dispose();
             view = null;
             var detached = Observation("media-detached", step + 1);
@@ -205,6 +250,75 @@ namespace OniPlayerTests
             RequireHeld();
             if (!shutdown.Request(channel.SendAsync(detached))) throw new InvalidOperationException("Repeated media quit.");
             Application.Quit();
+        }
+
+        private static void HideNotices()
+        {
+            // Tutorial notices use NotificationScreen too. Leave player preferences unchanged.
+            NotificationScreen.Instance.gameObject.SetActive(false);
+            HoverTextScreen.Instance.gameObject.SetActive(false);
+            var tools = ToolMenu.Instance.sandboxTools;
+            // Use the live toolbar root from ToolMenu.ToggleSandboxUI, not the prefab.
+            if (tools.Count > 0) tools[0].toggle.transform.parent.parent.gameObject.SetActive(false);
+        }
+
+        private IEnumerable<int> StageSubject()
+        {
+            if (permit.MediaProtocol == 6)
+            {
+                subjectStage = "rocket-outside";
+                rocket = new WorkshopRocket();
+                subjectStage = "rocket-enter";
+                enteringCabin = true;
+                foreach (int tick in rocket.Enter())
+                {
+                    RequirePause();
+                    yield return tick;
+                }
+                enteringCabin = false;
+                RequirePause();
+                subjectStage = "rocket-frame";
+                rocket.FrameCabin(false);
+                HideNotices();
+                yield return 0;
+            }
+            else
+            {
+                subjectStage = "construction-settings";
+                construction = new WorkshopConstruction(product, RequirePause);
+                HideNotices();
+                subjectStage = "construction-open";
+                foreach (int tick in construction.Open()) yield return tick;
+            }
+            RequirePause();
+        }
+
+        private void AddSubject(JObject reply)
+        {
+            if (rocket == null && construction == null) return;
+            subjectStage = rocket != null ? "rocket-facts" : "construction-facts";
+            reply["subject"] = rocket != null ? rocket.Facts() : construction!.Facts();
+            subjectStage = "hold";
+        }
+
+        private IEnumerable<int> StageCover()
+        {
+            room = new WorkshopColdRoom(RequirePause);
+            foreach (int tick in room.StageRoom()) yield return tick;
+            if (!DebugHandler.ScreenshotMode) DebugHandler.ToggleScreenshotMode();
+            var controller = CameraController.Instance;
+            coverZoom = Mathf.Max(5f, controller.minOrthographicSize);
+            controller.SnapTo(Grid.CellToPosCTC(room.Cell, Grid.SceneLayer.BuildingFront) + Vector3.up * 0.4f, coverZoom);
+            cover = controller.baseCamera;
+            coverPosition = cover.transform.position;
+            // Let the native screenshot hint fade before counting two distinct completed renders.
+            int start = Time.renderedFrameCount;
+            do
+            {
+                yield return 0;
+                RequireHeld();
+                if (controller.infoText.color.a > 0f) start = Time.renderedFrameCount;
+            } while (Time.renderedFrameCount - start < 2);
         }
 
         /// <summary>Advance native edits once per completed frame. Keep checking both holds while the host records.</summary>
@@ -220,10 +334,25 @@ namespace OniPlayerTests
                     if (phase == Phase.Settling)
                     {
                         if (!guard.EndLoadFrame(CheckColony() && clearAtUpdate)) continue;
-                        guard.WatchPause(speed!);
+                        guard.WatchPause(speed!, permit.MediaProtocol == 5);
                         RequireHeld();
+                        if (permit.MediaProtocol >= 4)
+                        {
+                            phase = Phase.Staging;
+                            staging = (permit.MediaProtocol == 6 || permit.MediaProtocol == 7
+                                ? StageSubject() : StageCover()).GetEnumerator();
+                        }
+                    }
+                    if (phase == Phase.Settling || phase == Phase.Staging)
+                    {
+                        if (staging != null && staging.MoveNext()) continue;
+                        staging?.Dispose();
+                        staging = null;
                         phase = Phase.Held;
-                        request = channel.ExchangeAsync(Observation("media-held", 4));
+                        var held = Observation("media-held", 4);
+                        if (room != null) held["room"] = room.Facts(false);
+                        AddSubject(held);
+                        request = channel.ExchangeAsync(held);
                         step = 5;
                         continue;
                     }
@@ -232,14 +361,21 @@ namespace OniPlayerTests
                         RequireHeld();
                         continue;
                     }
+                    if (delivery != null)
+                    {
+                        RenderHaul();
+                        continue;
+                    }
                     // Both Advance and Observe check the same hold before touching the view.
                     if (rendering && preparing && view.Advance()) continue;
                     var facts = view.Observe();
                     if (!rendering) continue;
                     var reply = Observation("media-view", step + 1);
-                    reply["render"] = Time.renderedFrameCount;
+                    reply["render"] = lastRender = Time.renderedFrameCount;
                     reply["shot"] = step < 9 ? "before" : "after";
                     reply["view"] = facts;
+                    if (room != null) reply["room"] = room.Facts(true);
+                    AddSubject(reply);
                     RequireHeld();
                     request = channel.ExchangeAsync(reply);
                     step += 2;
@@ -270,7 +406,7 @@ namespace OniPlayerTests
             try
             {
                 if (SaveReloadFixture.Hash(path) != permit.MediaFixture || SaveLoader.LoadHeader(path, out _).isAutoSave)
-                    throw new InvalidDataException("Only a verified manual Blueprints copy can be loaded.");
+                    throw new InvalidDataException("Only a verified manual colony copy can be loaded.");
                 var history = PrivateSaveHistory.Install(permit.Attempt, false, media: true);
                 guard = MediaSaveGuard.Install(permit.Attempt, copy, history);
             }
@@ -327,6 +463,26 @@ namespace OniPlayerTests
 
         private void RequireHeld()
         {
+            if (ReferenceEquals(cover, null))
+            {
+                RequirePause();
+                if (phase == Phase.Held && !quitting)
+                {
+                    rocket?.Facts();
+                    construction?.Check();
+                }
+                return;
+            }
+            room!.Facts(false);
+            var controller = CameraController.Instance;
+            if (!DebugHandler.ScreenshotMode || !DebugHandler.HideUI || controller.isTargetPosSet ||
+                cover == null || !ReferenceEquals(controller.baseCamera, cover) || !cover.isActiveAndEnabled ||
+                !cover.orthographic || cover.orthographicSize != coverZoom || !cover.transform.position.Equals(coverPosition))
+                throw new InvalidOperationException("The cold room cover framing changed.");
+        }
+
+        private void RequirePause()
+        {
             if (!CheckColony()) throw new InvalidOperationException("A modal interrupted the media hold.");
         }
 
@@ -336,14 +492,21 @@ namespace OniPlayerTests
             RequireWindowed();
             guard.RequireInstalled();
             guard.RequireLoaded();
+            // Only the native cabin transition may advance the pinned world, in one direction, once.
+            if (enteringCabin && cluster != null && ReferenceEquals(cluster, ClusterManager.Instance) &&
+                cluster.activeWorldId == rocket!.World)
+            {
+                world = rocket.World;
+                enteringCabin = false;
+            }
             if (!Game.Instance.GameStarted() || scheduler == null || !ReferenceEquals(scheduler, GameScheduler.Instance) ||
                 cluster == null || !ReferenceEquals(cluster, ClusterManager.Instance) || cluster.activeWorldId != world ||
-                speed == null || !ReferenceEquals(speed, SpeedControlScreen.Instance) || !speed.IsPaused ||
-                BitConverter.DoubleToInt64Bits(GameClock.Instance.GetTimeAsDouble()) != timeBits ||
+                speed == null || !ReferenceEquals(speed, SpeedControlScreen.Instance) ||
+                (!guard.Hauling && (!speed.IsPaused || BitConverter.DoubleToInt64Bits(GameClock.Instance.GetTimeAsDouble()) != timeBits)) ||
                 !ReferenceEquals(CaptureSession(), productSession) || Generation(productSession!) != generation)
                 throw new InvalidOperationException("The media colony lost its verified load pause.");
             if (FixtureLoadControls.ActiveModal() != null) return false;
-            if (!controls!.OwnsLoadPause(speed)) throw new InvalidOperationException("The load pause is not owned.");
+            if (guard.HaulRuns == 0 && !controls!.OwnsLoadPause(speed)) throw new InvalidOperationException("The load pause is not owned.");
             return true;
         }
 
@@ -364,6 +527,8 @@ namespace OniPlayerTests
         private void Stop()
         {
             enabled = false;
+            delivery?.Dispose();
+            staging?.Dispose();
             view?.Dispose();
             view = null;
             controls?.Dispose();
@@ -373,6 +538,8 @@ namespace OniPlayerTests
 
         private void OnDestroy()
         {
+            delivery?.Dispose();
+            staging?.Dispose();
             view?.Dispose();
             controls?.Dispose();
             channel?.Dispose();

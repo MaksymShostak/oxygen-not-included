@@ -22,7 +22,9 @@ internal static class WorkshopStillRecorder
     internal sealed record Frame(string Name, long Size, MediaFileStamp Stamp, Fields RgbSha256) : IStill;
     internal sealed record SceneFrame(string Name, long Size, MediaFileStamp Stamp, string RgbSha256) : IStill;
     internal sealed record Pair(int Width, int Height, Frame Before, Frame After, MediaFileStamp Ffmpeg, MediaFileStamp Ffprobe,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SceneFrame? Scene = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SceneFrame? Scene = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SceneFrame? Delivery = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkshopMotionRecorder.Evidence? Movie = null);
 
     /// <summary>Both field regions must change. Only visual review can establish readable values and ordinary colour.</summary>
     internal sealed record Fields(string Minimum, string Maximum)
@@ -40,7 +42,8 @@ internal static class WorkshopStillRecorder
     /// </summary>
     internal static async Task<Pair> CaptureAsync(WorkshopMediaWindow window, string recorderDirectory,
         string attemptDirectory, bool proofOfConcept, Func<Task<WorkshopBinEvidence>> prepareAndHold, Func<Task> editAndHold,
-        RetailAttemptLease.MediaRecovery.CaptureCommands commands)
+        RetailAttemptLease.MediaRecovery.CaptureCommands commands, Func<Task>? holdDelivery = null, Func<Task>? confirmDelivery = null,
+        WorkshopMotionRecorder.Pin? movie = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var lifetime = commands.Capture;
@@ -67,6 +70,9 @@ internal static class WorkshopStillRecorder
         }
 
         Check();
+        await using var motion = movie == null ? null :
+            await WorkshopMotionRecorder.StartAsync(window, encoder, probe, root, commands);
+        commands.Motion = motion;
         var view = await prepareAndHold();
         Check();
         var layout = new Layout(width, height, view.Minimum, view.Maximum);
@@ -87,7 +93,28 @@ internal static class WorkshopStillRecorder
         RequireUnchanged(beforeInput, beforeStamp);
         RequireUnchanged(afterInput, afterStamp);
         Check();
-        return new(width, height, before, after, encoderStamp, probeStamp, scene);
+        SceneFrame? delivery = null;
+        if (holdDelivery != null)
+        {
+            await holdDelivery();
+            Check();
+            const string name = "02-delivery.png";
+            string path = Path.Combine(root, name);
+            using var output = commands.ReserveOutput(path);
+            var stamp = await WriteAsync(output);
+            using var input = OpenPhysical(path);
+            string decoded = await DecodeAsync(input, stamp, ["-map", "0:v:0"]);
+            delivery = new(name, input.Length, stamp, ReadSceneHash(decoded, width, height));
+            RequireUnchanged(input, stamp);
+            Check();
+            await confirmDelivery!();
+            RequireUnchanged(input, stamp);
+            Check();
+        }
+        // The last confirmed haul has settled. Only stop, drain and readback remain.
+        commands.Motion = null;
+        var evidence = motion == null ? null : await motion.FinishAsync(movie!);
+        return new(width, height, before, after, encoderStamp, probeStamp, scene, delivery, evidence);
 
         void Check()
         {

@@ -13,6 +13,34 @@ public sealed class WorkshopWindowPreferencesTests
     private static Display.Value Dword(string name, int number) => new(name, 4, BitConverter.GetBytes(number));
 
     [Test]
+    public async Task Exit_OnlyPinnedProtoMayReplaceTheExactBaselineCounter()
+    {
+        var proto = new RetailFixtureManifest.Fixture("proto-current",
+            "955aee3a2f5a25ec238d02b2c0431cc963ff0abb43c540e352ff48bc5f1e5357", 766861, 9245122);
+        const string staged = "ints:\r\n  SESSION_ID: 99\r\n  NextUniqueID: 9294923\r\n" +
+            "  RefreshRateNumerator: 60\r\n  RefreshRateDenominator: 1\r\n  FullScreen: 0\r\n";
+        string session = staged.Replace("SESSION_ID: 99", "SESSION_ID: 100");
+        string loaded = session.Replace("9294923", "9368453");
+        string fractional = loaded.Replace("Numerator: 60", "Numerator: 532717282")
+            .Replace("Denominator: 1", "Denominator: 8888000");
+        bool Matches(string current, RetailFixtureManifest.Fixture? fixture, string baseline = staged) =>
+            WorkshopWindowPreferences.MatchesExit(Encoding.UTF8.GetBytes(baseline), Encoding.UTF8.GetBytes(current), fixture);
+        await Assert.That(Matches(session, proto)).IsTrue();
+        await Assert.That(Matches(loaded, proto)).IsTrue();
+        await Assert.That(Matches(loaded.Replace(": 60", ": 32"), proto)).IsTrue();
+        await Assert.That(Matches(fractional, proto)).IsTrue();
+        await Assert.That(Matches(loaded, null)).IsFalse();
+        await Assert.That(Matches(loaded, proto with { Id = "blueprints-delivery" })).IsFalse();
+        await Assert.That(Matches(loaded, proto with { Sha256 = "0" + proto.Sha256[1..] })).IsFalse();
+        await Assert.That(Matches(loaded, proto with { ProducerBuild = 766860 })).IsFalse();
+        await Assert.That(Matches(loaded, proto, staged.Replace("9294923", "9294924"))).IsFalse();
+        await Assert.That(Matches(loaded.Replace("9368453", "9368454"), proto)).IsFalse();
+        await Assert.That(Matches(loaded.Replace("100", "99"), proto)).IsFalse();
+        await Assert.That(Matches(fractional.Replace("8888000", "1"), proto)).IsFalse();
+        await Assert.That(Matches(fractional.Replace("FullScreen: 0", "FullScreen: 1"), proto)).IsFalse();
+    }
+
+    [Test]
     public async Task Exit_FractionRequiresBothExactFieldsAndSessionIncrement()
     {
         const string staged = "ints:\r\n  RefreshRateDenominator: 1\r\n  SESSION_ID: 99\r\n" +

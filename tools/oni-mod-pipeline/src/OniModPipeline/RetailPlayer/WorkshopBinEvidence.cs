@@ -4,12 +4,14 @@ using System.Text.Json;
 namespace MaksymShostak.OniModPipeline.RetailPlayer;
 
 /// <summary>
-/// Validated Blueprints bin facts for one CHECK-01 hold. The scene owns peer, session, step and
+/// Validated temperature controls for one hold. The scene owns peer, session, step and
 /// increasing render checks. Identical view facts alone cannot prove that a new render occurred.
 /// </summary>
 internal sealed class WorkshopBinEvidence
 {
     private readonly bool edited;
+    private readonly int cell;
+    private readonly WorkshopSubjectEvidence? subject;
     private readonly string suffix;
     private readonly JsonElement camera;
     private readonly Rectangle client, panel;
@@ -20,18 +22,24 @@ internal sealed class WorkshopBinEvidence
     internal Rectangle Maximum { get; }
 
     /// <summary>Bind the first range to the held colony world and the observed window client size.</summary>
-    internal static WorkshopBinEvidence ReadFirst(JsonElement view, int world, int width, int height) =>
-        new(view, world, width, height, false);
+    internal static WorkshopBinEvidence ReadFirst(JsonElement view, int world, int width, int height,
+        WorkshopColdEvidence? room = null, WorkshopSubjectEvidence? subject = null)
+    {
+        var first = new WorkshopBinEvidence(view, world, width, height, false,
+            subject?.Cell ?? room?.Cell ?? WorkshopColdEvidence.Anchor, subject);
+        if (room != null && first.BinId != room.BinId) throw new InvalidDataException("Unexpected cold-room bin.");
+        return first;
+    }
 
     /// <summary>Revalidate the current range after capture against fresh view and window observations.</summary>
     internal void RequireSame(JsonElement view, int width, int height) =>
-        RequireStable(new(view, World, width, height, edited));
+        RequireStable(new(view, World, width, height, edited, cell, subject));
 
     /// <summary>Accept only the second committed range at the original target, pose and crop locations.</summary>
     internal WorkshopBinEvidence ReadSecond(JsonElement view, int width, int height)
     {
         if (edited) throw new InvalidOperationException("No further Workshop bin edit is expected.");
-        var next = new WorkshopBinEvidence(view, World, width, height, true);
+        var next = new WorkshopBinEvidence(view, World, width, height, true, cell, subject);
         RequireStable(next);
         return next;
     }
@@ -43,23 +51,27 @@ internal sealed class WorkshopBinEvidence
             throw new InvalidDataException("The Workshop bin, units, camera or layout changed.");
     }
 
-    private WorkshopBinEvidence(JsonElement view, int world, int width, int height, bool edited)
+    private WorkshopBinEvidence(JsonElement view, int world, int width, int height, bool edited, int cell,
+        WorkshopSubjectEvidence? subject)
     {
         // Each object has a fixed count and every distinct required member is read, excluding duplicates and extras.
         RequireObject(view, 21);
         this.edited = edited;
+        this.cell = cell;
+        this.subject = subject;
         World = Integer(view, "world");
         BinId = Integer(view, "binId");
-        if (World != 0 || World != world || Integer(view, "cell") != 137495 ||
-            BinId < 0 || Text(view, "prefab") != "StorageLocker")
-            throw new InvalidDataException("Unexpected Blueprints Storage Bin.");
+        if (World != world || Integer(view, "cell") != cell || Text(view, "prefab") != (subject?.Prefab ?? "StorageLocker") ||
+            (subject == null ? World != 0 || BinId < 0 : BinId != subject.TargetId))
+            throw new InvalidDataException("Unexpected Workshop temperature target.");
 
         suffix = Text(view, "nativeUnitSuffix");
+        int high = subject?.Prefab == "InsulationTile" ? (edited ? 20 : 25) : (edited ? 5 : 20);
         if (Text(view, "unit") != "celsius" || suffix is not ("\u00B0C" or "\u00BAC") ||
             Text(view, "lowUnit") != suffix || Text(view, "highUnit") != suffix ||
             Text(view, "lowLabel") != "At least" || Text(view, "highLabel") != "Below" ||
-            Text(view, "lowText") != (edited ? "-50" : "-30") || Text(view, "highText") != (edited ? "5" : "20") ||
-            Integer(view, "lowK") != (edited ? 223 : 243) || Integer(view, "highK") != (edited ? 278 : 293) ||
+            Text(view, "lowText") != (edited ? "-50" : "-30") || Text(view, "highText") != high.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+            Integer(view, "lowK") != (edited ? 223 : 243) || Integer(view, "highK") != high + 273 ||
             Member(view, "focused").ValueKind != JsonValueKind.False ||
             Member(view, "feedbackActive").ValueKind != JsonValueKind.False)
             throw new InvalidDataException("Unexpected Workshop temperature controls or committed range.");
@@ -96,20 +108,20 @@ internal sealed class WorkshopBinEvidence
         return new(x, y, width, height);
     }
 
-    private static void RequireObject(JsonElement value, int count)
+    internal static void RequireObject(JsonElement value, int count)
     {
         if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != count)
             throw new InvalidDataException("Unexpected Workshop view object.");
     }
 
-    private static JsonElement Member(JsonElement item, string name) =>
+    internal static JsonElement Member(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) ? value : throw new InvalidDataException($"Missing Workshop {name}.");
 
-    private static int Integer(JsonElement item, string name) =>
+    internal static int Integer(JsonElement item, string name) =>
         Member(item, name) is { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out int value)
             ? value : throw new InvalidDataException($"Invalid Workshop {name}.");
 
-    private static string Text(JsonElement item, string name) =>
+    internal static string Text(JsonElement item, string name) =>
         Member(item, name) is { ValueKind: JsonValueKind.String } text
             ? text.GetString()! : throw new InvalidDataException($"Invalid Workshop {name}.");
 

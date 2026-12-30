@@ -34,6 +34,39 @@ internal sealed class WorkshopMediaWindow : IDisposable
     internal sealed class BindingDiagnostic
     {
         internal string? Reason { get; set; }
+        private string? ambiguity;
+
+        internal readonly record struct Metadata(string? ClassName, uint? Style, uint? ExtendedStyle, Rect? Frame)
+        {
+            internal string Describe()
+            {
+                static string Flag(uint? value, uint mask) =>
+                    value is uint bits ? ((bits & mask) != 0).ToString() : "unknown";
+                var token = ClassName is { Length: > 0 and <= 60 } name &&
+                    name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-') ? name : "unknown";
+                return $"class={token} tool={Flag(ExtendedStyle, 0x80)} noactivate={Flag(ExtendedStyle, 0x08000000)} " +
+                    $"popup={Flag(Style, 0x80000000)}";
+            }
+        }
+
+        internal void DescribeAmbiguity(bool first, Client a, Client b, Func<Client, Metadata> inspect)
+        {
+            static string Describe(Client c) =>
+                $"{c.Width}x{c.Height} enabled={c.Enabled} minimized={c.Minimized} cloaked={c.Cloaked} owned={c.Owned}";
+            // Enumeration stops at two. Never include a title, handle or process/thread identifier.
+            ambiguity = $" scan={(first ? "first" : "confirm")} visible>=2 [{Describe(a)}] [{Describe(b)}]";
+            try
+            {
+                var left = inspect(a);
+                var right = inspect(b);
+                string overlap = "unknown";
+                if (left.Frame is Rect x && right.Frame is Rect y)
+                    overlap = (Math.Max(x.Left, y.Left) < Math.Min(x.Right, y.Right) &&
+                        Math.Max(x.Top, y.Top) < Math.Min(x.Bottom, y.Bottom)).ToString();
+                ambiguity += $" [{left.Describe()}] [{right.Describe()}] sameThread={a.ThreadId == b.ThreadId} frameOverlap={overlap}";
+            }
+            catch { /* Optional evidence must never replace the original refusal. */ }
+        }
 
         internal void Capture(WorkshopWindowLifetime observer) =>
             Reason = observer.LossReason ?? Reason ?? "window-observer";
@@ -44,7 +77,8 @@ internal sealed class WorkshopMediaWindow : IDisposable
             try { return bind(diagnostic); }
             catch when (report != null && diagnostic.Reason != null)
             {
-                try { report($"Workshop window binding failed ({diagnostic.Reason})."); }
+                var detail = diagnostic.Reason == "window-ambiguous" ? diagnostic.ambiguity : null;
+                try { report($"Workshop window binding failed ({diagnostic.Reason}){detail}."); }
                 catch { /* Preserve the binding failure. */ }
                 throw;
             }
@@ -71,7 +105,8 @@ internal sealed class WorkshopMediaWindow : IDisposable
         diagnostic.Reason = "window-observer";
         lifetime = new(player, proofOfConcept);
         Lost = lifetime.Lost;
-        worker = new Thread(ObservePlayer) { IsBackground = true, Name = "Workshop window observer" };
+        worker = new Thread(() => ObservePlayer(proofOfConcept ? diagnostic : null))
+            { IsBackground = true, Name = "Workshop window observer" };
         var ready = pending!;
         try
         {
@@ -126,7 +161,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
     }
 
     /// <summary>Own every hook and the pinned process handle on the same thread for their complete lifetime.</summary>
-    private void ObservePlayer()
+    private void ObservePlayer(BindingDiagnostic? diagnostic)
     {
         var hooks = new List<nint>(5);
         WinEvent callback = OnEvent;
@@ -151,7 +186,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
             Listen(0x0016, 0x0016); // minimize start
             Listen(0x800B, 0x800B); // location change
 
-            Check(process);
+            Check(process, diagnostic);
             if (!PostThreadMessageW(thread, CheckMessage, 0, 0)) throw new Win32Exception();
             long nextScan = Environment.TickCount64 + 200;
             while (!Lost.IsCancellationRequested)
@@ -166,8 +201,9 @@ internal sealed class WorkshopMediaWindow : IDisposable
                 if (requested || rescan || Environment.TickCount64 >= nextScan)
                 {
                     rescan = false;
-                    var client = Check(process);
+                    var client = Check(process, diagnostic);
                     if (requested) pending?.TrySetResult(client);
+                    if (requested) diagnostic = null;
                     nextScan = Environment.TickCount64 + 200;
                 }
                 // Wait on process termination as well as messages. The using scope keeps this handle alive.
@@ -221,7 +257,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
     }
 
     /// <summary>EnumWindows supplies top-level windows. Ignore foreign PIDs before inspecting any window state.</summary>
-    private Client Check(SafeProcessHandle process)
+    private Client Check(SafeProcessHandle process, BindingDiagnostic? diagnostic)
     {
         var visible = new List<Client>(2);
         Exception? error = null;
@@ -250,9 +286,34 @@ internal sealed class WorkshopMediaWindow : IDisposable
         checkingDesktop = true;
         WorkshopDesktop.RequireVisible(checked((int)player.Session));
         checkingDesktop = false;
-        var client = lifetime.Observe(ReadPeer(process, player.ProcessId), visible);
+        var peer = ReadPeer(process, player.ProcessId);
+        if (visible.Count == 2 && peer == player && !Lost.IsCancellationRequested)
+            diagnostic?.DescribeAmbiguity(selected == 0, visible[0], visible[1], InspectAmbiguousWindow);
+        var client = lifetime.Observe(peer, visible);
         selected = client.Handle;
         return client;
+    }
+
+    private static BindingDiagnostic.Metadata InspectAmbiguousWindow(Client client)
+    {
+        nint hwnd = client.Handle;
+        bool Matches() => GetWindowThreadProcessId(hwnd, out uint pid) == client.ThreadId && pid == client.ProcessId;
+        if (!Matches()) return default;
+        var buffer = new char[62]; // One extra character distinguishes truncation from a valid 60-character token.
+        int length = GetClassNameW(hwnd, buffer, buffer.Length);
+        uint? Style(int index)
+        {
+            uint value = GetWindowLongW(hwnd, index);
+            return value == 0 && Marshal.GetLastPInvokeError() != 0 ? null : value;
+        }
+        var style = Style(-16);
+        var extended = Style(-20);
+        // DWMWA_EXTENDED_FRAME_BOUNDS is in physical screen pixels. Report only intersection.
+        bool measured = !client.Minimized && !client.Cloaked;
+        Rect frame = default;
+        if (measured) measured = ReadFrame(hwnd, 9, out frame, Marshal.SizeOf<Rect>()) == 0 &&
+            frame.Left < frame.Right && frame.Top < frame.Bottom;
+        return Matches() ? new(new string(buffer, 0, length), style, extended, measured ? frame : null) : default;
     }
 
     /// <summary>Restrict per-monitor V2 awareness to the native client measurement on this dedicated thread.</summary>
@@ -287,7 +348,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Rect { public int Left, Top, Right, Bottom; }
+    internal struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     private struct Message
     {
@@ -328,6 +389,12 @@ internal sealed class WorkshopMediaWindow : IDisposable
     private static extern bool EnumWindows(Visitor visitor, nint parameter);
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetClassNameW(nint hwnd, [Out] char[] buffer, int capacity);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetWindowLongW(nint hwnd, int index);
+    [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
+    private static extern int ReadFrame(nint hwnd, uint attribute, out Rect frame, int bytes);
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32.dll")]

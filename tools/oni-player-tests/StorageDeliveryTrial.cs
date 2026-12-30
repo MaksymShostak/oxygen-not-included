@@ -10,7 +10,7 @@ using UnityEngine;
 namespace OniPlayerTests
 {
     /// <summary>Observe ONI decisions, Duplicant assignments, stack lineage and actual supply to a designated storage destination.</summary>
-    internal sealed class StorageDeliveryTrial : IDisposable
+    internal sealed partial class StorageDeliveryTrial : IDisposable
     {
         private static StorageDeliveryTrial? active;
         private readonly Harmony harmony;
@@ -101,12 +101,13 @@ namespace OniPlayerTests
         private static int Id(Pickupable item) => item.KPrefabID.InstanceID;
         private int Root(Pickupable item)
         {
-            if (construction != null) return KnownStack(item)?.Roots is { Length: 1 } roots ? roots[0] : -1;
+            if (construction != null || Workshop) return KnownStack(item)?.Roots is { Length: 1 } roots ? roots[0] : -1;
             if (!lineage.TryGetValue(Id(item), out var root)) return -1;
             if (persistence?.StageRefusalPiles == true && stagedPositiveRoots.Contains(root) && KnownStack(item) == null) return -1;
             return root;
         }
-        private bool MeasuresStackProvenance => construction != null || persistence?.StageRefusalPiles == true;
+        private bool MeasuresStackProvenance => construction != null || Workshop || persistence?.StageRefusalPiles == true;
+        private SimHashes TrialElement => Workshop ? SimHashes.Dirt : SimHashes.Ceramic;
         private static bool Live => active != null && active.ownsFixture();
         private int Bound(string name) => (int)limitType.GetProperty(name)!.GetValue(limits);
         private bool Tracks(Storage destination) => destination != null &&
@@ -333,7 +334,7 @@ namespace OniPlayerTests
                 nameof(BeforeDelivery), null, nameof(EndDelivery));
             Add(typeof(Pickupable), "Take", new[] { typeof(float) }, nameof(BeforeTake), nameof(AfterTake));
             Add(typeof(Pickupable), "Absorb", new[] { typeof(Pickupable) }, nameof(BeforeAbsorb),
-                construction != null || persistence?.StageRefusalPiles == true ? nameof(AfterAbsorb) : null);
+                MeasuresStackProvenance ? nameof(AfterAbsorb) : null);
             if (MeasuresStackProvenance)
             {
                 Add(typeof(Pickupable), "OnSpawn", Type.EmptyTypes, nameof(InvalidateMeasuredPickup), null);
@@ -469,7 +470,7 @@ namespace OniPlayerTests
             try
             {
                 var element = __state.Pickup.GetComponent<PrimaryElement>();
-                if (element == null || (active.persistence?.VerifyReloadedFilter != true && element.ElementID != SimHashes.Ceramic)) return;
+                if (element == null || (active.persistence?.VerifyReloadedFilter != true && element.ElementID != active.TrialElement)) return;
                 __state.Kelvin = element.Temperature; __state.Element = element.ElementID; __state.Before = __result; __state.SawBefore = true;
             }
             catch (Exception) { active.lost = true; }
@@ -489,6 +490,11 @@ namespace OniPlayerTests
             {
                 if (__exception != null || !__state.SawBefore || !__state.SawAfter) { t.lost = true; return; }
                 var e = __state;
+                if (t.Workshop)
+                {
+                    t.WorkshopDecision(e, __result, __runOriginal);
+                    return;
+                }
                 if (t.persistence?.VerifyReloadedFilter == true)
                 {
                     t.RecordRestoredDecision(e, __result, __runOriginal, "fetch-manager");
@@ -558,7 +564,7 @@ namespace OniPlayerTests
                 // Multiple callbacks can share one game-clock timestamp. Snapshot the refusal now.
                 t.observeAssignment?.Invoke(__instance, context, worker, id, Now, t.hotRefused);
                 var selected = t.phase == "bounded" && t.sweeps != null ? t.sweeps.BeginJob(__instance, context, id) : (0, -1);
-                t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2, t.persistence == null ? null : worker, Grid.WorldIdx[workerCell]);
+                t.jobs[__instance] = new Job(id, __instance.id, Now, t.phase, selected.Item1, selected.Item2, t.persistence == null && !t.Workshop ? null : worker, Grid.WorldIdx[workerCell]);
             }
             catch (Exception) { t.lost = true; }
         }
@@ -642,7 +648,7 @@ namespace OniPlayerTests
             int id = Id(item);
             var element = item.PrimaryElement;
             float mass = element == null ? 0 : element.Mass;
-            if (id < 0 || element == null || (construction != null && element.ElementID != SimHashes.Ceramic) || !(mass > 0) || float.IsInfinity(mass) ||
+            if (id < 0 || element == null || ((construction != null || Workshop) && element.ElementID != TrialElement) || !(mass > 0) || float.IsInfinity(mass) ||
                 roots.Length < 1 || roots.Length > 3 || (!measuredStacks.ContainsKey(id) && measuredStacks.Count >= 512))
             {
                 measuredStacks.Remove(id);
@@ -676,10 +682,18 @@ namespace OniPlayerTests
         private static void BeforeTake(Pickupable __instance, out TakeObservation __state)
         {
             var t = active;
-            if (t?.construction != null)
+            if (t != null && (t.construction != null || t.Workshop))
             {
                 __state = default;
-                try { __state = new TakeObservation(-1, t.KnownStack(__instance)); }
+                try
+                {
+                    var stack = t.KnownStack(__instance);
+                    if (t.Workshop && stack != null && stack.Roots.Length == 1)
+                        __state = new TakeObservation(stack.Roots[0], stack, new JObject {
+                            ["source"] = stack.Roots[0], ["item"] = stack.Id, ["time"] = Now,
+                            ["kelvin"] = __instance.PrimaryElement.Temperature, ["inputKg"] = stack.Mass, ["pickupCell"] = __instance.GetCell() });
+                    else __state = new TakeObservation(-1, stack);
+                }
                 catch (Exception) { t.lost = true; }
                 return;
             }
@@ -705,7 +719,7 @@ namespace OniPlayerTests
             try
             {
                 t.persistence?.ReleaseStagedParcelAtNativeUse?.Invoke(__instance, "native-take");
-                if (__state.Climate != null && t.stagedTakes.Count < 24)
+                if (!t.Workshop && __state.Climate != null && t.stagedTakes.Count < 24)
                 {
                     __state.Climate["takenItem"] = __result.KPrefabID?.InstanceID;
                     __state.Climate["takenKg"] = __result.PrimaryElement?.Mass;
@@ -717,6 +731,11 @@ namespace OniPlayerTests
                 if (t.delivering != null && t.delivering.Inputs.Any(p => ReferenceEquals(p, __instance)) &&
                     NativePatchCallers.DirectCaller(TakeMethod) == CompleteMethod) t.delivering.Taken = __result;
                 if (t.MeasuresStackProvenance) t.ReconcileMeasuredTake(__instance, __result, __state.Stack);
+                if (t.Workshop)
+                {
+                    t.WorkshopTake(__result, __state);
+                    return;
+                }
                 if (t.construction != null) return;
                 if (__state.Root < 0) return;
                 if (__result.KPrefabID == null || Id(__result) < 0 || t.lineage.Count >= 512) { t.lost = true; return; }
@@ -761,7 +780,7 @@ namespace OniPlayerTests
                     t.persistence?.StopStagedThermalHold?.Invoke(pickupable, "native-absorb");
                 }
                 catch (Exception) { t.lost = true; }
-                if (t.construction != null) return;
+                if (t.construction != null || t.Workshop) return;
             }
             // A merge with other material makes the surviving stack unsuitable as proof of one marked source.
             if ((a >= 0 || b >= 0 || __state.Receiver != null || __state.Donor != null) &&
@@ -853,7 +872,7 @@ namespace OniPlayerTests
             var t = active;
             if (t == null || dest_storage == null || source_go == null || source_pe == null) return;
             if (t.persistence != null && !t.persistence.VerifyReloadedFilter) { if (t.Tracks(dest_storage)) __state = new List<int>(); return; }
-            if (t.persistence == null && source_pe.ElementID != SimHashes.Ceramic) return;
+            if (t.persistence == null && source_pe.ElementID != t.TrialElement) return;
             try
             {
                 var pickup = source_go.GetComponent<Pickupable>();
@@ -890,7 +909,11 @@ namespace OniPlayerTests
                 var e = go.GetComponent<PrimaryElement>(); var pickup = go.GetComponent<Pickupable>();
                 if (pickup != null) t.persistence?.ReleaseStagedParcelAtNativeUse?.Invoke(pickup, "native-store");
                 if (!t.Tracks(__instance)) return;
-                if (e == null || (t.persistence == null && e.ElementID != SimHashes.Ceramic) || pickup == null) return;
+                if (e == null || (t.persistence == null && e.ElementID != t.TrialElement) || pickup == null)
+                {
+                    if (t.Workshop) t.lost = true;
+                    return;
+                }
                 if (t.phase == "setup") { t.setupStoreCalls++; return; }
                 if (t.storing) { t.lost = true; return; }
                 t.storing = true;
@@ -898,7 +921,7 @@ namespace OniPlayerTests
                 var storeCaller = deliveryCandidate || t.persistence?.StageRefusalPiles == true ? NativePatchCallers.DirectCaller(StoreMethod) : null;
                 bool paired = deliveryCandidate && storeCaller == CompleteMethod;
                 var assignment = paired ? t.delivering?.Worker : null;
-                if (t.persistence != null && assignment != null &&
+                if ((t.persistence != null || t.Workshop) && assignment != null &&
                     (assignment.Actor == null || assignment.Actor.GetComponent<KPrefabID>()?.InstanceID != assignment.Worker ||
                     !StorageBinFixture.InWorld(assignment.Actor, Grid.WorldIdx[Grid.PosToCell(__instance.gameObject)], out _))) assignment = null;
                 var persisted = t.persistence?.Bounds(__instance);
@@ -931,6 +954,11 @@ namespace OniPlayerTests
                 var rows = __instance == t.storage ? t.transfers : t.fallbackTransfers;
                 if (rows.Count >= 48) { t.lost = true; return; }
                 int actualCell = Grid.PosToCell(__instance.gameObject);
+                if (t.Workshop)
+                {
+                    t.WorkshopDeposit(__state, after, actualCell);
+                    return;
+                }
                 rows.Add(new JObject { ["phase"] = t.phase, ["assignmentPhase"] = job?.Phase,
                     ["binId"] = __instance.GetComponent<KPrefabID>().InstanceID,
                     ["world"] = (int)Grid.WorldIdx[actualCell], ["cell"] = actualCell, ["nativeTakeStore"] = __state.NativeTakeStore,

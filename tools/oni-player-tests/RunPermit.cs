@@ -18,6 +18,10 @@ namespace OniPlayerTests
         internal string PlayerMode { get; }
         internal string? MediaFixture { get; }
         internal string? MediaInventory { get; }
+        internal int MediaProtocol { get; }
+        private static string MediaScene(int protocol) => protocol == 7 ? "blueprints-construction" :
+            protocol == 6 ? "proto-rocket" : protocol == 5 ? "blueprints-haul" :
+            protocol == 4 ? "blueprints-cold" : "blueprints-delivery";
         internal JObject? StorageBinPlan { get; }
         internal JObject? ConstructionPlan { get; }
         internal JObject? SavePlan { get; }
@@ -27,12 +31,13 @@ namespace OniPlayerTests
 
         private RunPermit(string attempt, string nonce, string scope, string scenario, int pid, long startedMs,
             System.DateTime deadline, JObject? binPlan, JObject? constructionPlan, JObject? savePlan, string playerMode,
-            string? mediaFixture = null, string? mediaInventory = null)
+            string? mediaFixture = null, string? mediaInventory = null, int mediaProtocol = 0)
         {
             Attempt = attempt; Nonce = nonce; Scope = scope; Scenario = scenario;
             HostId = pid; HostStartedMs = startedMs; DeadlineUtc = deadline;
             StorageBinPlan = binPlan; ConstructionPlan = constructionPlan; SavePlan = savePlan; PlayerMode = playerMode;
             MediaFixture = mediaFixture; MediaInventory = mediaInventory;
+            MediaProtocol = mediaProtocol;
         }
 
         internal static RunPermit? Read(string accountLocalData)
@@ -138,14 +143,16 @@ namespace OniPlayerTests
         {
             if (record.Count != 5 || (string?)record["state"] != "media-recovery" ||
                 !(record["mediaPermit"] is JObject media) || media.Count != 14 || (string?)media["state"] != "armed" ||
-                (string?)media["scenario"] != "workshop-media" || (string?)media["scene"] != "blueprints-delivery" ||
+                (string?)media["scenario"] != "workshop-media" ||
                 (string?)media["profileScope"] != "shared-profile-workshop-media" || (string?)media["playerMode"] != "windowed" ||
-                media["mediaProtocol"]?.Type != JTokenType.Integer || (int?)media["mediaProtocol"] != 3 ||
+                media["mediaProtocol"]?.Type != JTokenType.Integer ||
                 media["hostProcessId"]?.Type != JTokenType.Integer || media["hostStartedMs"]?.Type != JTokenType.Integer ||
                 media["sessionId"]?.Type != JTokenType.Integer || media["deadlineUtc"]?.Type != JTokenType.Date ||
                 record["attemptId"]?.Type != JTokenType.String || record["inventorySha256"]?.Type != JTokenType.String ||
                 !JToken.DeepEquals(record["attemptId"], media["attemptId"]) ||
                 !JToken.DeepEquals(record["inventorySha256"], media["inventorySha256"])) return null;
+            int protocol = (int)media["mediaProtocol"]!;
+            if (protocol < 3 || protocol > 7 || (string?)media["scene"] != MediaScene(protocol)) return null;
             string id = (string)record["attemptId"]!;
             var deadline = (System.DateTime)media["deadlineUtc"]!;
             bool Hash(string key) => media[key]?.Type == JTokenType.String &&
@@ -159,7 +166,7 @@ namespace OniPlayerTests
             long start = (long)media["hostStartedMs"]!;
             if (session < 0 || !InSession(player.Id, session) || pid <= 0 || !MatchesHost(pid, session, start)) return null;
             return new RunPermit(id, (string)media["nonce"]!, (string)media["profileScope"]!, (string)media["scenario"]!,
-                pid, start, deadline, null, null, null, "windowed", (string)media["fixtureSha256"]!, (string)media["inventorySha256"]!);
+                pid, start, deadline, null, null, null, "windowed", (string)media["fixtureSha256"]!, (string)media["inventorySha256"]!, protocol);
         }
 
         internal bool MatchesMediaRequest(JObject request) => MediaFixture != null && System.DateTime.UtcNow < DeadlineUtc &&
@@ -175,13 +182,18 @@ namespace OniPlayerTests
             if ((session == null) != (step == 3)) return false;
             JObject expected;
             if (step == 3) expected = MediaEnvelope("media-load", step);
-            else if (step == 5 || step == 7 || step == 9 || step == 11 || step == 13)
+            else if (step == 5 || step == 7 || step == 9 || step == 11 || step == 13 ||
+                (MediaProtocol == 5 && (step == 15 || step == 17 || step == 19)))
             {
                 // Capture errors can close a still-owned scene instead of advancing the shot.
                 if (request["kind"]?.Value<string>() == "media-quit") expected = MediaEnvelope("media-quit", step);
+                else if (step >= 13)
+                {
+                    if (MediaProtocol != 5 || step == 19) return false;
+                    expected = MediaEnvelope(step == 13 ? "media-haul" : step == 15 ? "media-check-haul" : "media-clear", step);
+                }
                 else
                 {
-                    if (step == 13) return false;
                     expected = MediaEnvelope(step == 5 || step == 9 ? "media-prepare" : "media-confirm", step);
                     expected["shot"] = step < 9 ? "before" : "after";
                 }
@@ -193,8 +205,8 @@ namespace OniPlayerTests
 
         internal JObject MediaEnvelope(string kind, int step) => new JObject
         {
-            ["schemaVersion"] = 1, ["kind"] = kind, ["step"] = step, ["mediaProtocol"] = 3,
-            ["attemptId"] = Attempt, ["nonce"] = Nonce, ["scenario"] = Scenario, ["scene"] = "blueprints-delivery",
+            ["schemaVersion"] = 1, ["kind"] = kind, ["step"] = step, ["mediaProtocol"] = MediaProtocol,
+            ["attemptId"] = Attempt, ["nonce"] = Nonce, ["scenario"] = Scenario, ["scene"] = MediaScene(MediaProtocol),
             ["profileScope"] = Scope, ["playerMode"] = PlayerMode, ["fixtureSha256"] = MediaFixture
         };
 

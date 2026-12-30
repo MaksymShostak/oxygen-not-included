@@ -81,6 +81,22 @@ internal sealed record UnityShutdownFault(long EventRecordId, Guid ReportId, int
         ModuleName == "UnityPlayer.dll" && ModuleVersion == "6000.3.17.850" && ModuleTimestamp == "6a16aa52" &&
         ExceptionCode == "c0000005" && FaultingOffset == "0000000000b1b0a1";
 
+    internal bool MatchesMedia(WorkshopMediaScene.MediaQuit quit) =>
+        quit.GameBuild == 766861 && quit.GameSha256 == RuntimeHash &&
+        MatchesProcess(quit.ProcessId, quit.StartedUtc) &&
+        quit.StartedUtc <= quit.RequestedUtc && quit.RequestedUtc <= OccurredUtc && OccurredUtc <= quit.ExitedUtc;
+
+    internal static UnityShutdownFault? ObserveMedia(WorkshopMediaScene.MediaQuit quit)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try { return ReadEvent(quit.ProcessId, quit.StartedUtc); }
+        catch (Exception ex) when (ex is EventLogException or UnauthorizedAccessException or System.Security.SecurityException
+            or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     internal static UnityShutdownFault? Observe(JsonElement record)
     {
         if (!OperatingSystem.IsWindows() || !IsEligible(record)) return null;

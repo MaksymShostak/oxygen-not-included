@@ -97,14 +97,20 @@ internal sealed class WorkshopMediaOutput : IDisposable
     }
 
     /// <summary>Before adding an inventory, bind all closed outputs to the recorder's fixed roles and bytes.</summary>
-    internal void RequirePair(WorkshopStillRecorder.Pair pair, bool proofOfConcept = false)
+    internal void RequirePair(WorkshopStillRecorder.Pair pair, bool proofOfConcept = false, bool haul = false, bool film = false)
     {
         RequireCurrent();
-        if (proofOfConcept != (pair.Scene != null)) throw new InvalidDataException("Unexpected workshop scene role.");
+        if (proofOfConcept != (pair.Scene != null) || haul != (pair.Delivery != null) || haul && !proofOfConcept ||
+            film != (pair.Movie != null) || film && !haul)
+            throw new InvalidDataException("Unexpected workshop scene role.");
         using var before = Reopen("before.png", pair.Before);
         using var after = Reopen("after.png", pair.After);
         using var scene = pair.Scene == null ? null : Reopen("scene.png", pair.Scene);
-        string[] expected = proofOfConcept ? ["after.png", "before.png", "scene.png"] : ["after.png", "before.png"];
+        using var delivery = pair.Delivery == null ? null : Reopen("02-delivery.png", pair.Delivery);
+        using var movie = pair.Movie == null ? null : Reopen(WorkshopMotionRecorder.FileName, pair.Movie);
+        string[] expected = film ? ["02-delivery.png", "after.png", "before.png", WorkshopMotionRecorder.FileName, "scene.png"] :
+            haul ? ["02-delivery.png", "after.png", "before.png", "scene.png"] :
+            proofOfConcept ? ["after.png", "before.png", "scene.png"] : ["after.png", "before.png"];
         if (!Directory.EnumerateFileSystemEntries(DirectoryPath).Take(expected.Length + 1).Select(Path.GetFileName)
             .Order(StringComparer.Ordinal).SequenceEqual(expected, StringComparer.Ordinal))
             throw new InvalidDataException("Unexpected workshop capture contents.");

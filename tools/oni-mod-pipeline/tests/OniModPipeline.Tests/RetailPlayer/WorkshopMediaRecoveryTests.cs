@@ -39,13 +39,75 @@ public sealed class WorkshopMediaRecoveryTests
 
     private static readonly RetailFixtureManifest.Fixture Delivery = new("blueprints-delivery", new string('a', 64), 764961, 4);
 
+    private const int Anchor = 137495, Width = 256, ColdCell = Anchor + 7 * Width;
+
+    private static JsonNode Room(bool enabled) => JsonSerializer.SerializeToNode(new
+    {
+        world = 0, anchorCell = Anchor, cell = ColdCell, binId = 78, prefab = "StorageLocker",
+        priority = 9, capacityKg = 1000, storedKg = 0, dirtEnabled = enabled, filterCount = enabled ? 1 : 0,
+        floorCells = Enumerable.Range(ColdCell - Width - 6, 15),
+        ladderCells = Enumerable.Range(0, 8).Select(y => Anchor - 7 + y * Width),
+        wheatCells = Enumerable.Range(ColdCell - 5, 3),
+        cold = new { id = 80, cell = ColdCell - 2, massKg = 200, temperatureK = 253.15, element = "Dirt" },
+        hot = new { id = 81, cell = ColdCell + 2, massKg = 200, temperatureK = 368.15, element = "Dirt" }
+    })!;
+
+    private static JsonObject HaulFrame(JsonObject held, int step)
+    {
+        bool cleared = step == 18;
+        double endTime = cleared ? 35 : 25;
+        int[] sources = cleared ? [80, 81] : [80];
+        var frame = held.DeepClone().AsObject();
+        frame.Remove("room");
+        frame["kind"] = "media-haul-view";
+        frame["step"] = step;
+        frame["frame"] = 100 + step;
+        frame["render"] = 50 + step;
+        frame["timeBits"] = BitConverter.DoubleToInt64Bits(endTime);
+        frame["hover"] = cleared ? null : JsonSerializer.SerializeToNode(new
+        {
+            id = 81, cell = ColdCell + 2, element = "Dirt", temperatureK = 368.15, text = "<b>Dirt</b> 95 °C"
+        });
+        frame["delivery"] = JsonSerializer.SerializeToNode(new
+        {
+            world = 0, binId = 78, cell = ColdCell, priority = 9, capacityKg = 1000,
+            storedKg = cleared ? 400 : 200, freeKg = cleared ? 600 : 800, filterCount = 1, dirtEnabled = true,
+            lowK = 223, highK = cleared ? 0 : 278, startTime = 12.75, endTime, clearTime = cleared ? 25 : (int?)null,
+            hot = cleared ? null : held["room"]!["hot"],
+            decisions = new[] { new
+            {
+                world = 0, binId = 78, cell = ColdCell, source = 81, item = 81, pickupCell = ColdCell + 2,
+                kg = 200, kelvin = 368.15, time = 13, originalRan = true, beforeProduct = true, afterProduct = false, allowed = false
+            } },
+            takes = sources.Select((source, i) => new
+            {
+                source, item = source, takenItem = source, pickupCell = ColdCell + (i == 0 ? -2 : 2),
+                inputKg = 200, takenKg = 200, remainingKg = 0, kelvin = i == 0 ? 253.15 : 368.15,
+                time = 17 + 10 * i, originalRan = true, delivery = true, worker = 90, chore = 91 + i
+            }),
+            transfers = sources.Select((source, i) => new
+            {
+                world = 0, binId = 78, cell = ColdCell, phase = i == 0 ? "bounded" : "relaxed",
+                assignmentPhase = i == 0 ? "bounded" : "relaxed", nativeTakeStore = true, element = "Dirt",
+                assignmentWorld = 0, workerWorldAtDeposit = 0, source, item = source, worker = 90, chore = 91 + i,
+                choreStart = 16 + 10 * i, time = 20 + 10 * i, kelvin = i == 0 ? 253.15 : 368.15,
+                kg = 200, beforeKg = 200 * i, afterKg = 200 * (i + 1)
+            })
+        });
+        return frame;
+    }
+
     [Test]
-    public async Task MediaIdentity_RequiresTheExactPermitAndOnlyTheTwoEnabledLocalModules()
+    [Arguments(3, "blueprints-delivery")]
+    [Arguments(4, "blueprints-cold")]
+    [Arguments(5, "blueprints-haul")]
+    public async Task MediaIdentity_RequiresTheExactPermitAndOnlyTheTwoEnabledLocalModules(int protocol, string sceneId)
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Recovery requires Windows file identities.");
         using var p = new Profile();
         using var owner = Recovery.Begin(p.Paths, p.CheckClosed);
-        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2));
+        bool coldRoom = protocol >= 4, haul = protocol == 5;
+        var permit = owner.ArmMedia(Delivery, new("copy", 4, Delivery.Sha256), DateTime.UtcNow.AddMinutes(2), coldRoom, haul);
         var assembly = typeof(WorkshopMediaRecoveryTests).Assembly;
         string hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(assembly.Location)));
         JsonObject Module(string path, string name, bool executing)
@@ -63,10 +125,12 @@ public sealed class WorkshopMediaRecoveryTests
         var request = JsonSerializer.SerializeToNode(permit.Identify())!;
         await Assert.That(request["step"]!.GetValue<int>()).IsEqualTo(1);
         await Assert.That(request["kind"]!.GetValue<string>()).IsEqualTo("media-identify");
+        await Assert.That(request["mediaProtocol"]!.GetValue<int>()).IsEqualTo(protocol);
+        await Assert.That(request["scene"]!.GetValue<string>()).IsEqualTo(sceneId);
         var reply = new JsonObject
         {
-            ["schemaVersion"] = 1, ["kind"] = "media-identity", ["mediaProtocol"] = 3, ["step"] = 2,
-            ["attemptId"] = owner.AttemptId, ["nonce"] = permit.Nonce, ["scene"] = "blueprints-delivery",
+            ["schemaVersion"] = 1, ["kind"] = "media-identity", ["mediaProtocol"] = protocol, ["step"] = 2,
+            ["attemptId"] = owner.AttemptId, ["nonce"] = permit.Nonce, ["scene"] = sceneId,
             ["scenario"] = "workshop-media", ["profileScope"] = "shared-profile-workshop-media", ["playerMode"] = "windowed",
             ["fixtureSha256"] = Delivery.Sha256, ["processId"] = 77, ["gameBuild"] = 766861, ["gameSha256"] = hash,
             ["privateHistoryProtocol"] = 1, ["kleiRoot"] = p.Paths.KleiRoot, ["modsRoot"] = Path.Combine(p.Paths.KleiRoot, "mods"),
@@ -118,6 +182,7 @@ public sealed class WorkshopMediaRecoveryTests
         held["frame"] = 100;
         held["paused"] = true;
         held["modal"] = false;
+        if (coldRoom) held["room"] = Room(false);
         void Accept(JsonObject sample) => scene.AcceptHeld(JsonSerializer.SerializeToElement(sample));
         Accept(held);
         var quit = JsonSerializer.SerializeToNode(scene.Quit())!;
@@ -125,6 +190,7 @@ public sealed class WorkshopMediaRecoveryTests
         await Assert.That(quit["step"]!.GetValue<int>()).IsEqualTo(5);
         await Assert.That(quit["session"]!.GetValue<string>()).IsEqualTo(load["session"]!.GetValue<string>());
         var detached = held.DeepClone().AsObject();
+        detached.Remove("room");
         detached["kind"] = "media-detached";
         detached["step"] = 6;
         detached["frame"] = 102;
@@ -180,6 +246,11 @@ public sealed class WorkshopMediaRecoveryTests
             sample["render"] = 50 + step;
             sample["shot"] = step < 10 ? "before" : "after";
             sample["view"] = JsonSerializer.SerializeToNode(WorkshopBinEvidenceTests.View(step >= 10));
+            if (coldRoom)
+            {
+                sample["room"] = Room(true);
+                sample["view"]!["cell"] = ColdCell;
+            }
             return sample;
         }
         void Begin()
@@ -189,6 +260,30 @@ public sealed class WorkshopMediaRecoveryTests
             Accept(held);
         }
         void View(JsonObject sample) => scene.AcceptView(JsonSerializer.SerializeToElement(sample), 1280, 720);
+        if (coldRoom)
+        {
+            foreach (var change in new Action<JsonObject>[] { f => f.Remove("room"), f => f["room"] = Room(true) })
+            {
+                scene = Start();
+                var invalid = held.DeepClone().AsObject();
+                invalid["session"] = JsonSerializer.SerializeToNode(scene.Load())!["session"]!.DeepClone();
+                change(invalid);
+                await Assert.That(() => Accept(invalid)).Throws<InvalidDataException>();
+            }
+            foreach (var change in new Action<JsonObject>[]
+            {
+                f => f.Remove("room"), f => f["room"] = Room(false), f => f["room"]!["filterCount"] = 2,
+                f => f["room"]!["cold"]!["temperatureK"] = 368.15, f => f["room"]!["hot"]!["id"] = 82,
+                f => f["room"]!["binId"] = 79, f => f["view"]!["binId"] = 79, f => f["view"]!["cell"] = Anchor
+            })
+            {
+                Begin();
+                _ = scene.Prepare();
+                var invalid = Sample(6);
+                change(invalid);
+                await Assert.That(() => View(invalid)).Throws<InvalidDataException>();
+            }
+        }
         foreach (var change in new Action<JsonObject>[]
         {
             f => f["frame"] = 106, f => f["render"] = 56, f => f["shot"] = "after",
@@ -210,29 +305,128 @@ public sealed class WorkshopMediaRecoveryTests
         _ = scene.Prepare();
         View(Sample(6));
         await Assert.That(() => scene.Prepare()).Throws<InvalidOperationException>();
-        Begin();
-        foreach (int step in new[] { 5, 7, 9, 11 })
+        async Task CaptureBin()
         {
-            bool confirm = step is 7 or 11;
-            var command = JsonSerializer.SerializeToNode(confirm ? scene.Confirm() : scene.Prepare())!;
-            await Assert.That(command["step"]!.GetValue<int>()).IsEqualTo(step);
-            await Assert.That(command["kind"]!.GetValue<string>()).IsEqualTo(confirm ? "media-confirm" : "media-prepare");
-            await Assert.That(command["shot"]!.GetValue<string>()).IsEqualTo(step < 9 ? "before" : "after");
-            View(Sample(step + 1));
+            Begin();
+            foreach (int step in new[] { 5, 7, 9, 11 })
+            {
+                bool confirm = step is 7 or 11;
+                var command = JsonSerializer.SerializeToNode(confirm ? scene.Confirm() : scene.Prepare())!;
+                await Assert.That(command["step"]!.GetValue<int>()).IsEqualTo(step);
+                await Assert.That(command["kind"]!.GetValue<string>()).IsEqualTo(confirm ? "media-confirm" : "media-prepare");
+                await Assert.That(command["shot"]!.GetValue<string>()).IsEqualTo(step < 9 ? "before" : "after");
+                View(Sample(step + 1));
+            }
         }
-        await Assert.That(JsonSerializer.SerializeToNode(scene.Quit())!["step"]!.GetValue<int>()).IsEqualTo(13);
-        detached["session"] = held["session"]!.DeepClone();
-        detached["step"] = 14;
-        detached["frame"] = 114;
-        scene.AcceptDetached(JsonSerializer.SerializeToElement(detached));
+        void ObserveHaul(JsonObject frame) => scene.AcceptHaul(JsonSerializer.SerializeToElement(frame));
+        if (haul)
+        {
+            foreach (var (step, change) in new (int, Action<JsonObject>)[]
+            {
+                (14, f => f["paused"] = false),
+                (14, f => f["delivery"]!["takes"]![0]!["source"] = 81),
+                (14, f => f["delivery"]!["decisions"]![0]!["beforeProduct"] = false),
+                (14, f => f["delivery"]!["decisions"]![0]!["allowed"] = true),
+                (14, f => f["delivery"]!["hot"]!["massKg"] = 199),
+                (14, f => f["hover"]!["id"] = 80),
+                (14, f => f["hover"]!["text"] = "Dirt"),
+                (16, f => f["timeBits"] = BitConverter.DoubleToInt64Bits(26)),
+                (16, f => f["hover"]!["text"] = "Dirt 94 °C"),
+                (18, f => f["delivery"]!["transfers"]![1]!["source"] = 80),
+                (18, f => f["delivery"]!["transfers"]![1]!["nativeTakeStore"] = false),
+                (18, f => f["delivery"]!["takes"]!.AsArray().RemoveAt(0)),
+                (18, f => f["delivery"]!["transfers"]![0]!["worker"] = 99)
+            })
+            {
+                await CaptureBin();
+                for (int replyStep = 14; replyStep < step; replyStep += 2)
+                {
+                    _ = scene.AdvanceHaul();
+                    ObserveHaul(HaulFrame(held, replyStep));
+                }
+                _ = scene.AdvanceHaul();
+                var invalid = HaulFrame(held, step);
+                change(invalid);
+                await Assert.That(() => ObserveHaul(invalid)).Throws<InvalidDataException>();
+                await Assert.That(scene.CanQuit).IsFalse();
+            }
+        }
+        async Task CompleteCapture()
+        {
+            await CaptureBin();
+            if (haul)
+            {
+                foreach (var (step, kind) in new[] { (13, "media-haul"), (15, "media-check-haul"), (17, "media-clear") })
+                {
+                    var command = JsonSerializer.SerializeToElement(scene.AdvanceHaul());
+                    await Assert.That(command.GetProperty("step").GetInt32()).IsEqualTo(step);
+                    await Assert.That(command.GetProperty("kind").GetString()).IsEqualTo(kind);
+                    ObserveHaul(HaulFrame(held, step + 1));
+                }
+            }
+            int quitStep = haul ? 19 : 13;
+            var close = JsonSerializer.SerializeToElement(scene.Quit());
+            await Assert.That(close.GetProperty("step").GetInt32()).IsEqualTo(quitStep);
+            await Assert.That(close.GetProperty("kind").GetString()).IsEqualTo("media-quit");
+            detached["session"] = held["session"]!.DeepClone();
+            detached["step"] = quitStep + 1;
+            detached["frame"] = 101 + quitStep;
+            detached["timeBits"] = haul ? BitConverter.DoubleToInt64Bits(35) : held["timeBits"]!.DeepClone();
+            scene.AcceptDetached(JsonSerializer.SerializeToElement(detached));
+        }
+        await CompleteCapture();
         var take = scene.VerifyExit(0, Convert.ToHexString(SHA256.HashData(new byte[] { 1 })));
         await Assert.That(take!.Views.Length).IsEqualTo(4);
+        if (haul)
+        {
+            await Assert.That(take.Hauls!.Select(h => h.Delivery.GetProperty("storedKg").GetInt32())
+                .SequenceEqual([200, 200, 400])).IsTrue();
+            await Assert.That(take.ImageRoles!["02-delivery.png"]).IsEqualTo("02");
+        }
+        else await Assert.That(take.Hauls).IsNull();
+        await Assert.That(take.CoverRoom.HasValue).IsEqualTo(coldRoom);
+        await Assert.That(take.Views.All(v => v.Room.HasValue == coldRoom)).IsTrue();
+        if (coldRoom)
+        {
+            await Assert.That(take.CoverRoom!.Value.GetProperty("dirtEnabled").GetBoolean()).IsFalse();
+            await Assert.That(take.Views.All(v => v.Room!.Value.GetProperty("dirtEnabled").GetBoolean())).IsTrue();
+        }
         await Assert.That(take.Session).IsEqualTo(held["session"]!.GetValue<string>());
         await Assert.That(take.Views[3].Frame).IsEqualTo(112);
         await Assert.That(take.Views[3].Render).IsEqualTo(62);
         var facts = JsonSerializer.Serialize(take);
         await Assert.That(facts.Contains(permit.Nonce, StringComparison.Ordinal)).IsFalse();
         await Assert.That(facts.Contains("kleiRoot", StringComparison.OrdinalIgnoreCase)).IsFalse();
+
+        var started = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var shutdown = new WorkshopMediaScene.MediaQuit(77, started, 766861,
+            "cba727d58fbf6deb267bae45fa79f00f1138c24b594902308da1ee90794ef9e5", started.AddSeconds(110), started.AddSeconds(119));
+        var fault = new UnityShutdownFault(100, Guid.NewGuid(), 77, started, started.AddSeconds(115),
+            "UnityPlayer.dll", "6000.3.17.850", "6a16aa52", "c0000005", "0000000000b1b0a1");
+        const int crash = UnityShutdownFault.AccessViolation;
+        string callback = MediaFileStamp.Hash([1]);
+        await CompleteCapture();
+        var crashed = scene.VerifyExit(crash, callback, shutdown, fault);
+        await Assert.That(crashed!.ExitCode).IsEqualTo(crash);
+        await Assert.That(crashed.ShutdownFault).IsEqualTo(fault);
+        foreach (var other in new UnityShutdownFault?[]
+        {
+            null, fault with { FaultingOffset = "0000000000b1b0a2" }, fault with { ProcessId = 78 },
+            fault with { ProcessStartedUtc = started.AddTicks(1) },
+            fault with { OccurredUtc = shutdown.RequestedUtc.AddTicks(-1) },
+            fault with { OccurredUtc = shutdown.ExitedUtc.AddTicks(1) }
+        })
+        {
+            await CompleteCapture();
+            await Assert.That(() => scene.VerifyExit(crash, callback, shutdown, other)).Throws<InvalidDataException>();
+        }
+        await CompleteCapture();
+        await Assert.That(() => scene.VerifyExit(crash, MediaFileStamp.Hash([1, 0]), shutdown, fault)).Throws<InvalidDataException>();
+        await CompleteCapture();
+        await Assert.That(() => scene.VerifyExit(crash, callback, shutdown with { GameBuild = 766862 }, fault))
+            .Throws<InvalidDataException>();
+        await CompleteCapture();
+        await Assert.That(() => scene.VerifyExit(crash, callback)).Throws<InvalidDataException>();
 
         // A failed recorder can still settle the owned peer, but cannot yield a take.
         Begin();
@@ -242,6 +436,7 @@ public sealed class WorkshopMediaRecoveryTests
         await Assert.That(JsonSerializer.SerializeToNode(scene.Quit())!["step"]!.GetValue<int>()).IsEqualTo(7);
         detached["session"] = held["session"]!.DeepClone();
         detached["step"] = 8;
+        detached["timeBits"] = held["timeBits"]!.DeepClone();
         scene.AcceptDetached(JsonSerializer.SerializeToElement(detached));
         await Assert.That(scene.VerifyExit(0, Convert.ToHexString(SHA256.HashData(new byte[] { 1 })))).IsNull();
         owner.RevokeMedia();

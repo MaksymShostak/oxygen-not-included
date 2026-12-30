@@ -63,13 +63,18 @@ public sealed class WorkshopMediaWindowTests
     }
 
     [Test]
-    public async Task ProofBindingReportsFirstRefusalOnceEvenWhenCleanupFails()
+    [Arguments(true, "first")]
+    [Arguments(false, "confirm")]
+    public async Task ProofBindingReportsFirstRefusalOnceEvenWhenCleanupFails(bool first, string scan)
     {
         var reports = new List<string>();
         WorkshopMediaWindow Bind(WorkshopMediaWindow.BindingDiagnostic diagnostic)
         {
             using var lifetime = new WorkshopWindowLifetime(Player, proofOfConcept: true);
-            try { lifetime.Observe(Player, [Original, Original with { Handle = 33231224 }]); }
+            if (!first) lifetime.Observe(Player, [Original]);
+            var other = Original with { Handle = 33231224, Width = 400, Height = 200, Owned = true };
+            diagnostic.DescribeAmbiguity(first, Original, other, _ => throw new InvalidOperationException("Private detail"));
+            try { lifetime.Observe(Player, [Original, other]); }
             catch (InvalidDataException)
             {
                 lifetime.Invalidate("desktop-visibility");
@@ -80,7 +85,43 @@ public sealed class WorkshopMediaWindowTests
         }
 
         await Assert.That(() => WorkshopMediaWindow.BindingDiagnostic.Bind(Bind, reports.Add)).Throws<TimeoutException>();
-        await Assert.That(reports.Single()).IsEqualTo("Workshop window binding failed (window-ambiguous).");
+        await Assert.That(reports.Single()).IsEqualTo(
+            $"Workshop window binding failed (window-ambiguous) scan={scan} visible>=2 " +
+            "[1920x1080 enabled=True minimized=False cloaked=False owned=False] " +
+            "[400x200 enabled=True minimized=False cloaked=False owned=True].");
+    }
+
+    [Test]
+    [Arguments(1919, "True")]
+    [Arguments(1920, "False")]
+    public async Task AmbiguityReportsOnlyBoundedMetadataAndPhysicalFrameIntersection(int left, string overlap)
+    {
+        var reports = new List<string>();
+        WorkshopMediaWindow Bind(WorkshopMediaWindow.BindingDiagnostic diagnostic)
+        {
+            var other = Original with { Handle = 33231224, ThreadId = 34397, Width = 62, Height = 34 };
+            diagnostic.DescribeAmbiguity(true, other, Original, client => client == other
+                ? new(@"C:\private", 0x80000000, 0x08000080, new WorkshopMediaWindow.Rect
+                    { Left = left, Right = left + 62, Bottom = 34 })
+                : new("UnityWndClass", 0, 0, new WorkshopMediaWindow.Rect { Right = 1920, Bottom = 1080 }));
+            diagnostic.Reason = "window-ambiguous";
+            throw new InvalidDataException();
+        }
+
+        await Assert.That(() => WorkshopMediaWindow.BindingDiagnostic.Bind(Bind, reports.Add)).Throws<InvalidDataException>();
+        await Assert.That(reports.Single()).IsEqualTo(
+            "Workshop window binding failed (window-ambiguous) scan=first visible>=2 " +
+            "[62x34 enabled=True minimized=False cloaked=False owned=False] " +
+            "[1920x1080 enabled=True minimized=False cloaked=False owned=False] " +
+            "[class=unknown tool=True noactivate=True popup=True] " +
+            $"[class=UnityWndClass tool=False noactivate=False popup=False] sameThread=False frameOverlap={overlap}.");
+    }
+
+    [Test]
+    public async Task TruncatedClassAndUnreadableStylesRemainUnknown()
+    {
+        var metadata = new WorkshopMediaWindow.BindingDiagnostic.Metadata(new string('a', 61), null, null, null);
+        await Assert.That(metadata.Describe()).IsEqualTo("class=unknown tool=unknown noactivate=unknown popup=unknown");
     }
 
     [Test]
