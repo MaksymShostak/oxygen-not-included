@@ -18,6 +18,8 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
 {
     private const string SubKey = @"Software\Klei\Oxygen Not Included";
     internal const string Location = @"HKCU\" + SubKey;
+    private const string Numerator = "Screenmanager Native RefreshRate Numerator_h4243137005";
+    private const string Denominator = "Screenmanager Native RefreshRate Denominator_h3121420550";
     private const string InvalidBackup = "Unity display backup invalid. Preserve the private attempt record and recover its original inventory.";
 
     /// <summary>Native registry type and exact bytes, without string expansion or numeric conversion.</summary>
@@ -63,6 +65,7 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
             throw Conflict("inventory changed");
 
         List<int> changes = [];
+        bool fractionalNumerator = false, fractionalDenominator = false;
         for (int i = 0; i < live.Values.Length; i++)
         {
             var original = saved.Values[i];
@@ -70,9 +73,16 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
             if (original == null || original.Name != value.Name || original.Data == null || original.Kind != value.Kind)
                 throw Conflict("inventory changed");
             if (original.Data.AsSpan().SequenceEqual(value.Data)) continue;
-            if (!Approved(original, value)) throw Conflict("value data changed");
+            if (original.Kind != 4 || original.Data.Length != 4 || value.Data.Length != 4)
+                throw Conflict("value data changed");
+            int prior = BinaryPrimitives.ReadInt32LittleEndian(original.Data);
+            int currentValue = BinaryPrimitives.ReadInt32LittleEndian(value.Data);
+            if ((original.Name, prior, currentValue) is (Numerator, 60, 532717282)) fractionalNumerator = true;
+            else if ((original.Name, prior, currentValue) is (Denominator, 1, 8888000)) fractionalDenominator = true;
+            else if (!Approved(original.Name, prior, currentValue)) throw Conflict("value data changed");
             changes.Add(i);
         }
+        if (fractionalNumerator != fractionalDenominator) throw Conflict("incomplete refresh pair");
 
         if (replace == null || !JsonSerializer.SerializeToUtf8Bytes(saved).AsSpan().SequenceEqual(bytes))
             throw Conflict("restore unavailable");
@@ -87,13 +97,11 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
         RequireBaseline(attemptId, bytes, expectedSha256);
     }
 
-    private static bool Approved(Value original, Value live) =>
-        original.Kind == 4 && original.Data.Length == 4 && live.Data.Length == 4 &&
-        (original.Name, BinaryPrimitives.ReadInt32LittleEndian(original.Data),
-            BinaryPrimitives.ReadInt32LittleEndian(live.Data)) is
+    private static bool Approved(string name, int prior, int current) =>
+        (name, prior, current) is
             ("Screenmanager Resolution Width_h182942802" or "Screenmanager Resolution Window Width_h2524650974", 3840, 1920) or
             ("Screenmanager Resolution Height_h2627697771" or "Screenmanager Resolution Window Height_h1684712807", 2160, 1080) or
-            ("Screenmanager Native RefreshRate Numerator_h4243137005", 60, 32) or
+            (Numerator, 60, 32) or
             ("Screenmanager Resolution Use Native_h1405027254", 0, 1);
 
     /// <summary>

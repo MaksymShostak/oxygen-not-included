@@ -13,6 +13,50 @@ public sealed class WorkshopWindowPreferencesTests
     private static Display.Value Dword(string name, int number) => new(name, 4, BitConverter.GetBytes(number));
 
     [Test]
+    public async Task Exit_FractionRequiresBothExactFieldsAndSessionIncrement()
+    {
+        const string staged = "ints:\r\n  RefreshRateDenominator: 1\r\n  SESSION_ID: 99\r\n" +
+            "  RefreshRateNumerator: 60\r\n  FullScreen: 0\r\n";
+        string exit = staged.Replace("99", "100").Replace("Denominator: 1", "Denominator: 8888000")
+            .Replace("Numerator: 60", "Numerator: 532717282");
+        bool Matches(string current) => WorkshopWindowPreferences.MatchesExit(
+            Encoding.UTF8.GetBytes(staged), Encoding.UTF8.GetBytes(current));
+        await Assert.That(Matches(exit)).IsTrue();
+        await Assert.That(Matches(exit.Replace("532717282", "532717283"))).IsFalse();
+        await Assert.That(Matches(exit.Replace("8888000", "1"))).IsFalse();
+        await Assert.That(Matches(exit.Replace("532717282", "32"))).IsFalse();
+        await Assert.That(Matches(exit.Replace("100", "99"))).IsFalse();
+        await Assert.That(Matches(exit.Replace("FullScreen: 0", "FullScreen: 1"))).IsFalse();
+    }
+
+    [Test]
+    public async Task Restore_FractionRequiresBothExactDwordChangesBeforeWriting()
+    {
+        const string numerator = "Screenmanager Native RefreshRate Numerator_h4243137005";
+        const string denominator = "Screenmanager Native RefreshRate Denominator_h3121420550";
+        Display.Value[] Pair(int n, int d) => [Dword(numerator, n), Dword(denominator, d)];
+        var rows = Pair(60, 1);
+        int writes = 0;
+        var display = new Display(() => { }, () => rows, (_, original) =>
+        {
+            rows[Array.FindIndex(rows, row => row.Name == original.Name)] = original;
+            writes++;
+        });
+        var backup = display.Capture(Attempt);
+        void Restore() => display.RestoreWindowed1080p(Attempt, backup.Bytes, backup.Sha256);
+        foreach (var invalid in new[] { Pair(532717282, 1), Pair(32, 8888000), Pair(532717282, 8888001) })
+        {
+            rows = invalid;
+            await Assert.That(() => Restore()).Throws<InvalidDataException>();
+        }
+        await Assert.That(writes).IsEqualTo(0);
+        rows = Pair(532717282, 8888000);
+        Restore();
+        display.RequireBaseline(Attempt, backup.Bytes, backup.Sha256);
+        await Assert.That(writes).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Restore_OnlySixKnownChangesAndVerifyExactBackup()
     {
         (string Name, int Prior, int Current)[] known =

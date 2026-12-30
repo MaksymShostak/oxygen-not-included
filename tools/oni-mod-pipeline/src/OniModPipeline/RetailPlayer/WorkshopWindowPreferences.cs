@@ -21,20 +21,23 @@ internal static class WorkshopWindowPreferences
             parser.Consume<StreamStart>();
             parser.Consume<DocumentStart>();
             parser.Consume<MappingStart>();
-            Scalar? session = null, refresh = null;
+            Scalar? session = null, numerator = null, denominator = null;
+            int intTables = 0;
             while (!parser.TryConsume<MappingEnd>(out _))
             {
                 string table = parser.Consume<Scalar>().Value;
+                if (table == "ints") intTables++;
                 parser.Consume<MappingStart>();
                 while (!parser.TryConsume<MappingEnd>(out _))
                 {
                     var key = parser.Consume<Scalar>();
                     var value = parser.Consume<Scalar>();
-                    if (table != "ints" || key.Value is not ("SESSION_ID" or "RefreshRateNumerator")) continue;
+                    if (table != "ints" || key.Value is not ("SESSION_ID" or "RefreshRateNumerator" or "RefreshRateDenominator")) continue;
                     if (key.Style != ScalarStyle.Plain || value.Style != ScalarStyle.Plain ||
                         text[(int)value.Start.Index..(int)value.End.Index] != value.Value) return false;
                     if (key.Value == "SESSION_ID" && session == null) session = value;
-                    else if (key.Value == "RefreshRateNumerator" && refresh == null) refresh = value;
+                    else if (key.Value == "RefreshRateNumerator" && numerator == null) numerator = value;
+                    else if (key.Value == "RefreshRateDenominator" && denominator == null) denominator = value;
                     else return false;
                 }
             }
@@ -44,14 +47,19 @@ internal static class WorkshopWindowPreferences
                 id == int.MaxValue || session.Value != id.ToString(CultureInfo.InvariantCulture)) return false;
 
             string next = (id + 1).ToString(CultureInfo.InvariantCulture);
-            bool Matches(string source)
+            bool Matches(params (Scalar Field, string Value)[] edits)
             {
-                string expected = source[..(int)session.Start.Index] + next + source[(int)session.End.Index..];
+                // Edit from the end so longer numbers never invalidate earlier scalar offsets.
+                string expected = text;
+                foreach (var (field, value) in edits.OrderByDescending(edit => edit.Field.Start.Index))
+                    expected = expected[..(int)field.Start.Index] + value + expected[(int)field.End.Index..];
                 return observed.AsSpan(bom).SequenceEqual(utf8.GetBytes(expected));
             }
-            // Apply the same-length refresh edit first so the session offsets stay valid at digit boundaries.
-            return Matches(text) || (refresh?.Value == "60" &&
-                Matches(text[..(int)refresh.Start.Index] + "32" + text[(int)refresh.End.Index..]));
+            if (Matches((session, next))) return true;
+            if (numerator?.Value != "60") return false;
+            return Matches((session, next), (numerator, "32")) ||
+                (intTables == 1 && denominator?.Value == "1" &&
+                 Matches((session, next), (numerator, "532717282"), (denominator, "8888000")));
         }
         catch (Exception problem) when (problem is YamlException or ArgumentException or InvalidOperationException)
         {

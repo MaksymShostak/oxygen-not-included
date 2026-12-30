@@ -173,8 +173,8 @@ internal sealed partial class RetailAttemptLease
             if (MediaFileStamp.Hash(staged) != stagedDigest) throw new InvalidDataException();
 
             using var file = OpenVerified(path, current);
-            // Only the session increment can change length, by at most one digit.
-            if (file.Length < staged.Length || file.Length > staged.LongLength + 1) throw new InvalidDataException();
+            // Session rollover adds at most one digit. The exact fractional refresh pair adds 7 + 6.
+            if (file.Length - staged.LongLength is not (0 or 1 or 13 or 14)) throw new InvalidDataException();
             file.Position = 0;
             byte[] observed = new byte[file.Length];
             file.ReadExactly(observed);
