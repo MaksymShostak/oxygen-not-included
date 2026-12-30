@@ -79,9 +79,10 @@ internal sealed class WorkshopMediaOutput : IDisposable
     }
 
     /// <summary>Consume the name exactly once. Failure never removes another attempt or any partial work.</summary>
-    internal void Create()
+    internal void Create(CancellationToken token = default)
     {
         RequireFresh();
+        token.ThrowIfCancellationRequested();
         attempt = WorkshopDirectoryHandle.Create(parent, Path.GetFileName(DirectoryPath));
         RequireCurrent();
         if (Directory.EnumerateFileSystemEntries(DirectoryPath).Any())

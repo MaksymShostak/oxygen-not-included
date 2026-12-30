@@ -42,7 +42,7 @@ internal sealed class WorkshopMediaLocalPair
     internal ImmutableArray<Leaf> Changes { get; }
 
     private WorkshopMediaLocalPair(RetailProfilePaths paths, MediaLocalSources prior, string priorReleaseRoot, string receiptPath,
-        MediaFileStamp receipt, ImmutableArray<DirectoryStamp> directories, ImmutableArray<Leaf> leaves)
+        MediaFileStamp receipt, ImmutableArray<DirectoryStamp> directories, ImmutableArray<Leaf> leaves, CancellationToken token)
     {
         this.paths = paths;
         Prior = prior;
@@ -51,7 +51,7 @@ internal sealed class WorkshopMediaLocalPair
         Receipt = receipt;
         Directories = directories;
         Leaves = leaves;
-        RequireOriginal();
+        RequireOriginal(token);
         Changes = [.. leaves.Where(leaf => leaf.Original != leaf.Selected)];
     }
 
@@ -120,7 +120,7 @@ internal sealed class WorkshopMediaLocalPair
             marker, selectedMarker, marker == selectedMarker ? [] : [.. replacement]));
         token.ThrowIfCancellationRequested();
         return new(paths, prior, old.Layout.ReleaseCandidatesDirectory, receiptPath, receiptStamp,
-            directories.ToImmutable(), leaves.ToImmutable());
+            directories.ToImmutable(), leaves.ToImmutable(), token);
 
         void CaptureParents(string root, IReadOnlyList<RuntimeFile> originals)
         {
@@ -171,8 +171,8 @@ internal sealed class WorkshopMediaLocalPair
         }
     }
 
-    internal void RequireOriginal() => RequirePair(selected: false);
-    internal void RequireSelected() => RequirePair(selected: true);
+    internal void RequireOriginal(CancellationToken token = default) => RequirePair(selected: false, token);
+    internal void RequireSelected(CancellationToken token = default) => RequirePair(selected: true, token);
 
     internal static string Resolve(RetailProfilePaths paths, MediaLocalRole role, string name)
     {
@@ -213,14 +213,19 @@ internal sealed class WorkshopMediaLocalPair
                 throw new InvalidDataException("A Local directory changed identity.");
     }
 
-    private void RequirePair(bool selected)
+    private void RequirePair(bool selected, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (Inspect(ReceiptPath) != Receipt) throw new InvalidDataException("Formal installation receipt changed.");
         RequireTree(paths, Directories, Leaves.Select(leaf => leaf.Path));
         foreach (var leaf in Leaves)
+        {
+            token.ThrowIfCancellationRequested();
             if (Inspect(leaf.Path) != (selected ? leaf.Selected : leaf.Original))
                 throw new InvalidDataException("A Local file changed identity or contents.");
+        }
         RequireDirectories(Directories);
+        token.ThrowIfCancellationRequested();
     }
 
     internal static void RequireTree(RetailProfilePaths paths, IEnumerable<DirectoryStamp> stamps, IEnumerable<string> leaves)

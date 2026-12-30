@@ -20,10 +20,11 @@ internal sealed class WorkshopSaveInventory : IDisposable
     private bool disposed;
 
     /// <summary>Repeat the namespace pass before staging. Reuse bytes only for saves held against writes since capture.</summary>
-    internal void RequireHeld(RetailProfilePaths profile, string? approvedCloudTarget, string digest)
+    internal void RequireHeld(RetailProfilePaths profile, string? approvedCloudTarget, string digest,
+        CancellationToken token = default)
     {
         RequireBinding(profile, approvedCloudTarget, digest);
-        if (Scan(false, CancellationToken.None, reusePinned: true) != digest) throw Conflict();
+        if (Scan(false, token, reusePinned: true) != digest) throw Conflict();
     }
 
     internal void RequireBinding(RetailProfilePaths profile, string? approvedCloudTarget, string digest)

@@ -17,6 +17,7 @@ namespace OniPlayerTests
         private readonly Clustercraft craft;
         private readonly PassengerRocketModule module;
         private readonly BuildingComplete tile;
+        private readonly BuildingComplete[] furnishings;
         private readonly StorageTile.Instance state;
         private readonly Tag material;
         private readonly int outside;
@@ -34,6 +35,8 @@ namespace OniPlayerTests
             craft = Owner();
             module = craft.ModuleInterface.GetPassengerModule();
             tile = Tile();
+            furnishings = Components.BuildingCompletes.Items.Where(IsFurnishing).ToArray();
+            if (furnishings.Length == 0) throw Refuse("No recognizable cabin furnishings were found.");
             Cell = Grid.XYToCell(520, 15);
             state = tile.gameObject.GetSMI<StorageTile.Instance>()
                 ?? throw Refuse("The Storage Tile has no native state.");
@@ -57,20 +60,27 @@ namespace OniPlayerTests
             b.Def?.PrefabID == StorageTileConfig.ID && b.GetComponent<KPrefabID>().InstanceID == TileId)
             ?? throw Refuse("The expected Storage Tile is missing.");
 
+        private bool IsFurnishing(BuildingComplete b) => b != null && b.gameObject.activeInHierarchy &&
+            (b.Def?.PrefabID == BedConfig.ID || b.Def?.PrefabID == LuxuryBedConfig.ID ||
+             b.Def?.PrefabID == DiningTableConfig.ID || b.Def?.PrefabID == RocketControlStationConfig.ID) &&
+            StorageBinFixture.InWorld(b.gameObject, World, out _);
+
         private (int Furnishings, SimHashes ElementId) Verify()
         {
             if (cabin == null || !cabin.IsModuleInterior || !ReferenceEquals(ClusterManager.Instance.GetWorld(World), cabin) ||
                 cabin.WorldOffset.x != 504 || cabin.WorldOffset.y != 0 || cabin.WorldSize.x != 32 || cabin.WorldSize.y != 32)
                 throw Refuse("The Spacefarer Module interior or its bounds changed.");
-            if (craft == null || !ReferenceEquals(Owner(), craft) || craft.GetComponent<KPrefabID>().InstanceID != 8180788 ||
+            if (craft == null || craft.ModuleInterface == null || !ReferenceEquals(craft.ModuleInterface.GetInteriorWorld(), cabin) ||
+                craft.GetComponent<KPrefabID>().InstanceID != 8180788 ||
                 craft.Status != Clustercraft.CraftStatus.Grounded || craft.LaunchRequested || craft.ModuleInterface.IsLaunchRequested() ||
                 module == null || !ReferenceEquals(craft.ModuleInterface.GetPassengerModule(), module) ||
                 module.GetComponent<KPrefabID>().PrefabTag.Name != HabitatModuleMediumConfig.ID)
                 throw Refuse("Expected the original grounded Spacefarer Module without a launch request.");
             var door = module.GetComponent<ClustercraftExteriorDoor>();
-            if (!door.HasTargetWorld() || !ReferenceEquals(door.GetTargetWorld(), cabin) || door.GetInteriorDoor() == null)
+            if (door == null || !door.HasTargetWorld() || !ReferenceEquals(door.GetTargetWorld(), cabin) || door.GetInteriorDoor() == null)
                 throw Refuse("The passenger door does not connect to this cabin.");
-            if (tile == null || !ReferenceEquals(Tile(), tile) || !tile.gameObject.activeInHierarchy ||
+            if (tile == null || tile.Def?.PrefabID != StorageTileConfig.ID || tile.GetComponent<KPrefabID>().InstanceID != TileId ||
+                !tile.gameObject.activeInHierarchy ||
                 !StorageBinFixture.InWorld(tile.gameObject, World, out int pos) || pos != Cell ||
                 tile.GetComponent<Storage>() == null || !ReferenceEquals(tile.gameObject.GetSMI<StorageTile.Instance>(), state))
                 throw Refuse("The original Storage Tile is unavailable at its cabin cell.");
@@ -85,12 +95,9 @@ namespace OniPlayerTests
             var filter = tile.GetComponent<TreeFilterable>();
             if (filter == null || filter.AcceptedTags.Count != 1 || !filter.AcceptedTags.Contains(material))
                 throw Refuse("Expected only solid Obsidian in the Storage Tile filter.");
-            int furnishings = Components.BuildingCompletes.Items.Count(b => b != null && b.gameObject.activeInHierarchy &&
-                (b.Def?.PrefabID == BedConfig.ID || b.Def?.PrefabID == LuxuryBedConfig.ID ||
-                 b.Def?.PrefabID == DiningTableConfig.ID || b.Def?.PrefabID == RocketControlStationConfig.ID) &&
-                StorageBinFixture.InWorld(b.gameObject, World, out _));
-            if (furnishings == 0) throw Refuse("No recognizable cabin furnishings were found.");
-            return (furnishings, element.id);
+            foreach (var item in furnishings)
+                if (!IsFurnishing(item)) throw Refuse("An original cabin furnishing is unavailable.");
+            return (furnishings.Length, element.id);
         }
 
         private Vector3 Center => new Vector3(cabin.WorldOffset.x + cabin.WorldSize.x / 2,
@@ -116,6 +123,10 @@ namespace OniPlayerTests
                 var point = camera.WorldToViewportPoint(Grid.CellToPosCTC(Cell, Grid.SceneLayer.BuildingFront));
                 if (!camera.isActiveAndEnabled || !camera.orthographic || !(point.z > 0f &&
                     point.x > 0f && point.x < 1f && point.y > 0f && point.y < 1f)) continue;
+                // Reconcile the original inventory once after entry, never in the per-frame hold.
+                if (!ReferenceEquals(Owner(), craft) || !ReferenceEquals(Tile(), tile) ||
+                    Components.BuildingCompletes.Items.Count(IsFurnishing) != furnishings.Length)
+                    throw Refuse("The cabin inventory changed during entry.");
                 entered = true;
                 yield break;
             }

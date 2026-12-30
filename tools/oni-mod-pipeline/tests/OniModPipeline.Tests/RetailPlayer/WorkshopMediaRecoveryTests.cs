@@ -73,7 +73,11 @@ public sealed class WorkshopMediaRecoveryTests
             world = 0, binId = 78, cell = ColdCell, priority = 9, capacityKg = 1000,
             storedKg = cleared ? 400 : 200, freeKg = cleared ? 600 : 800, filterCount = 1, dirtEnabled = true,
             lowK = 223, highK = cleared ? 0 : 278, startTime = 12.75, endTime, clearTime = cleared ? 25 : (int?)null,
-            hot = cleared ? null : held["room"]!["hot"],
+            hot = cleared ? null : new
+            {
+                id = 81, cell = ColdCell + 2, massKg = 200, temperatureK = 368.15, element = "Dirt",
+                worker = 90, pileReachable = true, binReachable = true, reservedKg = 0, unreservedKg = 200, freeKg = 800
+            },
             decisions = new[] { new
             {
                 world = 0, binId = 78, cell = ColdCell, source = 81, item = 81, pickupCell = ColdCell + 2,
@@ -328,10 +332,18 @@ public sealed class WorkshopMediaRecoveryTests
                 (14, f => f["delivery"]!["decisions"]![0]!["beforeProduct"] = false),
                 (14, f => f["delivery"]!["decisions"]![0]!["allowed"] = true),
                 (14, f => f["delivery"]!["hot"]!["massKg"] = 199),
+                (14, f => f["delivery"]!["hot"]!["reservedKg"] = 1),
+                (14, f => f["delivery"]!["hot"]!["unreservedKg"] = 199),
+                (14, f => f["delivery"]!["hot"]!["pileReachable"] = false),
+                (14, f => f["delivery"]!["hot"]!["binReachable"] = false),
+                (14, f => f["delivery"]!["hot"]!["worker"] = 99),
+                (14, f => f["delivery"]!["hot"]!["freeKg"] = 199),
                 (14, f => f["hover"]!["id"] = 80),
                 (14, f => f["hover"]!["text"] = "Dirt"),
                 (16, f => f["timeBits"] = BitConverter.DoubleToInt64Bits(26)),
                 (16, f => f["hover"]!["text"] = "Dirt 94 °C"),
+                (16, f => f["delivery"]!["hot"]!["reservedKg"] = 1),
+                (16, f => f["delivery"]!["hot"]!["pileReachable"] = false),
                 (18, f => f["delivery"]!["transfers"]![1]!["source"] = 80),
                 (18, f => f["delivery"]!["transfers"]![1]!["nativeTakeStore"] = false),
                 (18, f => f["delivery"]!["takes"]!.AsArray().RemoveAt(0)),

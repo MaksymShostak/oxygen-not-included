@@ -51,6 +51,8 @@ public sealed class WorkshopSaveInventoryTests
         using (var inventory = WorkshopSaveInventory.Capture(paths, null, default))
         {
             digest = inventory.BaselineSha256;
+            await Assert.That(() => inventory.RequireHeld(paths, null, digest, new CancellationToken(true)))
+                .Throws<OperationCanceledException>();
             inventory.RequireHeld(paths, null, digest);
             await Assert.That(() => inventory.RequireHeld(paths, temp.Path, digest)).Throws<InvalidDataException>();
             await Assert.That(() => inventory.RequireHeld(paths, null, "")).Throws<InvalidDataException>();

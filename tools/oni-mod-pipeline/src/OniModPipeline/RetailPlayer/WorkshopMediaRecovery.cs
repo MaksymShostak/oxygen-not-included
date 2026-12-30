@@ -41,7 +41,7 @@ internal sealed partial class RetailAttemptLease
         private MediaFileStamp? acceptedPreferences;
         internal string AttemptId { get; }
 
-        private MediaRecovery(RetailProfilePaths profile, string attempt, Action check)
+        private MediaRecovery(RetailProfilePaths profile, string attempt, Action check, CancellationToken token = default)
         {
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             if (!Guid.TryParseExact(attempt, "N", out var guid) || guid.ToString("N") != attempt)
@@ -52,6 +52,7 @@ internal sealed partial class RetailAttemptLease
             root = Path.Combine(profile.LeaseRoot, "attempts", attempt, "media");
             SmokeWorkspace.CheckPath(root);
             requireClosed();
+            token.ThrowIfCancellationRequested();
             Directory.CreateDirectory(profile.LeaseRoot);
             lease = new RetailAttemptLease(Path.Combine(profile.LeaseRoot, "profile.lock"));
         }
@@ -69,18 +70,22 @@ internal sealed partial class RetailAttemptLease
         /// <summary>Disposable profile seam. Verify every backup before publishing the obligation.</summary>
         internal static MediaRecovery Begin(RetailProfilePaths profile, Action check) => Begin(profile, check, null);
 
-        internal static MediaRecovery BeginRehearsal(RetailProfilePaths profile, Action check) => Begin(profile, check, true);
+        internal static MediaRecovery BeginRehearsal(RetailProfilePaths profile, Action check, CancellationToken token = default) =>
+            Begin(profile, check, true, token);
 
-        private static MediaRecovery Begin(RetailProfilePaths profile, Action check, bool? preparing)
+        private static MediaRecovery Begin(RetailProfilePaths profile, Action check, bool? preparing, CancellationToken token = default)
         {
-            var guard = new MediaRecovery(profile, Guid.NewGuid().ToString("N"), check);
+            var guard = new MediaRecovery(profile, Guid.NewGuid().ToString("N"), check, token);
             try
             {
                 guard.RequireIdleWriter();
                 check();
+                token.ThrowIfCancellationRequested();
                 Directory.CreateDirectory(guard.root);
-                var rows = new Inventory(guard.AttemptId, profile, Enum.GetValues<MediaFile>().Select(guard.Capture).ToArray(), Preparing: preparing);
+                var rows = new Inventory(guard.AttemptId, profile,
+                    Enum.GetValues<MediaFile>().Select(role => guard.Capture(role, token)).ToArray(), Preparing: preparing);
                 guard.Verify(rows, staged: false);
+                token.ThrowIfCancellationRequested();
                 guard.Publish(rows);
                 guard.canStage = preparing == null;
                 guard.canPrepare = preparing == true;
@@ -133,8 +138,9 @@ internal sealed partial class RetailAttemptLease
             RequireMediaIdle(lease.writer, record);
         }
 
-        private Row Capture(MediaFile role)
+        private Row Capture(MediaFile role, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             string path = paths.ProtectedFile(role);
             var original = MediaFileStamp.Inspect(path);
             if (original == null) return new(role, path, null, null, null);
@@ -143,13 +149,15 @@ internal sealed partial class RetailAttemptLease
             if (MediaFileStamp.Read(input, path) != original) throw new InvalidDataException("Baseline changed.");
             input.Position = 0;
             string backup = BackupPath(role);
-            return new(role, path, original, WritePrivate(backup, input), null);
+            return new(role, path, original, WritePrivate(backup, input, token: token), null);
         }
 
-        private static MediaFileStamp WritePrivate(string path, Stream source, Action? beforeCreate = null)
+        private static MediaFileStamp WritePrivate(string path, Stream source, Action? beforeCreate = null,
+            CancellationToken token = default)
         {
             SmokeWorkspace.CheckPath(path);
             beforeCreate?.Invoke();
+            token.ThrowIfCancellationRequested();
             using var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             source.CopyTo(file);
             file.Flush(true);
@@ -272,8 +280,9 @@ internal sealed partial class RetailAttemptLease
         /// Apply a single approved byte transition per role. Null means initial absence, never removal.
         /// Creation requires an existing parent directory because recovery owns only the file.
         /// </summary>
-        internal void Stage(MediaFile role, byte[]? before, byte[] after)
+        internal void Stage(MediaFile role, byte[]? before, byte[] after, CancellationToken token = default)
         {
+            token.ThrowIfCancellationRequested();
             var rows = Load();
             if (!canStage || !Enum.IsDefined(role)) throw new InvalidOperationException();
             var row = rows.Files[(int)role];
@@ -290,12 +299,13 @@ internal sealed partial class RetailAttemptLease
             {
                 if (!Directory.Exists(Path.GetDirectoryName(row.Path)))
                     throw new DirectoryNotFoundException($"Cannot stage {role}. Verify that its parent directory exists and is accessible before staging.");
-                expected = WritePrivate(prepared, source);
+                expected = WritePrivate(prepared, source, token: token);
                 if (expected.Sha256 != sha) throw new InvalidDataException();
             }
             else expected = row.Original with { Sha256 = sha };
 
             var pending = row with { Temporary = expected, State = Phase.PendingStage };
+            token.ThrowIfCancellationRequested();
             Checkpoint(rows, pending);
             requireClosed();
             _ = Load();
@@ -303,12 +313,18 @@ internal sealed partial class RetailAttemptLease
             requireClosed();
             _ = Load();
             void Applied() => Checkpoint(rows, pending with { State = Phase.Applied });
-            if (row.Original == null) MediaFileStamp.MoveOrRemoveCreation(prepared, expected, Applied, row.Path);
+            if (row.Original == null)
+            {
+                token.ThrowIfCancellationRequested();
+                MediaFileStamp.MoveOrRemoveCreation(prepared, expected, Applied, row.Path);
+            }
             else
             {
                 using var backup = OpenVerifiedBackup(row);
+                token.ThrowIfCancellationRequested();
                 MediaFileStamp.ReplaceContents(row.Path, row.Original, source, expected, Applied);
             }
+            token.ThrowIfCancellationRequested();
             Verify(Load(), staged: true);
         }
 

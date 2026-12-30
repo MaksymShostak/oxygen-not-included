@@ -15,6 +15,7 @@ public sealed class WorkshopMediaOutputTests
         using var first = Output.Select(path, [temp.GetPath("source.sav")]);
         using var second = Output.Select(path, [temp.GetPath("source.sav")]);
         first.RequireFresh();
+        await Assert.That(() => first.Create(new CancellationToken(true))).Throws<OperationCanceledException>();
         await Assert.That(Directory.Exists(path)).IsFalse();
         first.Create();
         first.RequireCurrent();

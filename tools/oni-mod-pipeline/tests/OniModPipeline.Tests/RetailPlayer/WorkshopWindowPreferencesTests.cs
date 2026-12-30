@@ -71,7 +71,7 @@ public sealed class WorkshopWindowPreferencesTests
             writes++;
         });
         var backup = display.Capture(Attempt);
-        void Restore() => display.RestoreWindowed1080p(Attempt, backup.Bytes, backup.Sha256);
+        void Restore() => display.RestoreWindowed1080p(Attempt, backup.Bytes, backup.Sha256, checkpoint: _ => { });
         foreach (var invalid in new[] { Pair(532717282, 1), Pair(32, 8888000), Pair(532717282, 8888001) })
         {
             rows = invalid;
@@ -79,9 +79,44 @@ public sealed class WorkshopWindowPreferencesTests
         }
         await Assert.That(writes).IsEqualTo(0);
         rows = Pair(532717282, 8888000);
+        await Assert.That(() => display.RestoreWindowed1080p(Attempt, backup.Bytes, backup.Sha256)).Throws<InvalidDataException>();
+        await Assert.That(writes).IsEqualTo(0);
         Restore();
         display.RequireBaseline(Attempt, backup.Bytes, backup.Sha256);
         await Assert.That(writes).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Restore_InterruptedFractionRequiresTheExactCheckpointBeforeContinuing()
+    {
+        const string numerator = "Screenmanager Native RefreshRate Numerator_h4243137005";
+        const string denominator = "Screenmanager Native RefreshRate Denominator_h3121420550";
+        Display.Value[] rows = [Dword(numerator, 60), Dword(denominator, 1), Dword(Width, 3840)];
+        string? progress = null;
+        int writes = 0;
+        var display = new Display(() => { }, () => rows, (_, original) =>
+        {
+            if (progress == null) throw new InvalidOperationException();
+            rows[Array.FindIndex(rows, row => row.Name == original.Name)] = original;
+            if (++writes == 1) throw new IOException();
+        });
+        var backup = display.Capture(Attempt);
+        void Recover(string? evidence) =>
+            display.RestoreWindowed1080p(Attempt, backup.Bytes, backup.Sha256, evidence, next => progress = next);
+        rows[0] = Dword(numerator, 532717282);
+        rows[1] = Dword(denominator, 8888000);
+        await Assert.That(() => Recover(null)).Throws<IOException>();
+        await Assert.That(progress).IsEqualTo(display.Capture(Attempt).Sha256);
+        await Assert.That(() => Recover(null)).Throws<InvalidDataException>();
+        await Assert.That(() => Recover(display.Capture(new string('f', 32)).Sha256)).Throws<InvalidDataException>();
+        rows[2] = Dword(Width, 1920);
+        await Assert.That(() => Recover(progress)).Throws<InvalidDataException>();
+        await Assert.That(writes).IsEqualTo(1);
+        rows[2] = Dword(Width, 3840);
+        Recover(progress);
+        await Assert.That(writes).IsEqualTo(2);
+        await Assert.That(progress).IsNull();
+        display.RequireBaseline(Attempt, backup.Bytes, backup.Sha256);
     }
 
     [Test]

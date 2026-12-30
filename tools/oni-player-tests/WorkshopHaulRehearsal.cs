@@ -10,6 +10,7 @@ namespace OniPlayerTests
         private StorageDeliveryTrial? delivery;
         private string haulStage = "waiting";
         private int lastRender;
+        private bool clearStarted;
 
         private void BeginHaulCommand()
         {
@@ -27,7 +28,6 @@ namespace OniPlayerTests
             else if (step == 17)
             {
                 haulStage = "clear";
-                delivery!.WorkshopFacts(false);
                 staging = view!.ClearRange().GetEnumerator();
             }
             else throw new InvalidOperationException("Unexpected delivery command.");
@@ -36,6 +36,8 @@ namespace OniPlayerTests
         private void CheckHaul()
         {
             RequireHeld();
+            if (delivery != null && !guard.Hauling && guard.HaulRuns == 1 && !clearStarted)
+                delivery.WorkshopAvailableHot();
             // Stop before the host reserves its final 30 seconds for exit and recovery.
             if (rendering && permit.DeadlineUtc - System.DateTime.UtcNow <= TimeSpan.FromSeconds(35))
                 throw new TimeoutException("The private delivery did not settle in time.");
@@ -55,6 +57,8 @@ namespace OniPlayerTests
             CheckHaul();
             if (staging != null)
             {
+                // First MoveNext clicks Clear synchronously. The last bounded check ran just above.
+                clearStarted = true;
                 if (staging.MoveNext()) return;
                 staging.Dispose();
                 staging = null;
@@ -82,22 +86,25 @@ namespace OniPlayerTests
                 if (!cleared)
                 {
                     haulStage = "hover";
-                    var hot = delivery.WorkshopFacts(false)["hot"]!;
+                    var hot = delivery.WorkshopAvailableHot();
                     view!.BeginHotHover((int)hot["id"]!, (int)hot["cell"]!);
                 }
                 else haulStage = "hot-stored";
                 return;
             }
 
-            var facts = delivery!.WorkshopFacts(cleared);
             JObject? hover = null;
-            if (cleared) view!.RequireCleared();
+            if (cleared)
+            {
+                if (!delivery!.WorkshopReady(true)) throw new InvalidOperationException("The hot delivery changed.");
+                view!.RequireCleared();
+            }
             else if ((hover = view!.ObserveHotHover()) == null) return;
             if (!rendering || Time.renderedFrameCount <= lastRender) return;
             RequireHeld();
             var reply = Observation("media-haul-view", step + 1);
             reply["render"] = lastRender = Time.renderedFrameCount;
-            reply["delivery"] = facts;
+            reply["delivery"] = delivery!.WorkshopFacts(cleared);
             reply["hover"] = hover;
             request = channel.ExchangeAsync(reply);
             step += 2;

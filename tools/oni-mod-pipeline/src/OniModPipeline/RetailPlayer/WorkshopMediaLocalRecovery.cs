@@ -115,14 +115,15 @@ internal sealed partial class RetailAttemptLease
         }
 
         /// <summary>Bind the complete occupied pair before staging any profile file. Never create a Local leaf.</summary>
-        internal void StageLocalPair(WorkshopMediaLocalPair plan)
+        internal void StageLocalPair(WorkshopMediaLocalPair plan, CancellationToken token = default)
         {
+            token.ThrowIfCancellationRequested();
             var inventory = Load();
             if (!canStage || inventory.Local != null || inventory.Files.Any(row => row.State != Phase.Baseline))
                 throw new InvalidOperationException("Local custody must precede profile staging.");
             requireClosed();
             Verify(inventory, staged: false);
-            plan.RequireOriginal();
+            plan.RequireOriginal(token);
             using var directories = new LocalDirectories(plan.Directories);
             using var receipt = OpenVerified(plan.ReceiptPath, plan.Receipt);
             var leaves = new LocalRow[plan.Leaves.Length];
@@ -131,6 +132,7 @@ internal sealed partial class RetailAttemptLease
             {
                 for (int i = 0; i < leaves.Length; i++)
                 {
+                    token.ThrowIfCancellationRequested();
                     var leaf = plan.Leaves[i];
                     var row = new LocalRow(leaf.Role, leaf.RelativePath, leaf.Original, leaf.Selected, null);
                     if (Destination(row) != leaf.Path) throw new InvalidDataException("Unexpected Local profile.");
@@ -138,7 +140,7 @@ internal sealed partial class RetailAttemptLease
                     {
                         using var source = OpenVerified(leaf.Path, leaf.Original);
                         source.Position = 0;
-                        var backup = WritePrivate(LocalBackup(i), source);
+                        var backup = WritePrivate(LocalBackup(i), source, token: token);
                         if (backup.Sha256 != leaf.Original.Sha256) throw new InvalidDataException("Incomplete Local backup.");
                         held.Add(OpenVerified(LocalBackup(i), backup));
                         row = row with { Backup = backup };
@@ -150,15 +152,18 @@ internal sealed partial class RetailAttemptLease
                 ValidateLocal(pair);
                 VerifyLocal(pair, staged: false);
                 Verify(inventory, staged: false);
+                token.ThrowIfCancellationRequested();
                 Publish(inventory with { Local = pair });
 
                 // The verified plan lists the ownership marker last. Each granted write is acknowledged
                 // while the existing file is still held exclusively.
                 for (int i = 0; i < leaves.Length; i++)
                 {
+                    token.ThrowIfCancellationRequested();
                     var row = leaves[i];
                     if (row.Backup == null) continue;
                     using var bytes = new MemoryStream(plan.Leaves[i].ReadSelectedBytes());
+                    token.ThrowIfCancellationRequested();
                     CheckpointLocal(Load(), i, Phase.PendingStage);
                     requireClosed();
                     var pending = Load();
@@ -166,8 +171,10 @@ internal sealed partial class RetailAttemptLease
                     foreach (var file in held) RequireBoundPath(file);
                     RequireBoundPath(receipt);
                     Verify(inventory, staged: false);
+                    token.ThrowIfCancellationRequested();
                     MediaFileStamp.ReplaceContents(Destination(row), row.Original, bytes, row.Selected,
                         () => CheckpointLocal(pending, i, Phase.Applied));
+                    token.ThrowIfCancellationRequested();
                     held.Add(OpenVerified(Destination(row), row.Selected));
                 }
                 Verify(Load(), staged: true);

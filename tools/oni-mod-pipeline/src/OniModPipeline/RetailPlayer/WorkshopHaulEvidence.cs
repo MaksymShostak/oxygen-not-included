@@ -38,9 +38,14 @@ internal static class WorkshopHaulEvidence
         }
         else
         {
-            RequireObject(hot, 5);
+            RequireObject(hot, 11);
             RequireObject(hover, 5);
             Check(Member(facts, "clearTime").ValueKind == JsonValueKind.Null && Number(hot, "massKg") == 200 &&
+                Number(hot, "reservedKg") == 0 && Number(hot, "unreservedKg") == 200 &&
+                Number(hot, "freeKg") >= 200 && Number(hot, "freeKg") <= Number(facts, "freeKg") &&
+                Member(hot, "pileReachable").ValueKind == JsonValueKind.True &&
+                Member(hot, "binReachable").ValueKind == JsonValueKind.True &&
+                Integer(hot, "worker") == Integer(Rows(facts, "transfers").EnumerateArray().Last(), "worker") &&
                 Number(hot, "temperatureK") > 278 && Number(hover, "temperatureK") == Number(hot, "temperatureK") &&
                 HasDirtTemperature(Text(hover, "text")) && decisions.GetArrayLength() == 1);
             foreach (var pile in new[] { hot, hover })

@@ -91,7 +91,7 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         remedy("Verify access to saves and history and the independently approved cloud store. Preserve every original.");
         using var inventory = WorkshopSaveInventory.Capture(paths, selection.CloudStore, token);
         remedy("Recheck the original Local trees, receipt and profile files. Preserve any concurrent changes.");
-        pair.RequireOriginal();
+        pair.RequireOriginal(token);
         foreach (var (role, baseline) in files)
             if (MediaFileStamp.Inspect(paths.ProtectedFile(role)) != baseline) throw new InvalidDataException();
         remedy("Check for Unity display changes during the scan.");

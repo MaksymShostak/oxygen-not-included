@@ -222,12 +222,15 @@ internal static class WorkshopMediaCommand
             { Required = true, Arity = ArgumentArity.Zero };
         var sessionChanges = new Option<bool>("--confirm-1080p-session-changes")
             { Arity = ArgumentArity.Zero, Description = "Confirm the exact display and session changes belong to this 1080p rehearsal and restore them." };
+        var ended = new Option<bool>("--confirm-prior-logon-ended")
+            { Arity = ArgumentArity.Zero, Description = "Recover under the same Windows account after signing out of the original session. Disconnecting is insufficient." };
         command.Options.Add(consent);
         command.Options.Add(attempt);
         command.Options.Add(restored);
         command.Options.Add(counter);
         command.Options.Add(settled);
         command.Options.Add(sessionChanges);
+        command.Options.Add(ended);
         command.SetAction(result =>
         {
             var console = result.InvocationConfiguration;
@@ -260,7 +263,7 @@ internal static class WorkshopMediaCommand
             try
             {
                 WorkshopRehearsalOperator.Resume((resolveProfile ?? WorkshopMediaProfile.Current)(),
-                    host ?? WorkshopRehearsalHost.Current(), id, console.Output, sha, confirmed, accepted);
+                    host ?? WorkshopRehearsalHost.Current(), id, console.Output, sha, confirmed, accepted, result.GetValue(ended));
                 return (int)PipelineExitCode.Success;
             }
             catch (Exception error)
@@ -268,7 +271,8 @@ internal static class WorkshopMediaCommand
                 console.Error.WriteLine(WorkshopRehearsalOperator.RecoveryFailure(id, error, preserveCounter: accepted != null) +
                     (sha != null ? " --restored-registry-sha256 " + sha : "") +
                     (accepted != null ? " --accept-current-next-unique-id " + accepted : "") +
-                    (confirmed ? " --confirm-1080p-session-changes" : ""));
+                    (confirmed ? " --confirm-1080p-session-changes" : "") +
+                    (result.GetValue(ended) ? " --confirm-prior-logon-ended" : ""));
                 return (int)PipelineExitCode.EnvironmentUnavailable;
             }
         });

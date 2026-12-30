@@ -14,6 +14,7 @@ namespace OniPlayerTests
         private int workshopHotCell;
         private double? workshopClearTime;
         private float workshopStored;
+        private Job? workshopColdJob;
 
         internal static StorageDeliveryTrial StartWorkshopDirt(string attempt, Assembly product, JObject room, Func<bool> owns)
         {
@@ -76,10 +77,35 @@ namespace OniPlayerTests
             var p = workshopHot;
             if (p == null || p.storage != null || !p.gameObject.activeInHierarchy || Root(p) != hotId || Id(p) != hotId ||
                 !StorageBinFixture.InWorld(p.gameObject, world, out int c) || c != workshopHotCell ||
-                p.PrimaryElement.Mass != 200f || !(p.PrimaryElement.Temperature > high))
+                p.PrimaryElement.ElementID != SimHashes.Dirt || p.PrimaryElement.Mass != 200f || !(p.PrimaryElement.Temperature > high))
                 throw new InvalidOperationException("The original hot pile did not remain loose above the bound.");
             return new JObject { ["id"] = Id(p), ["cell"] = c, ["massKg"] = p.PrimaryElement.Mass,
                 ["temperatureK"] = p.PrimaryElement.Temperature, ["element"] = p.PrimaryElement.ElementID.ToString() };
+        }
+
+        // Only the earned pause needs a free pile. Clear may immediately trigger a legitimate reservation.
+        internal JObject WorkshopAvailableHot()
+        {
+            if (!WorkshopReady(false)) throw new InvalidOperationException("The bounded delivery is incomplete.");
+            var facts = WorkshopHot();
+            var worker = workshopColdJob?.Actor;
+            if (worker == null || !worker.activeInHierarchy || !StorageBinFixture.InWorld(worker, world, out _) ||
+                worker.GetComponent<KPrefabID>().InstanceID != workshopColdJob!.Worker)
+                throw new InvalidOperationException("The last cold delivery worker is unavailable.");
+            var nav = worker.GetComponent<Navigator>();
+            bool pileReachable = nav != null && nav.CanReach(workshopHotCell);
+            bool binReachable = nav != null && nav.CanReach(cell);
+            float reserved = workshopHot!.ReservedAmount, available = workshopHot.UnreservedFetchAmount;
+            float free = Math.Min(storage.RemainingCapacity(), storage.GetComponent<StorageLocker>().UserMaxCapacity - storage.MassStored());
+            if (!pileReachable || !binReachable || reserved != 0f || available != 200f || !(free >= available))
+                throw new InvalidOperationException("The hot Dirt is unavailable for delivery to the bounded bin.");
+            facts["worker"] = workshopColdJob!.Worker;
+            facts["pileReachable"] = pileReachable;
+            facts["binReachable"] = binReachable;
+            facts["reservedKg"] = reserved;
+            facts["unreservedKg"] = available;
+            facts["freeKg"] = free;
+            return facts;
         }
 
         private void WorkshopDecision(Eligibility e, bool result, bool original)
@@ -127,6 +153,7 @@ namespace OniPlayerTests
                 !CloseMass(d.Before, workshopStored) || !CloseMass(after - d.Before, d.Mass) || after > (bounded ? 200f : 400f))
             { lost = true; return; }
             workshopStored = after;
+            if (bounded) workshopColdJob = job;
             CheckWorkshop(!bounded);
             transfers.Add(new JObject { ["phase"] = phase, ["assignmentPhase"] = job.Phase, ["binId"] = binId,
                 ["world"] = Grid.WorldIdx[pos], ["cell"] = pos, ["nativeTakeStore"] = d.NativeTakeStore,
@@ -163,7 +190,7 @@ namespace OniPlayerTests
                 ["capacityKg"] = capacity, ["storedKg"] = stored, ["freeKg"] = capacity - stored,
                 ["filterCount"] = filter!.AcceptedTags.Count, ["dirtEnabled"] = filter.AcceptedTags.Contains(ElementLoader.FindElementByHash(SimHashes.Dirt).tag),
                 ["lowK"] = Bound("LowLimit"), ["highK"] = Bound("HighLimit"), ["startTime"] = start,
-                ["clearTime"] = workshopClearTime, ["endTime"] = Now, ["hot"] = cleared ? null : WorkshopHot(),
+                ["clearTime"] = workshopClearTime, ["endTime"] = Now, ["hot"] = cleared ? null : WorkshopAvailableHot(),
                 ["decisions"] = decisions.DeepClone(), ["takes"] = stagedTakes.DeepClone(), ["transfers"] = transfers.DeepClone() };
         }
     }

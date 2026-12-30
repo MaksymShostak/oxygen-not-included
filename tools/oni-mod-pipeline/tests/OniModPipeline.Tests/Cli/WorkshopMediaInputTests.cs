@@ -257,9 +257,10 @@ public sealed class WorkshopMediaInputTests
         var result = await DiagnoseCommandTests.InvokeAsync(root,
             ["capture-workshop-media", "reconcile-blueprints", "--shared-profile-workshop-media",
              "--confirm-no-pending-steam-launch-and-recorder-finished", "--reconcile-attempt", Guid.NewGuid().ToString("N"),
-             "--confirm-1080p-session-changes", .. counter]);
+             "--confirm-1080p-session-changes", "--confirm-prior-logon-ended", .. counter]);
 
         await Assert.That(result.ExitCode).IsEqualTo((int)PipelineExitCode.EnvironmentUnavailable);
+        await Assert.That(result.StandardError).Contains("--confirm-prior-logon-ended");
         await Assert.That(result.StandardError.Contains("manually restore the original bytes", StringComparison.Ordinal)).IsEqualTo(!preserveCounter);
         if (preserveCounter)
         {
@@ -290,6 +291,7 @@ public sealed class WorkshopMediaInputTests
         string[] capture = trial switch
         {
             "mixed" => ["--capture"],
+            "no-confirmation" => ["--confirm-prior-logon-ended"],
             "zero-counter" => ["--accept-current-next-unique-id", "0", "--confirm-1080p-session-changes"],
             "unconfirmed-counter" => ["--accept-current-next-unique-id", "100"],
             _ => []

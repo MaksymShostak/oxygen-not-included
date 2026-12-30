@@ -24,6 +24,7 @@ internal static class WorkshopRehearsalOperator
         if ((rocket || construction) && (!proofOfConcept || coldRoom || rocket && construction) ||
             plan.Inputs.Delivery.Id != (rocket ? WorkshopMediaPermit.RocketFixtureId : WorkshopMediaPermit.FixtureId))
             throw new InvalidDataException("Select one private proof scene and its matching fixture.");
+        if (construction) RetailAttemptLease.MediaRecovery.RequireConstructionDirectory(profile.Paths, remedy);
         plan.Report(progress, capture: true, construction: construction);
         if (proofOfConcept)
             progress.WriteLine("Private proof of concept at the native client size. Ineligible for QA or publication.");
@@ -51,7 +52,7 @@ internal static class WorkshopRehearsalOperator
         remedy("Close ONI in every session and check the profile lease and private backup storage.");
         token.ThrowIfCancellationRequested();
         beginExecution();
-        using var owner = RetailAttemptLease.MediaRecovery.BeginRehearsal(profile.Paths, RequireClosed);
+        using var owner = RetailAttemptLease.MediaRecovery.BeginRehearsal(profile.Paths, RequireClosed, token);
         WorkshopStillResult result;
         try
         {
@@ -60,9 +61,9 @@ internal static class WorkshopRehearsalOperator
             progress.Flush();
             remedy("Preparation stopped. Check the original Local pair, profile and private save copy.");
             token.ThrowIfCancellationRequested();
-            owner.PrepareRehearsal(plan, profile, display, saves, windowed1080p, construction);
+            owner.PrepareRehearsal(plan, profile, display, saves, windowed1080p, construction, remedy, token);
             remedy("Check the private results directory and available space.");
-            output.Create();
+            output.Create(token);
             RequireFreeProbes(profile.Paths, remedy);
             remedy("Check the desktop and staged inputs before arming capture.");
             host.RequireDesktop();
@@ -122,13 +123,15 @@ internal static class WorkshopRehearsalOperator
     }
 
     internal static void Resume(WorkshopMediaProfile profile, WorkshopRehearsalHost host, string id, TextWriter progress,
-        string? restoredRegistrySha256 = null, bool confirm1080pSessionChanges = false, int? acceptCurrentNextUniqueId = null)
+        string? restoredRegistrySha256 = null, bool confirm1080pSessionChanges = false, int? acceptCurrentNextUniqueId = null,
+        bool confirmPriorLogonEnded = false)
     {
         using var owner = RetailAttemptLease.MediaRecovery.Resume(profile.Paths, id, RequireClosed, restoredRegistrySha256,
             acceptCurrentNextUniqueId);
         progress.WriteLine($"Reconciling private rehearsal {id}. Save verification may take several minutes.");
         progress.Flush();
-        owner.ReconcileRehearsal(profile, host.Display(RequireClosed), confirm1080pSessionChanges: confirm1080pSessionChanges);
+        owner.ReconcileRehearsal(profile, host.Display(RequireClosed), confirm1080pSessionChanges: confirm1080pSessionChanges,
+            confirmPriorLogonEnded: confirmPriorLogonEnded);
         progress.WriteLine($"Reconciled {id}. No capture was started.");
     }
 
@@ -165,6 +168,9 @@ internal static class WorkshopRehearsalOperator
                 _ => "Local pair"
             }).Distinct().ToArray();
             detail = $"Inspect {string.Join(", ", surfaces)}.";
+            if (surfaces.Contains("Steam session"))
+                detail += " If the original Windows session ended, reopen the registered Steam client under the same account " +
+                    "and add --confirm-prior-logon-ended. A disconnected session must first be signed out.";
             if (!preserveCounter && surfaces.Any(name => name is "Preferences" or "display" or "display restore"))
                 detail += " For a windowed 1080p attempt, use --confirm-1080p-session-changes only for deferred " +
                     "Preferences still marked Applied or a display change you have confirmed belongs to this rehearsal. " +

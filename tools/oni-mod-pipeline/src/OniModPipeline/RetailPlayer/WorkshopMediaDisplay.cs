@@ -55,11 +55,16 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
     }
 
     /// <summary>Only after verified owned exit of the opted-in 1080p rehearsal.</summary>
-    internal void RestoreWindowed1080p(string attemptId, byte[] bytes, string expectedSha256)
+    internal void RestoreWindowed1080p(string attemptId, byte[] bytes, string expectedSha256,
+        string? refreshIntermediate = null, Action<string?>? checkpoint = null)
     {
         var saved = VerifyBackup(attemptId, bytes, expectedSha256);
         byte[] current = Observe(attemptId);
-        if (current.AsSpan().SequenceEqual(bytes)) return;
+        if (current.AsSpan().SequenceEqual(bytes))
+        {
+            if (refreshIntermediate != null) checkpoint?.Invoke(null);
+            return;
+        }
         var live = JsonSerializer.Deserialize<Inventory>(current)!;
         if (saved.Values == null || live.Values == null || live.Values.Length != saved.Values.Length)
             throw Conflict("inventory changed");
@@ -82,17 +87,31 @@ internal sealed class WorkshopMediaDisplay(Action requireClosed, Func<WorkshopMe
             else if (!Approved(original.Name, prior, currentValue)) throw Conflict("value data changed");
             changes.Add(i);
         }
-        if (fractionalNumerator != fractionalDenominator) throw Conflict("incomplete refresh pair");
+        if (fractionalNumerator != fractionalDenominator &&
+            (!fractionalNumerator || MediaFileStamp.Hash(current) != refreshIntermediate))
+            throw Conflict("incomplete refresh pair");
 
-        if (replace == null || !JsonSerializer.SerializeToUtf8Bytes(saved).AsSpan().SequenceEqual(bytes))
+        if (replace == null || (fractionalNumerator && checkpoint == null) ||
+            !JsonSerializer.SerializeToUtf8Bytes(saved).AsSpan().SequenceEqual(bytes))
             throw Conflict("restore unavailable");
+        if (!fractionalNumerator && refreshIntermediate != null) checkpoint?.Invoke(null);
         foreach (int i in changes)
         {
+            if (live.Values[i].Name == Denominator)
+            {
+                // The exact post-denominator inventory includes this attempt and all other observed values.
+                var partial = live.Values.ToArray();
+                partial[i] = saved.Values[i];
+                string digest = MediaFileStamp.Hash(JsonSerializer.SerializeToUtf8Bytes(live with { Values = partial }));
+                if (refreshIntermediate != null && digest != refreshIntermediate) throw Conflict("inventory changed");
+                checkpoint!(digest);
+            }
             if (!Observe(attemptId).AsSpan().SequenceEqual(current)) throw Conflict("inventory changed");
             replace(live.Values[i], saved.Values[i]);
             live.Values[i] = saved.Values[i];
             current = JsonSerializer.SerializeToUtf8Bytes(live);
             if (!Observe(attemptId).AsSpan().SequenceEqual(current)) throw Conflict("restore mismatch");
+            if (fractionalNumerator && live.Values[i].Name == Numerator) checkpoint!(null);
         }
         RequireBaseline(attemptId, bytes, expectedSha256);
     }
