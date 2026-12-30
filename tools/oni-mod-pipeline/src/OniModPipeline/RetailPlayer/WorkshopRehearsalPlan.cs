@@ -171,7 +171,9 @@ internal sealed record WorkshopRehearsalPlan(RetailProfilePaths Paths, WorkshopM
         output.WriteLine($"Unity display snapshot {WorkshopMediaDisplay.Location} ({DisplayDigest}). Preserve exact names, types and data.");
         output.WriteLine(construction
             ? "Temporarily enable UnderConstructionLimit at 223–318 K in schema 1 Kelvin options. Restore the original options bytes or absence after verified exit."
-            : "Preserve options.");
+            : capture ? "Preserve options."
+            : "This dry run covers common changes only. A capture with --construction temporarily sets UnderConstructionLimit=true, " +
+              "MinConstructionTemperature=223 and MaxConstructionTemperature=318 in Kelvin. Restore the original options bytes or absence after verified exit.");
         output.WriteLine("After verified exit restore registry, active save preference and rotating logs to original bytes or absence. Stop on conflicts.");
         output.WriteLine($"Save and history SHA-256 {SaveDigest}. Never overwrite or delete saves. Verify originals again after exit.");
         if (Selection.CloudStore != null) output.WriteLine($"Protected physical cloud store {Selection.CloudStore}.");

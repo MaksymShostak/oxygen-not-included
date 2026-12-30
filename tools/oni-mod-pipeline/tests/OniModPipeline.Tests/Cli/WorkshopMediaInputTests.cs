@@ -595,6 +595,12 @@ public sealed class WorkshopMediaInputTests
         await Assert.That(result.StandardOutput).Contains("Read-only");
         await Assert.That(result.StandardOutput).Contains(Path.Combine(paths.CompanionDirectory, "mod.yaml"));
         await Assert.That(result.StandardOutput).Contains("EXPANSION1_ID");
+        await Assert.That(result.StandardOutput).Contains("with --construction temporarily");
+        await Assert.That(result.StandardOutput).Contains("UnderConstructionLimit=true");
+        await Assert.That(result.StandardOutput).Contains("MinConstructionTemperature=223");
+        await Assert.That(result.StandardOutput).Contains("MaxConstructionTemperature=318");
+        await Assert.That(result.StandardOutput).Contains("Restore the original options bytes or absence");
+        await Assert.That(result.StandardOutput).Contains("Snapshot only. No lease acquired");
         await Assert.That(result.StandardOutput).Contains("Save and history SHA-256");
         await Assert.That(result.StandardOutput).Contains(destination);
     }

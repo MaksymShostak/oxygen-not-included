@@ -96,8 +96,20 @@ They cannot satisfy retail acceptance or publish a Workshop update.
 
 ### Prepare the shared account
 
-1. Get the account owner's agreement to the temporary changes below.
-   Use an unlocked Windows x64 desktop, the registered Steam client, the supported ONI build `766861` and the fixture DLC.
+The Blueprints dry run checks the common setup and describes the extra changes for construction.
+For 04, the profile's `mods/config/DeliveryTemperatureLimit` directory must already exist.
+Its `config.json` can be absent or use schema 1 with Kelvin units.
+The construction take temporarily sets `UnderConstructionLimit=true`.
+It writes `MinConstructionTemperature=223` and `MaxConstructionTemperature=318` in Kelvin.
+After verified exit, the runner restores the original options file or its absence.
+
+1. Get the account owner's agreement to the temporary changes below, including any construction settings above.
+   Use an unlocked Windows x64 desktop, the registered Steam client and ONI build `766861`.
+   Every take, including the Proto rocket, requires active `EXPANSION1_ID`, `DLC2_ID`, `DLC3_ID`, `DLC4_ID` and `DLC5_ID`.
+   Only `COSMETIC1_ID` and `COSMETIC2_ID` may also be active.
+   The examples use `--windowed-1080p`, which requires `ints.FullScreen` to be `0` in `kplayerprefs.yaml`.
+   Both `ints.ResolutionWidth` and `ints.ResolutionHeight` must already be positive.
+   If needed and authorized, use ONI's graphics settings to apply a windowed resolution, then close ONI.
    Use English and Celsius, close ONI in every session and leave Steam and Cloud settings unchanged.
 2. From the repository root, use the [pipeline from this checkout](setting-up-a-checkout.md#choose-an-invocation-form).
    Follow [the input and companion build steps](#select-inputs-and-build-the-qa-companion) through computing `$qaDigest`.
@@ -187,10 +199,10 @@ Its full profile checks run inside the live command before staging.
 Review the proposed changes with the owner before running this block.
 The runner backs up the affected files and temporarily updates the verified Local pair in place.
 It enables only that pair for Spaced Out and points the active save preference at a private copy.
-It requests a windowed 1920 × 1080 session, required for film and rocket.
-Construction temporarily enables limits at 223–318 K before startup.
-The companion then sets the picker to **At least −50 °C** and **Below 20 °C**.
-The runner restores the original settings file or its absence after exit.
+The command requests a windowed 1920 × 1080 session for every take.
+Rocket and film require `--windowed-1080p`.
+Film also requires an exact 1920 × 1080 client area.
+For construction, the companion sets the picker to **At least −50 °C** and **Below 20 °C**.
 Leave the new results directory absent for the runner to create.
 
 ```powershell
@@ -259,7 +271,11 @@ Use additional flags only for a verified condition identified during recovery.
   Supply the exact positive decimal counter value without leading zeros.
   This verifies the counter without rewriting the preferences.
 - If Steam changed the mod list, preserve unrelated updates.
-  After authorized manual reconciliation of the original choices, `--restored-registry-sha256` takes the verified SHA-256 of the already restored `mods.json`.
+  An authorized manual merge must update `mods.json` in place, keeping the original file object.
+  If the file was replaced or its identity is uncertain, stop and keep the backups.
+  Restore the previous DLC choices for matching mods and leave new registrations disabled.
+  Pass the verified SHA-256 of the merged file to `--restored-registry-sha256` only after confirming the choices match.
+  A digest cannot recover the original file identity.
 
 Confirm the matching reconciliation message.
 Check the Local pair, activation choices, options, preferences, display, logs and protected saves before another take.
