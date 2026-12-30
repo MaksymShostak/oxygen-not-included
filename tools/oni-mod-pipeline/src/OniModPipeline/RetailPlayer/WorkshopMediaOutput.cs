@@ -97,11 +97,12 @@ internal sealed class WorkshopMediaOutput : IDisposable
     }
 
     /// <summary>Before adding an inventory, bind all closed outputs to the recorder's fixed roles and bytes.</summary>
-    internal void RequirePair(WorkshopStillRecorder.Pair pair, bool proofOfConcept = false, bool haul = false, bool film = false)
+    internal void RequirePair(WorkshopStillRecorder.Pair pair, bool proofOfConcept = false, bool haul = false,
+        bool film = false, WorkshopMotionRecorder.Pin? pin = null)
     {
         RequireCurrent();
         if (proofOfConcept != (pair.Scene != null) || haul != (pair.Delivery != null) || haul && !proofOfConcept ||
-            film != (pair.Movie != null) || film && !haul)
+            film != (pair.Movie != null) || film != (pin != null) || film && !haul)
             throw new InvalidDataException("Unexpected workshop scene role.");
         using var before = Reopen("before.png", pair.Before);
         using var after = Reopen("after.png", pair.After);
@@ -125,7 +126,14 @@ internal sealed class WorkshopMediaOutput : IDisposable
             try
             {
                 if (frame.Size != file.Length) throw new InvalidDataException("Unexpected workshop frame length.");
-                WorkshopStillRecorder.RequireUnchanged(file, frame.Stamp);
+                if (frame is WorkshopMotionRecorder.Evidence evidence)
+                {
+                    // The verified handle denies writes and deletion through recovery and inventory.
+                    pin!.RequireCurrent(evidence);
+                    if (MediaFileStamp.RequireIdentity(file, path) != evidence.Stamp.Identity)
+                        throw new InvalidDataException("Unexpected workshop movie identity.");
+                }
+                else WorkshopStillRecorder.RequireUnchanged(file, frame.Stamp);
                 return file;
             }
             catch

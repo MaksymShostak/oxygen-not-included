@@ -89,7 +89,7 @@ internal static class WorkshopRehearsalOperator
         remedy("Profile reconciled. Check the private stills and result directory. No verified result was published.");
         token.ThrowIfCancellationRequested();
         if (result.AttemptId != owner.AttemptId) throw new InvalidDataException();
-        output.RequirePair(result.Stills, proofOfConcept, haul, film);
+        output.RequirePair(result.Stills, proofOfConcept, haul, film, movie);
         token.ThrowIfCancellationRequested();
         string path = Path.Combine(output.DirectoryPath, "result.json");
         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))

@@ -550,14 +550,14 @@ namespace OniPlayerTests
             if (guard == null) return;
             try
             {
-                if (!enabled || controls?.Detached != true || phase != Phase.Held)
+                if (!enabled || !quitting || controls?.Detached != true || phase != Phase.Held)
                     throw new InvalidOperationException("Unrequested media teardown.");
                 RequireHeld();
                 if (!shutdown.TryComplete(permit.DeadlineUtc, () => System.DateTime.UtcNow))
                     throw new InvalidOperationException("Media detachment was not delivered in time.");
                 RequireHeld();
                 if (System.DateTime.UtcNow >= permit.DeadlineUtc) throw new InvalidOperationException("Media permit expired.");
-                guard.ObserveQuit();
+                guard.ObserveQuit(step);
             }
             catch (Exception ex)
             {

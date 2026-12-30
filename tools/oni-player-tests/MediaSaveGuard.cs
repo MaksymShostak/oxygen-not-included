@@ -55,6 +55,14 @@ namespace OniPlayerTests
         private bool Owns(object owner) => Loaded && pauseOwner != null && ReferenceEquals(pauseOwner, owner);
         public bool HoldsPause(object owner) => Owns(owner) && !Hauling && change == Change.Idle;
         public bool CanQuit(object owner) => HoldsPause(owner) && (!allowHaul || HaulRuns == 2);
+        // The host can close a failed recording at a held command boundary. Only step 19 earns a haul take.
+        public bool CanSettleQuit(object owner, int step)
+        {
+            if (!allowHaul || step == 19) return CanQuit(owner);
+            if (!HoldsPause(owner)) return false;
+            if (step == 15 || step == 17) return HaulRuns == 1;
+            return HaulRuns == 0 && (step == 5 || step == 7 || step == 9 || step == 11 || step == 13);
+        }
         public bool Matches(object owner, int count) =>
             Owns(owner) && change == Change.Idle && count == (Hauling ? 0 : 1);
 
@@ -266,11 +274,11 @@ namespace OniPlayerTests
             outcome.Flush(true);
         }
 
-        internal void ObserveQuit()
+        internal void ObserveQuit(int step)
         {
             RequireInstalled();
             var speed = SpeedControlScreen.Instance;
-            if (!proof.CanQuit(speed) || LiveCount(speed) != 1) throw new InvalidOperationException("The private scene was refused.");
+            if (!proof.CanSettleQuit(speed, step) || LiveCount(speed) != 1) throw new InvalidOperationException("The private scene was refused.");
             outcome.WriteByte(1);
             outcome.Flush(true);
         }

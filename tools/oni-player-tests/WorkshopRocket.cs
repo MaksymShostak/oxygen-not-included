@@ -57,7 +57,7 @@ namespace OniPlayerTests
             b.Def?.PrefabID == StorageTileConfig.ID && b.GetComponent<KPrefabID>().InstanceID == TileId)
             ?? throw Refuse("The expected Storage Tile is missing.");
 
-        private int Verify()
+        private (int Furnishings, SimHashes ElementId) Verify()
         {
             if (cabin == null || !cabin.IsModuleInterior || !ReferenceEquals(ClusterManager.Instance.GetWorld(World), cabin) ||
                 cabin.WorldOffset.x != 504 || cabin.WorldOffset.y != 0 || cabin.WorldSize.x != 32 || cabin.WorldSize.y != 32)
@@ -74,19 +74,23 @@ namespace OniPlayerTests
                 !StorageBinFixture.InWorld(tile.gameObject, World, out int pos) || pos != Cell ||
                 tile.GetComponent<Storage>() == null || !ReferenceEquals(tile.gameObject.GetSMI<StorageTile.Instance>(), state))
                 throw Refuse("The original Storage Tile is unavailable at its cabin cell.");
-            if (state.IsPendingChange || state.TargetTag != material || material.Name != "Obsidian")
-                throw Refuse("Expected a settled Obsidian target on the Storage Tile.");
-            var filter = tile.GetComponent<TreeFilterable>();
+            if (state.IsPendingChange)
+                throw Refuse("The Storage Tile has a pending target change.");
+            if (state.TargetTag != material)
+                throw Refuse("The Storage Tile target changed during the rehearsal.");
+            // A restored target can retain its hash without a tag name.
             var element = ElementLoader.FindElementByTag(material);
-            if (filter == null || filter.AcceptedTags.Count != 1 ||
-                !filter.AcceptedTags.Contains(material) || element == null || !element.IsSolid || element.tag != material)
+            if (element == null || element.id != SimHashes.Obsidian || element.tag != material || !element.IsSolid)
+                throw Refuse("The Storage Tile target did not resolve to solid Obsidian.");
+            var filter = tile.GetComponent<TreeFilterable>();
+            if (filter == null || filter.AcceptedTags.Count != 1 || !filter.AcceptedTags.Contains(material))
                 throw Refuse("Expected only solid Obsidian in the Storage Tile filter.");
             int furnishings = Components.BuildingCompletes.Items.Count(b => b != null && b.gameObject.activeInHierarchy &&
                 (b.Def?.PrefabID == BedConfig.ID || b.Def?.PrefabID == LuxuryBedConfig.ID ||
                  b.Def?.PrefabID == DiningTableConfig.ID || b.Def?.PrefabID == RocketControlStationConfig.ID) &&
                 StorageBinFixture.InWorld(b.gameObject, World, out _));
             if (furnishings == 0) throw Refuse("No recognizable cabin furnishings were found.");
-            return furnishings;
+            return (furnishings, element.id);
         }
 
         private Vector3 Center => new Vector3(cabin.WorldOffset.x + cabin.WorldSize.x / 2,
@@ -118,7 +122,7 @@ namespace OniPlayerTests
             throw new InvalidOperationException("The native cabin transition did not finish.");
         }
 
-        private int RequireCabin()
+        private (int Furnishings, SimHashes ElementId) RequireCabin()
         {
             if (!entered || ClusterManager.Instance.activeWorldId != World || !Clear)
                 throw new InvalidOperationException("The rocket cabin is not the active, unobscured world.");
@@ -133,14 +137,14 @@ namespace OniPlayerTests
 
         internal JObject Facts()
         {
-            int furnishings = RequireCabin();
+            var verified = RequireCabin();
             return new JObject
             {
                 ["world"] = ClusterManager.Instance.activeWorldId, ["cell"] = Grid.PosToCell(tile.gameObject),
                 ["tileId"] = tile.GetComponent<KPrefabID>().InstanceID, ["craftId"] = craft.GetComponent<KPrefabID>().InstanceID,
                 ["module"] = module.GetComponent<KPrefabID>().PrefabTag.Name,
                 ["grounded"] = craft.Status == Clustercraft.CraftStatus.Grounded, ["launchRequested"] = craft.LaunchRequested,
-                ["filter"] = state.TargetTag.Name, ["furnishings"] = furnishings
+                ["filter"] = verified.ElementId.ToString(), ["furnishings"] = verified.Furnishings
             };
         }
     }

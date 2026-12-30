@@ -23,8 +23,6 @@ internal static class WorkshopMotionReadback
     internal static async Task<Timeline> VerifyAsync(string encoder, string probe, FileStream input,
         MediaFileStamp stamp, int frames, CaptureCommands commands)
     {
-        if (await StampAsync(input, commands.Capture.Token) != stamp)
-            throw new InvalidDataException("Workshop motion source changed before readback.");
         var metadata = await ReadAsync(probe, ["-v", "error", "-protocol_whitelist", "file",
             "-f", "matroska", "-count_packets", "-show_streams", "-show_format", "-of", "json", "-i", input.Name], 65536);
         RequireStream(metadata, frames);

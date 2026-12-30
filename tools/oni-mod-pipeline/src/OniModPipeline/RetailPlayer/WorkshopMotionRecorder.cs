@@ -35,19 +35,25 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
     internal sealed class Pin : IDisposable
     {
         private FileStream? file;
+        private MediaFileStamp? verified;
 
-        internal FileStream Open(string path)
+        internal async Task<FileStream> OpenAsync(string path, MediaFileStamp stamp, CancellationToken token)
         {
             if (file != null) throw new InvalidOperationException("Workshop movie already opened.");
             SmokeWorkspace.CheckPath(path);
-            return file = File.OpenRead(path);
+            file = File.OpenRead(path);
+            if (await WorkshopMotionReadback.StampAsync(file, token) != stamp)
+                throw new InvalidDataException("Workshop motion source changed before readback.");
+            verified = stamp;
+            return file;
         }
 
         internal void RequireCurrent(Evidence? movie)
         {
-            if (file == null || movie == null || movie.Name != FileName || movie.Size != file.Length ||
+            if (file == null || !file.CanRead || movie == null || movie.Stamp != verified ||
+                movie.Name != FileName || movie.Size != file.Length ||
                 MediaFileStamp.RequireIdentity(file, file.Name) != movie.Stamp.Identity)
-                throw new InvalidDataException("Workshop movie changed before exit.");
+                throw new InvalidDataException("Workshop movie changed after readback.");
         }
 
         public void Dispose() => file?.Dispose();
@@ -197,7 +203,7 @@ internal sealed class WorkshopMotionRecorder : IAsyncDisposable
         var stamp = await WorkshopMotionReadback.StampAsync(output, commands.Capture.Token);
         output.Dispose();
         commands.Capture.Check();
-        var input = pin.Open(path);
+        var input = await pin.OpenAsync(path, stamp, commands.Capture.Token);
         var timeline = await WorkshopMotionReadback.VerifyAsync(encoder, probe, input, stamp, progress.Frames, commands);
         return new(FileName, input.Length, stamp, Stopwatch.Frequency, started, requested, markers.ToArray(), timeline);
     }

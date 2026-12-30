@@ -119,6 +119,8 @@ internal static class WorkshopMediaCommand
                     result.AddError("--rocket and --construction each require --capture and --proof-of-concept.");
                 if (result.GetValue(coldRoom) || result.GetValue(haul) || result.GetValue(rocket) && result.GetValue(construction))
                     result.AddError("Choose only one of --rocket, --construction or the --cold-room scene with optional --haul.");
+                if (result.GetValue(rocket) && !result.GetValue(windowed1080p))
+                    result.AddError("--rocket requires --windowed-1080p for preference recovery.");
             }
             if (result.GetValue(coldRoom) && (!result.GetValue(capture) || !result.GetValue(proofOfConcept)))
                 result.AddError("--cold-room requires --capture and --proof-of-concept.");

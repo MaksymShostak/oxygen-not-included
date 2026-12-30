@@ -95,10 +95,14 @@ Assert-FrameRejected { $sample.Invoke($waiting, @(10, 'ready')) }
 
 $range = $frameType.GetMethod('RequireRange', [Reflection.BindingFlags]'Static,NonPublic')
 $textClaim = $frameType.GetMethod('RequireText', [Reflection.BindingFlags]'Static,NonPublic')
-$range.Invoke($null, @($false, 243, 293, '-30', '20'))
-$range.Invoke($null, @($true, 223, 278, '-50', '5'))
-Assert-FrameRejected { $range.Invoke($null, @($true, 243, 293, '-50', '5')) }
-Assert-FrameRejected { $range.Invoke($null, @($true, 223, 278, '-30', '20')) }
+$range.Invoke($null, @($false, 243, 293, '-30', '20', $false))
+$range.Invoke($null, @($true, 223, 278, '-50', '5', $false))
+Assert-FrameRejected { $range.Invoke($null, @($true, 243, 293, '-50', '5', $false)) }
+Assert-FrameRejected { $range.Invoke($null, @($true, 223, 278, '-30', '20', $false)) }
+$range.Invoke($null, @($false, 243, 298, '-30', '25', $true))
+$range.Invoke($null, @($true, 223, 293, '-50', '20', $true))
+Assert-FrameRejected { $range.Invoke($null, @($false, 243, 297, '-30', '24', $true)) }
+Assert-FrameRejected { $range.Invoke($null, @($true, 223, 278, '-50', '5', $true)) }
 $textClaim.Invoke($null, @("5`u{200B}", '5'))
 Assert-FrameRejected { $textClaim.Invoke($null, @('Below', 'At least')) }
 Assert-FrameRejected { $textClaim.Invoke($null, @('20', '5')) }
@@ -214,7 +218,13 @@ foreach ($trial in 'complete', 'legacy', 'nested', 'modal', 'foreign', 'wrong-di
         continue
     }
     foreach ($run in 1, 2) {
+        $heldStep = if ($run -eq 1) { 7 } else { 15 }
+        if (!$proof.CanSettleQuit($owner, $heldStep) -or $proof.CanSettleQuit([object]::new(), $heldStep) -or
+            $proof.CanSettleQuit($owner, 19) -or $proof.CanSettleQuit($owner, 14)) {
+            throw "Unexpected early quit decision before haul $run."
+        }
         if ($proof.CanQuit($owner) -or !$proof.Expect($owner, $true, 1)) { throw "Invalid haul start for $trial." }
+        if ($proof.CanSettleQuit($owner, $heldStep)) { throw 'Quit accepted during a pending transition.' }
         if ($trial -ne 'missing') {
             $source = if ($trial -eq 'foreign') { [object]::new() } else { $owner }
             $proof.ObserveOwned($source, ($trial -ne 'wrong-direction'), 1)
@@ -223,6 +233,7 @@ foreach ($trial in 'complete', 'legacy', 'nested', 'modal', 'foreign', 'wrong-di
         if ($trial -eq 'modal') { $proof.ObserveTransition() }
         if (!$proof.Confirm($owner, [int]($trial -eq 'bad-count'))) { break }
         if (!$proof.Hauling -or $proof.HaulRuns -ne $run -or $proof.CanQuit($owner)) { throw "Invalid haul for $trial." }
+        if ($proof.CanSettleQuit($owner, 15)) { throw 'Quit accepted during an active haul.' }
         if ($trial -eq 'double-start') { [void]$proof.Expect($owner, $true, 0); break }
         if (!$proof.Expect($owner, $false, 0)) { throw "Pause refused for $trial." }
         $proof.ObserveOwned($owner, $false, 0)
@@ -230,7 +241,8 @@ foreach ($trial in 'complete', 'legacy', 'nested', 'modal', 'foreign', 'wrong-di
     }
     if ($trial -eq 'third') { [void]$proof.Expect($owner, $true, 1) }
     if ($trial -eq 'late') { $proof.ObserveTransition() }
-    if ($proof.Loaded -ne ($trial -eq 'complete') -or $proof.CanQuit($owner) -ne ($trial -eq 'complete')) {
+    if ($proof.Loaded -ne ($trial -eq 'complete') -or $proof.CanQuit($owner) -ne ($trial -eq 'complete') -or
+        $proof.CanSettleQuit($owner, 19) -ne ($trial -eq 'complete') -or $proof.CanSettleQuit($owner, 15)) {
         throw "Unexpected delivery pause proof for $trial."
     }
 }

@@ -145,6 +145,38 @@ public sealed class WorkshopMediaOutputTests
     }
 
     [Test]
+    public async Task FilmInventoryRequiresTheLivePinAndItsVerifiedStamp()
+    {
+        if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows file identities.");
+        using var temp = new TemporaryDirectory();
+        using var output = Output.Select(temp.GetPath("take"), [temp.GetPath("source.sav")]);
+        output.Create();
+        var pair = WritePair(output, "before.png");
+        string path = Path.Combine(output.DirectoryPath, WorkshopMotionRecorder.FileName);
+        File.WriteAllBytes(path, [5]);
+        var stamp = MediaFileStamp.Inspect(path)!;
+        var movie = new WorkshopMotionRecorder.Evidence(WorkshopMotionRecorder.FileName, 1, stamp,
+            1, 0, 1, [], new(1, 1, 0, 0, 0, stamp.Sha256));
+        var film = pair with { Scene = Still("scene.png"), Delivery = Still("02-delivery.png"), Movie = movie };
+        using var pin = new WorkshopMotionRecorder.Pin();
+        await Assert.That(() => output.RequirePair(film, true, true, true)).Throws<InvalidDataException>();
+        await pin.OpenAsync(path, stamp, CancellationToken.None);
+        output.RequirePair(film, true, true, true, pin);
+        var wrong = movie with { Stamp = stamp with { Sha256 = pair.Before.Stamp.Sha256 } };
+        await Assert.That(() => output.RequirePair(film with { Movie = wrong }, true, true, true, pin))
+            .Throws<InvalidDataException>();
+        pin.Dispose();
+        await Assert.That(() => output.RequirePair(film, true, true, true, pin)).Throws<InvalidDataException>();
+
+        WorkshopStillRecorder.SceneFrame Still(string name)
+        {
+            string image = Path.Combine(output.DirectoryPath, name);
+            File.WriteAllBytes(image, [3]);
+            return new(name, 1, MediaFileStamp.Inspect(image)!, new string('A', 64));
+        }
+    }
+
+    [Test]
     public async Task PairReadbackRefusesAnIdenticalReplacementAndUnknownEntries()
     {
         if (!OperatingSystem.IsWindows()) Skip.Test("Requires Windows file identities.");
