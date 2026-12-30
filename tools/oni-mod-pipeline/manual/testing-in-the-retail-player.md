@@ -103,13 +103,23 @@ The construction take temporarily sets `UnderConstructionLimit=true`.
 It writes `MinConstructionTemperature=223` and `MaxConstructionTemperature=318` in Kelvin.
 After verified exit, the runner restores the original options file or its absence.
 
+**Check Unity's separate display settings before approving a take.**
+Prefer a profile already running windowed at 1920 × 1080.
+Record the previous settings before any owner-approved manual change in ONI's graphics menu.
+Close ONI again after applying the change.
+The runner backs up the values in effect after this preparation.
+
+Unchanged dimensions need no restoration.
+The runner can reverse only a width change from 3840 to 1920 or a height change from 2160 to 1080.
+A change from 2560 × 1440 to 1920 × 1080 or a new window position can block recovery and prevent `result.json`.
+`--confirm-1080p-session-changes` cannot override that restriction.
+
 1. Get the account owner's agreement to the temporary changes below, including any construction settings above.
    Use an unlocked Windows x64 desktop, the registered Steam client and ONI build `766861`.
    Every take, including the Proto rocket, requires active `EXPANSION1_ID`, `DLC2_ID`, `DLC3_ID`, `DLC4_ID` and `DLC5_ID`.
    Only `COSMETIC1_ID` and `COSMETIC2_ID` may also be active.
    The examples use `--windowed-1080p`, which requires `ints.FullScreen` to be `0` in `kplayerprefs.yaml`.
    Both `ints.ResolutionWidth` and `ints.ResolutionHeight` must already be positive.
-   If needed and authorized, use ONI's graphics settings to apply a windowed resolution, then close ONI.
    Use English and Celsius, close ONI in every session and leave Steam and Cloud settings unchanged.
 2. From the repository root, use the [pipeline from this checkout](setting-up-a-checkout.md#choose-an-invocation-form).
    Follow [the input and companion build steps](#select-inputs-and-build-the-qa-companion) through computing `$qaDigest`.
@@ -204,13 +214,16 @@ Rocket and film require `--windowed-1080p`.
 Film also requires an exact 1920 × 1080 client area.
 For construction, the companion sets the picker to **At least −50 °C** and **Below 20 °C**.
 Leave the new results directory absent for the runner to create.
+Keep the console output available so you can record the printed attempt ID before ONI launches or after it exits.
+For `haul` and `film`, keep ONI in the foreground with input focus throughout the take.
+The hot pile's tooltip needs focus until **Clear**.
+Do not switch to the console to copy the ID while ONI is running.
 
 ```powershell
 oni-mod-pipeline capture-workshop-media rehearse-blueprints @source @rehearsal @scene --capture --proof-of-concept --windowed-1080p
 if ($LASTEXITCODE -ne 0) { throw 'Keep the attempt ID and check the recovery message.' }
 ```
 
-Record the printed attempt ID.
 Keep the game visible and the desktop unlocked, and let the companion control the camera, edits, pauses and quit.
 Stop for unexpected dialogs or profile changes.
 The delivery take rebuilds the room in memory on a fresh Blueprints copy while paused.
