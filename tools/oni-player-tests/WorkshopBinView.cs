@@ -184,6 +184,8 @@ namespace OniPlayerTests
             if (!Captures(screen)) throw new InvalidOperationException("The temperature editor did not capture input.");
             Stage = field == high ? "replace-high" : "replace-low";
             editor.Replace(field, value);
+            // ProcessEvent bypasses the label refresh at the end of TMP's OnUpdateSelected.
+            field.ForceLabelUpdate();
             if (field.text != value || !field.isFocused || events.currentSelectedGameObject != field.gameObject ||
                 !Captures(screen))
                 throw new InvalidOperationException("TMP lost focus or did not accept the requested value.");
@@ -259,11 +261,13 @@ namespace OniPlayerTests
 
         private JObject? Facts()
         {
+            Stage = "range";
             RequireReleased();
             string suffix = GameUtil.GetTemperatureUnitSuffix().Trim();
             if (suffix != "\u00B0C" && suffix != "\u00BAC")
                 throw new InvalidOperationException("Unexpected temperature unit.");
             WorkshopFrame.RequireRange(second, Low, High, low.text, high.text);
+            Stage = "labels";
             var panel = (RectTransform)widget.transform;
             var lowRect = (RectTransform)low.transform;
             var highRect = (RectTransform)high.transform;
@@ -273,8 +277,10 @@ namespace OniPlayerTests
             WorkshopProjection.RequireLabel(highLabel, "Below", panel);
             var lowUnit = Unit("lowUnitLabel", suffix);
             var highUnit = Unit("highUnitLabel", suffix);
+            Stage = "camera";
             if (controller.isTargetPosSet) return null;
             var pose = CameraFacts();
+            Stage = "projection";
             var result = new JObject
             {
                 ["world"] = world, ["cell"] = Cell, ["binId"] = binId, ["prefab"] = bin.Def.PrefabID,
@@ -294,6 +300,7 @@ namespace OniPlayerTests
                 foreach (string key in new[] { "viewport", "panelRect", "lowRect", "highRect" })
                     if (!JToken.DeepEquals(result[key], first![key]))
                         throw new WorkshopLayoutPending("The second view changed " + key);
+            Stage = "sample";
             return result;
         }
 
