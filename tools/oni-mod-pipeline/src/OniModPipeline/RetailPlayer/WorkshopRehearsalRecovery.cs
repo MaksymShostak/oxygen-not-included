@@ -234,7 +234,11 @@ internal sealed partial class RetailAttemptLease
 
         internal static int RecoverySession(int prior, int current, bool resumed, bool confirmed, Func<int[]> sessionIds)
         {
-            if (!confirmed) return prior;
+            if (!confirmed)
+            {
+                if (prior != current) throw new InvalidDataException("Rehearsal session changed.");
+                return current;
+            }
             if (!resumed || prior <= 0 || current <= 0 || prior == current)
                 throw new InvalidOperationException("Expected a resumed rehearsal from another Windows session.");
             var sessions = sessionIds();
@@ -251,7 +255,8 @@ internal sealed partial class RetailAttemptLease
                 throw new InvalidOperationException("No matching rehearsal obligation.");
             RequireSettledForRestore();
             using var host = Process.GetCurrentProcess();
-            if (confirmPriorLogonEnded)
+            // Same-session Steam conflicts still allow independent restoration of verified rows.
+            if (confirmPriorLogonEnded || (rows.Rehearsal is { } recorded && recorded.Session != host.SessionId))
             {
                 if (rows.Rehearsal is not { } prior) throw new InvalidOperationException("Missing rehearsal session.");
                 CheckRecoverySession(prior);

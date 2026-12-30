@@ -11,7 +11,9 @@ public sealed partial class WorkshopMediaLocalPairTests
     [Test]
     public async Task ChangedSessionRequiresConfirmedResumeAndAnAbsentPriorLogon()
     {
-        await Assert.That(Recovery.RecoverySession(2, 3, true, false, () => throw new InvalidOperationException())).IsEqualTo(2);
+        await Assert.That(Recovery.RecoverySession(2, 2, true, false, () => throw new InvalidOperationException())).IsEqualTo(2);
+        await Assert.That(() => Recovery.RecoverySession(2, 3, true, false, () => throw new InvalidOperationException()))
+            .Throws<InvalidDataException>();
         await Assert.That(() => Recovery.RecoverySession(2, 3, false, true, () => [3])).Throws<InvalidOperationException>();
         await Assert.That(() => Recovery.RecoverySession(2, 2, true, true, () => [2])).Throws<InvalidOperationException>();
         // A disconnected session is still listed. An incomplete snapshot cannot establish the current session.

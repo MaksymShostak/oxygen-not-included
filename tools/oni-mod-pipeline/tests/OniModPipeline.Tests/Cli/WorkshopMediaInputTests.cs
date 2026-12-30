@@ -326,6 +326,7 @@ public sealed class WorkshopMediaInputTests
     [Arguments("rocket-capture", "game build supported by the media companion")]
     [Arguments("rocket-native", "--rocket requires --windowed-1080p")]
     [Arguments("construction-capture", "game build supported by the media companion")]
+    [Arguments("construction-missing-directory", "Construction options directory missing or inaccessible")]
     [Arguments("rocket-without-proof", "each require --capture and --proof-of-concept")]
     [Arguments("construction-without-proof", "each require --capture and --proof-of-concept")]
     [Arguments("rocket-without-capture", "each require --capture and --proof-of-concept")]
@@ -376,6 +377,8 @@ public sealed class WorkshopMediaInputTests
         var inputs = await PrepareSourcesAsync(temp, candidate, provenance, trial is "rocket-capture" or "rocket-native" ? "rocket" : "valid");
         string local = trial is "tilde-prefix-neighbor-pointer" or "tilde-prefix-pointer" ? "Local~1" : "Local";
         var paths = new RetailProfilePaths(temp.Path, temp.GetPath("Documents"), temp.GetPath(local));
+        if (trial == "construction-capture")
+            Directory.CreateDirectory(Path.GetDirectoryName(paths.ProtectedFile(MediaFile.Options))!);
         using var external = new TemporaryDirectory();
         string alternate = external.GetPath("alternate.sav");
         if (trial == "linked-fixture")
@@ -514,7 +517,8 @@ public sealed class WorkshopMediaInputTests
             "film-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--cold-room", "--haul", "--film"],
             "rocket-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--rocket", "--windowed-1080p"],
             "rocket-native" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--rocket"],
-            "construction-capture" => ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--construction"],
+            "construction-capture" or "construction-missing-directory" =>
+                ["--shared-profile-workshop-media", "--capture", "--proof-of-concept", "--construction"],
             "rocket-without-proof" => ["--shared-profile-workshop-media", "--capture", "--rocket"],
             "construction-without-proof" => ["--shared-profile-workshop-media", "--capture", "--construction"],
             "rocket-without-capture" => ["--shared-profile-workshop-media", "--proof-of-concept", "--rocket"],
