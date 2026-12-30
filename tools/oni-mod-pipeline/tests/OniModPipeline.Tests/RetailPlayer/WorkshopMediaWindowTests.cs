@@ -63,6 +63,27 @@ public sealed class WorkshopMediaWindowTests
     }
 
     [Test]
+    public async Task ProofBindingReportsFirstRefusalOnceEvenWhenCleanupFails()
+    {
+        var reports = new List<string>();
+        WorkshopMediaWindow Bind(WorkshopMediaWindow.BindingDiagnostic diagnostic)
+        {
+            using var lifetime = new WorkshopWindowLifetime(Player, proofOfConcept: true);
+            try { lifetime.Observe(Player, [Original, Original with { Handle = 33231224 }]); }
+            catch (InvalidDataException)
+            {
+                lifetime.Invalidate("desktop-visibility");
+                diagnostic.Capture(lifetime);
+                throw new TimeoutException("Private cleanup detail");
+            }
+            throw new InvalidOperationException("Accepted ambiguous windows.");
+        }
+
+        await Assert.That(() => WorkshopMediaWindow.BindingDiagnostic.Bind(Bind, reports.Add)).Throws<TimeoutException>();
+        await Assert.That(reports.Single()).IsEqualTo("Workshop window binding failed (window-ambiguous).");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task SnapshotDriftEndsTakePermanently(bool proofOfConcept)

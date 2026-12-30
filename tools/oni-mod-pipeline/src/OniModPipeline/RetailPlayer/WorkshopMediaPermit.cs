@@ -625,7 +625,8 @@ internal sealed partial class RetailAttemptLease
                 try
                 {
                     if (proofOfConcept) await LoadProofAsync().ConfigureAwait(false);
-                    var window = Authorized(() => new WorkshopMediaWindow(player, proofOfConcept));
+                    var window = WorkshopMediaWindow.BindingDiagnostic.Bind(diagnostic => Authorized(() =>
+                        new WorkshopMediaWindow(player, proofOfConcept, diagnostic)), proofOfConcept ? Report : null);
                     pair = await custody.WithCleanupAsync(() => ObserveAsync(window), () =>
                     {
                         window.Dispose();

@@ -30,12 +30,36 @@ internal sealed class WorkshopMediaWindow : IDisposable
     internal CancellationToken Lost { get; }
     internal string? LossReason => lifetime.LossReason ?? Volatile.Read(ref failure)?.GetType().Name;
 
-    /// <summary>Bind only after hooks, queue round trip and a second matching snapshot. Never owns the caller's Process.</summary>
-    internal WorkshopMediaWindow(Process authenticatedPlayer, bool proofOfConcept = false)
+    /// <summary>Carry the first refusal across constructor cleanup and out of the permit gate.</summary>
+    internal sealed class BindingDiagnostic
     {
+        internal string? Reason { get; set; }
+
+        internal void Capture(WorkshopWindowLifetime observer) =>
+            Reason = observer.LossReason ?? Reason ?? "window-observer";
+
+        internal static WorkshopMediaWindow Bind(Func<BindingDiagnostic, WorkshopMediaWindow> bind, Action<string>? report)
+        {
+            var diagnostic = new BindingDiagnostic();
+            try { return bind(diagnostic); }
+            catch when (report != null && diagnostic.Reason != null)
+            {
+                try { report($"Workshop window binding failed ({diagnostic.Reason})."); }
+                catch { /* Preserve the binding failure. */ }
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Bind only after hooks, queue round trip and a second matching snapshot. Never owns the caller's Process.</summary>
+    internal WorkshopMediaWindow(Process authenticatedPlayer, bool proofOfConcept, BindingDiagnostic diagnostic)
+    {
+        diagnostic.Reason = "window-platform";
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var host = Process.GetCurrentProcess();
+        diagnostic.Reason = "desktop-visibility";
         WorkshopDesktop.RequireVisible(host.SessionId);
+        diagnostic.Reason = "player-identity";
         if (authenticatedPlayer.Id <= 0 || authenticatedPlayer.Id == host.Id ||
             authenticatedPlayer.SessionId != host.SessionId || authenticatedPlayer.HasExited)
             throw new InvalidDataException("A live authenticated player in this session is required.");
@@ -44,6 +68,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
             (uint)host.SessionId);
         if (ReadPeer(authenticatedPlayer.SafeHandle, player.ProcessId) != player)
             throw new InvalidDataException("Authenticated process handle does not match the player.");
+        diagnostic.Reason = "window-observer";
         lifetime = new(player, proofOfConcept);
         Lost = lifetime.Lost;
         worker = new Thread(ObservePlayer) { IsBackground = true, Name = "Workshop window observer" };
@@ -52,6 +77,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
         {
             worker.Start();
             var client = AwaitCheck(ready);
+            diagnostic.Reason = "player-identity";
             if (authenticatedPlayer.HasExited) throw new InvalidDataException("The authenticated player exited.");
             Handle = (ulong)(nuint)client.Handle;
             Width = client.Width;
@@ -59,6 +85,7 @@ internal sealed class WorkshopMediaWindow : IDisposable
         }
         catch
         {
+            diagnostic.Capture(lifetime);
             Dispose();
             throw;
         }
