@@ -46,9 +46,10 @@ Install them from the repository root:
 npm ci --include=dev --ignore-scripts
 ```
 
-`@hadden-industries/markdown-quality` is a registry development dependency declared as `>=3.0.4`. npm installs the matching optional native package from the root lock.
-Use `npm run check:markdown` for read-only checking and `npm run format:markdown -- -- path/to/file.md` for explicit repairs.
-`npm run inspect:markdown` reports the selected scope, and `npm run test:readme` exercises the real README integration.
+`@hadden-industries/markdown-quality` is a registry development dependency declared as `>=5.0.0`.
+The lockfile selects Markdown Quality 5.0.0, which uses JavaScript and Node.js built-ins without runtime npm dependencies.
+Use `npm run check:markdown` for read-only checking and `npm exec -- markdown-quality format --write -- path/to/file.md` for explicit repairs.
+`npm exec -- markdown-quality inspect --ndjson` reports the selected scope, and `npm run test:readme` exercises the real README integration.
 
 README synchronization never installs or upgrades packages.
 It sends the generated candidate through the package's public logical-document API, then checks the formatted candidate before the C# owner performs its guarded replacement.

@@ -21,7 +21,7 @@ public sealed class ReadmeSynchronizerTests
         await Assert.That(File.ReadAllBytes(fixture.ReadmePath)).IsEquivalentTo(before, TUnit.Assertions.Enums.CollectionOrdering.Matching);
         var write = await fixture.Run(false);
         await Assert.That(write.Changed).IsTrue();
-        await Assert.That(File.ReadAllText(fixture.ReadmePath)).IsEqualTo(Original.Replace("\nold\n", "\n# Mod\n", StringComparison.Ordinal));
+        await Assert.That(File.ReadAllText(fixture.ReadmePath)).IsEqualTo(Original.Replace("\nold\n", "\n# Mod\n\n", StringComparison.Ordinal));
         await Assert.That((await fixture.Run(false)).Changed).IsFalse();
         await Assert.That((await fixture.Run(true)).HasDrift).IsFalse();
         await Assert.That(fixture.Runner.GeneratedBytes).IsEquivalentTo(fixture.Description.Bytes, TUnit.Assertions.Enums.CollectionOrdering.Matching);

@@ -36,7 +36,7 @@ internal static class ReadmeDescriptionBlock
             .Replace('\r', '\n').TrimEnd('\n').Replace("\n", newline, StringComparison.Ordinal);
         if (content.Length > 0)
         {
-            content += newline;
+            content += newline + newline;
         }
 
         return StrictUtf8.GetBytes(text[..afterStart] + content + text[end..]);

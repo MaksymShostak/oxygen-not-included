@@ -20,7 +20,8 @@ Duplicants remain free to make entirely different mistakes.
 
 ## Compatibility & Localisation
 
-![Base game supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/VanillaYes.png) ![Spaced Out! supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc1Yes.png) ![The Frosty Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc2Yes.png) ![The Bionic Booster Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc3Yes.png) ![The Prehistoric Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc4Yes.png) ![The Aquatic Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc5Yes.png)
+![Base game supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/VanillaYes.png) ![Spaced Out! supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc1Yes.png) ![The Frosty Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc2Yes.png)
+![The Bionic Booster Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc3Yes.png) ![The Prehistoric Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc4Yes.png) ![The Aquatic Planet Pack supported](https://raw.githubusercontent.com/MaksymShostak/oxygen-not-included/main/docs/badges/Dlc5Yes.png)
 
 **Localisation:** English + 18 translated locales, selected automatically from ONI's language setting.
 Simplified & Traditional Chinese, Czech, French, German, Greek, Hungarian, Italian, Japanese, Korean, Polish, Brazilian Portuguese (also used for Portuguese), Spanish, Thai, Turkish, Ukrainian and Vietnamese.
@@ -117,6 +118,7 @@ Developed by [Maksym Shostak](https://orcid.org/0000-0001-8017-8797).
 Free Dive into the source code on [GitHub](https://github.com/MaksymShostak/oxygen-not-included).
 
 *Delivery Temperature Limit (Supercooled) is a community mod and is not affiliated with, sponsored by, or endorsed by Klei Entertainment.*&#xA;
+
 <!-- oni-mod-pipeline:workshop-description:end -->
 
 ## Repository and contributing

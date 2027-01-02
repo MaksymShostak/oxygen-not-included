@@ -12,12 +12,12 @@
     "test:pipeline": "dotnet test --project tools/oni-mod-pipeline/tests/OniModPipeline.Tests/OniModPipeline.Tests.csproj --no-restore",
     "pipeline": "dotnet run --project tools/oni-mod-pipeline/src/OniModPipeline/OniModPipeline.csproj --no-restore --",
     "check:markdown": "markdown-quality check --root . --diagnostic-display-level warning",
-    "format:markdown": "markdown-quality format --write --root . --diagnostic-display-level warning",
-    "inspect:markdown": "markdown-quality inspect --root . --json",
+    "format:markdown": "markdown-quality format --write --root . --all --diagnostic-display-level warning",
+    "inspect:markdown": "markdown-quality inspect --root . --ndjson",
     "test:readme": "node --test tests/readme.test.mjs"
   },
   "devDependencies": {
-    "@hadden-industries/markdown-quality": ">=4.0.1",
+    "@hadden-industries/markdown-quality": ">=5.0.0",
     "mdast-util-from-markdown": ">=2.1.0",
     "mdast-util-gfm": ">=3.1.0",
     "mdast-util-to-markdown": ">=2.2.3",

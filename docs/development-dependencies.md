@@ -112,10 +112,8 @@ The ONI pipeline continues to require an exact TRX report for mod tests.
 Artifact contract tests run with the pipeline's explicit build binding or `DELIVERY_TEMPERATURE_LIMIT_BUILD_RESULT_PATH` naming the exact fresh `build-result.json`.
 TUnit's [MSTest migration guide](https://tunit.dev/docs/migration/mstest/) and [parallelism guidance](https://tunit.dev/docs/execution/parallelism/) describe the native attributes and execution controls.
 
-The root manifest requires Markdown Quality `>=3.0.4`.
-ESLint, ESLint Markdown, and their transitive dependencies resolve through the root npm lockfile.
-The root override selects patched KaTeX `0.19.1` for `micromark-extension-math@3.1.0`.
-[KaTeX security advisory](https://github.com/advisories/GHSA-238p-pmpm-9mq7)
+The root manifest requires Markdown Quality `>=5.0.0`.
+The lockfile selects Markdown Quality 5.0.0, which uses JavaScript and Node.js built-ins without runtime npm dependencies.
 
 Steam Community BBCode currently publishes a release candidate, so its existing release-candidate floor is retained until a newer applicable release exists.
 
@@ -129,7 +127,6 @@ The TUnit migration removes that caller and its Application Insights dependency.
 The test projects select the engine, assertions, reports, and coverage packages explicitly; their locked graphs contain neither MSTest nor the Microsoft telemetry extension.
 
 ESLint 10.15.0 still requires Ajv 6.
-The lockfile also records the Ajv 8 version that Markdown Quality declares directly.
 [ESLint 10.15.0 manifest](https://github.com/eslint/eslint/blob/v10.15.0/package.json)
 
 For the historical 3.0.0 bundle, an isolated npm 12.2.2 installation with a root `minimatch >=11.0.5` override still materialized bundled minimatch 11.0.3 with `inBundle: true`.
